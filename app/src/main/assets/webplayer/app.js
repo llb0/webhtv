@@ -200,16 +200,6 @@
     var HOME_BUTTONS = { home: 'btnHome', search: 'searchForm', live: 'btnLive', file: 'btnFile', smb: 'btnSmb', history: 'btnHistory', favorites: 'btnFavorites', site: 'sitePick', settings: 'btnSettings' };
     var PLAY_BUTTONS = { play: 'btnPlay', episodes: 'btnEpisodes', prev: 'btnPrev', next: 'btnNext', speed: 'speedSelect', full: 'btnFull', link: 'btnLink', rotate: 'btnRotate' };
 
-    /** 用实际栏宽算按钮等分，避免嵌套搜索框里的百分比各自按父宽度计算导致宽度错位。 */
-    function syncBarUnit() {
-        var bar = document.querySelector('.bar');
-        if (!bar) return;
-        var style = window.getComputedStyle(bar);
-        var inner = bar.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0);
-        var unit = Math.max(36, (inner - 31) / 6);
-        bar.style.setProperty('--bar-unit', unit.toFixed(2) + 'px');
-    }
-
     function applyLayout() {
         var i, key, node;
         for (i = 0; i < settings.homeOrder.length; i++) {
@@ -3198,8 +3188,6 @@
 
     loadSettings();
     applyOsdItems();
-    syncBarUnit();
-    window.addEventListener('resize', syncBarUnit);
     state.handoff = localStorage.getItem('webplayer.handoff') === 'always' ? 'always' : 'ask';
     updatePlayButton();
     try { history.replaceState({ i: 0 }, ''); } catch (e) { }
