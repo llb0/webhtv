@@ -5,6 +5,11 @@
     var TOKEN = new URLSearchParams(location.search).get('k') || '';
     var API = '/webplayer/api';
     var STREAM = '/webplayer/stream';
+    var STORE = '/webplayer/store';
+    var STORE_KEYS = {
+        settings: 'webplayer.settings', site: 'webplayer.site', speed: 'webplayer.speed',
+        handoff: 'webplayer.handoff', configKey: 'webplayer.configKey', configName: 'webplayer.configName'
+    };
 
     var state = {
         sites: [], site: '', style: null, page: 1, tid: '', mode: 'list', keyword: '',
@@ -154,9 +159,9 @@
             osd: { res: true, time: true, progress: true },
             playOrder: ['play', 'episodes', 'prev', 'next', 'speed', 'full', 'link', 'rotate'],
             playHidden: [],
-            homeOrder: ['site', 'search', 'settings', 'home', 'live', 'file', 'smb', 'history', 'favorites'],
+            homeOrder: ['site', 'search', 'home', 'live', 'file', 'smb', 'history', 'favorites', 'settings'],
             homeHidden: [],
-            homeOrderVersion: 2
+            homeOrderVersion: 3
         };
     }
 
@@ -180,12 +185,16 @@
         if (settings.homeOrder.indexOf('search') < 0) settings.homeOrder.splice(1, 0, 'search');
         if (settings.homeOrder.indexOf('settings') < 0) settings.homeOrder.push('settings');
         // 只迁移仍保持旧默认顺序的用户；用户自己拖过的顺序原样保留。
-        if (saved.homeOrderVersion === undefined) {
-            var oldHomeOrder = ['home', 'search', 'live', 'file', 'smb', 'history', 'favorites', 'site', 'settings'];
-            var usesOldDefault = settings.homeOrder.length === oldHomeOrder.length
-                    && oldHomeOrder.every(function (key, i) { return settings.homeOrder[i] === key; });
-            if (usesOldDefault) settings.homeOrder = defaultSettings().homeOrder;
-            settings.homeOrderVersion = 2;
+        if ((Number(saved.homeOrderVersion) || 0) < 3) {
+            var legacyOrder = ['home', 'search', 'live', 'file', 'smb', 'history', 'favorites', 'site', 'settings'];
+            var v2Order = ['site', 'search', 'settings', 'home', 'live', 'file', 'smb', 'history', 'favorites'];
+            var sameOrder = function (order) {
+                return settings.homeOrder.length === order.length
+                        && order.every(function (key, i) { return settings.homeOrder[i] === key; });
+            };
+            // 只迁移仍保持旧默认顺序的用户；自己拖过的顺序保留。
+            if (sameOrder(legacyOrder) || sameOrder(v2Order)) settings.homeOrder = defaultSettings().homeOrder;
+            settings.homeOrderVersion = 3;
         }
         // 设置永远允许排序但禁止隐藏。
         settings.homeHidden = (settings.homeHidden || []).filter(function (key) { return key !== 'settings'; });
@@ -194,6 +203,7 @@
 
     function saveSettings() {
         try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (e) { }
+        pushStore('settings', settings);
         applyLayout();
     }
 
@@ -278,8 +288,87 @@
     }
 
     function saveLibrary(kind, list, callback) {
-        try { localStorage.setItem('webplayer.' + kind, JSON.stringify(list || [])); } catch (e) { }
+        var data = list || [];
+        try { localStorage.setItem('webplayer.' + kind, JSON.stringify(data)); } catch (e) { }
+        // 本机缓存保证页面秒开；真正的主存储在手机端，换浏览器/换访问 IP 也能读到。
+        pushLibrary(kind, data);
         if (callback) callback();
+    }
+
+    /** 历史/收藏写回手机端；失败不影响当前页面，下一次播放还会再写。 */
+    function pushLibrary(kind, list) {
+        try {
+            fetch(withToken('/webplayer/library?kind=' + encodeURIComponent(kind)), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ list: list || [] }),
+                keepalive: true
+            }).catch(function () { });
+        } catch (e) { }
+    }
+
+    /** 设置/站点/倍速等键值写回手机端；令牌就是身份，换令牌就是另一份数据。 */
+    function pushStore(key, value) {
+        if (!STORE_KEYS[key]) return;
+        try {
+            fetch(withToken(STORE), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ key: key, value: value }),
+                keepalive: true
+            }).catch(function () { });
+        } catch (e) { }
+    }
+
+    function localStoreValue(key) {
+        var raw = localStorage.getItem(STORE_KEYS[key]);
+        if (raw === null) return undefined;
+        try { return JSON.parse(raw); } catch (e) { return raw; }
+    }
+
+    /** 启动时拉取手机端设置；拉不到就完全沿用本地缓存，不阻塞进入页面。 */
+    function hydrateStore() {
+        var request = fetch(withToken(STORE), { cache: 'no-store' })
+                .then(function (res) { return res.ok ? res.json() : null; })
+                .then(function (data) {
+                    var remote = data && data.data;
+                    var hasRemote = false;
+                    if (remote && typeof remote === 'object') {
+                        Object.keys(STORE_KEYS).forEach(function (key) {
+                            if (remote[key] === undefined || remote[key] === null) return;
+                            hasRemote = true;
+                            var value = remote[key];
+                            var text = typeof value === 'string' ? value : JSON.stringify(value);
+                            try { localStorage.setItem(STORE_KEYS[key], text); } catch (e) { }
+                        });
+                    }
+                    if (!hasRemote) {
+                        // 手机端还没有这个令牌的数据：把浏览器现有设置迁上去。
+                        Object.keys(STORE_KEYS).forEach(function (key) {
+                            var value = localStoreValue(key);
+                            if (value !== undefined) pushStore(key, value);
+                        });
+                    }
+                })
+                .catch(function () { });
+        return Promise.race([request, new Promise(function (resolve) { setTimeout(resolve, 1600); })]);
+    }
+
+    /** 从手机端拉取历史/收藏；手机端为空时把浏览器里的旧记录迁过去。 */
+    function pullLibrary(kind) {
+        return fetch(withToken('/webplayer/library?kind=' + encodeURIComponent(kind)), { cache: 'no-store' })
+                .then(function (res) { return res.ok ? res.json() : null; })
+                .then(function (data) {
+                    var local = libraryItems(kind);
+                    if (!data || !Array.isArray(data.list)) return local;
+                    if (data.list.length) {
+                        try { localStorage.setItem('webplayer.' + kind, JSON.stringify(data.list)); } catch (e) { }
+                        return data.list;
+                    }
+                    if (local.length) pushLibrary(kind, local);
+                    return local;
+                })
+                .catch(function () { return libraryItems(kind); });
     }
 
     function itemRecord(item, extra) {
@@ -349,10 +438,13 @@
     }
 
     function openLibrary(kind) {
-        var list = libraryItems(kind);
-        if (!list.length) { showBanner(kind === 'history' ? '还没有播放历史' : '还没有收藏'); return; }
-        pushView({ view: 'library', kind: kind, items: list });
-        applyView();
+        busy(true);
+        pullLibrary(kind).then(function (list) {
+            busy(false);
+            if (!list.length) { showBanner(kind === 'history' ? '还没有播放历史' : '还没有收藏'); return; }
+            pushView({ view: 'library', kind: kind, items: list });
+            applyView();
+        }).catch(function () { busy(false); });
     }
 
     function renderLibrary(view) {
@@ -585,6 +677,11 @@
 
     /* ---------------- 站点与样式 ---------------- */
 
+    function rememberSite(key) {
+        localStorage.setItem('webplayer.site', key);
+        pushStore('site', key);
+    }
+
     function loadConfig() {
         busy(true);
         var localSite = localStorage.getItem('webplayer.site') || '';
@@ -765,7 +862,7 @@
             state.site = siteKey;
             state.style = siteOf(siteKey).style || null;
             updateSiteLabel();
-            localStorage.setItem('webplayer.site', siteKey);
+            rememberSite(siteKey);
             applyStyle();
         }
         var tid = String(item.vod_id || item.type_id || '');
@@ -1155,8 +1252,7 @@
             // Chrome 通常忽略 fullscreen 特性；桌面窗口能靠 resizeTo 铺满，手机浏览器不保证。
             try { win.focus(); win.moveTo(0, 0); win.resizeTo(screen.availWidth || 360, screen.availHeight || 640); } catch (e) { }
         }
-        showBanner('已用网页打开：' + (channel.name || '')
-                + (reason ? '（' + reason + '）' : '') + '；播放和全屏由网页自身控制');
+        log('web page opened', channel.name || '', reason || '');
     }
 
     function renderLive(view) {
@@ -2310,6 +2406,7 @@
     el.speedSelect.onchange = function () {
         applySpeed(el.speedSelect.value);
         localStorage.setItem('webplayer.speed', String(state.speed));
+        pushStore('speed', state.speed);
     };
 
     el.btnPlay.onclick = function () {
@@ -2669,6 +2766,7 @@
     el.fbRemember.onchange = function () {
         state.handoff = el.fbRemember.checked ? 'always' : 'ask';
         localStorage.setItem('webplayer.handoff', state.handoff);
+        pushStore('handoff', state.handoff);
         log('handoff mode', state.handoff);
     };
 
@@ -2851,6 +2949,8 @@
         state.configName = url ? (name || url) : '';
         localStorage.setItem('webplayer.configKey', state.configKey);
         localStorage.setItem('webplayer.configName', state.configName);
+        pushStore('configKey', state.configKey);
+        pushStore('configName', state.configName);
         closeSitePanel();
         state.panelMode = 'site';
         busy(true);
@@ -2894,7 +2994,7 @@
         var changed = state.site !== key;
         state.site = key;
         state.style = siteOf(key).style || null;
-        localStorage.setItem('webplayer.site', key);
+        rememberSite(key);
         api({ ac: 'site', site: key }).catch(function () { });
         updateSiteLabel();
         applyStyle();
@@ -3186,18 +3286,33 @@
         log('unhandled rejection', event.reason && event.reason.message);
     });
 
-    loadSettings();
-    applyOsdItems();
-    state.handoff = localStorage.getItem('webplayer.handoff') === 'always' ? 'always' : 'ask';
-    updatePlayButton();
-    try { history.replaceState({ i: 0 }, ''); } catch (e) { }
-
-    try {
-        loadConfig().then(function () { return loadList(true); }).catch(function (e) {
-            showBanner(e.message || '连接手机端失败');
-            log('boot failed', e && e.message);
-        });
-    } catch (e) {
-        showFatal((e && (e.stack || e.message)) || String(e));
+    /** 手机端拉回来的设置要覆盖内存里的初始值，否则启动后仍然按旧缓存走。 */
+    function applyStoredState() {
+        state.configKey = localStorage.getItem('webplayer.configKey') || '';
+        state.configName = localStorage.getItem('webplayer.configName') || '';
+        state.speed = Number(localStorage.getItem('webplayer.speed')) || 1;
+        state.handoff = localStorage.getItem('webplayer.handoff') === 'always' ? 'always' : 'ask';
+        try { el.speedSelect.value = String(state.speed); } catch (e) { }
     }
+
+    function startWebPlayer() {
+        loadSettings();
+        applyOsdItems();
+        updatePlayButton();
+        try { history.replaceState({ i: 0 }, ''); } catch (e) { }
+        try {
+            loadConfig().then(function () { return loadList(true); }).catch(function (e) {
+                showBanner(e.message || '连接手机端失败');
+                log('boot failed', e && e.message);
+            });
+        } catch (e) {
+            showFatal((e && (e.stack || e.message)) || String(e));
+        }
+    }
+
+    // 先拉手机端同一令牌下的持久化数据，再初始化；拉取失败或超时就退回本地缓存。
+    hydrateStore().finally(function () {
+        applyStoredState();
+        startWebPlayer();
+    });
 })();
