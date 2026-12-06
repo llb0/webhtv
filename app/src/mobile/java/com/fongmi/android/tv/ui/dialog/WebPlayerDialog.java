@@ -176,12 +176,15 @@ public final class WebPlayerDialog {
                     .setTitle(R.string.web_player_token_auto)
                     .setView(input)
                     .setPositiveButton(R.string.dialog_positive, (d, w) -> {
-                        int length;
-                        try {
-                            length = Integer.parseInt(input.getText().toString().trim());
-                        } catch (Throwable e) {
-                            Notify.show(R.string.web_player_token_length_error);
-                            return;
+                        String value = input.getText() == null ? "" : input.getText().toString().trim();
+                        int length = 6;
+                        if (!TextUtils.isEmpty(value)) {
+                            try {
+                                length = Integer.parseInt(value);
+                            } catch (Throwable e) {
+                                Notify.show(R.string.web_player_token_length_error);
+                                return;
+                            }
                         }
                         if (length < 6 || length > 64) {
                             Notify.show(R.string.web_player_token_length_error);
