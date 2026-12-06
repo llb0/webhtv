@@ -300,7 +300,7 @@
         try {
             fetch(withToken('/webplayer/library?kind=' + encodeURIComponent(kind)), {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json; charset=utf-8' },
                 body: JSON.stringify({ list: list || [] }),
                 keepalive: true
             }).catch(function () { });
@@ -313,7 +313,7 @@
         try {
             fetch(withToken(STORE), {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json; charset=utf-8' },
                 body: JSON.stringify({ key: key, value: value }),
                 keepalive: true
             }).catch(function () { });
@@ -354,6 +354,12 @@
         return Promise.race([request, new Promise(function (resolve) { setTimeout(resolve, 1600); })]);
     }
 
+    function libraryHasBadText(list) {
+        return (list || []).some(function (one) {
+            try { return /\uFFFD/.test(JSON.stringify(one)); } catch (e) { return false; }
+        });
+    }
+
     /** 从手机端拉取历史/收藏；手机端为空时把浏览器里的旧记录迁过去。 */
     function pullLibrary(kind) {
         return fetch(withToken('/webplayer/library?kind=' + encodeURIComponent(kind)), { cache: 'no-store' })
@@ -361,6 +367,12 @@
                 .then(function (data) {
                     var local = libraryItems(kind);
                     if (!data || !Array.isArray(data.list)) return local;
+                    // 修复前的旧版本把中文按 ASCII 解码，服务端可能已经是乱码；
+                    // 浏览器里如果还有正常记录，以本地为准并写回去，避免坏数据覆盖好数据。
+                    if (data.list.length && libraryHasBadText(data.list) && local.length && !libraryHasBadText(local)) {
+                        pushLibrary(kind, local);
+                        return local;
+                    }
                     if (data.list.length) {
                         try { localStorage.setItem('webplayer.' + kind, JSON.stringify(data.list)); } catch (e) { }
                         return data.list;
