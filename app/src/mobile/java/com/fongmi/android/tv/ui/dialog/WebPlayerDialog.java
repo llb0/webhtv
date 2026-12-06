@@ -172,7 +172,6 @@ public final class WebPlayerDialog {
             input.setSingleLine(true);
             input.setInputType(InputType.TYPE_CLASS_NUMBER);
             input.setHint(R.string.web_player_token_length_hint);
-            input.setText("16");
             new MaterialAlertDialogBuilder(activity)
                     .setTitle(R.string.web_player_token_auto)
                     .setView(input)
@@ -181,6 +180,10 @@ public final class WebPlayerDialog {
                         try {
                             length = Integer.parseInt(input.getText().toString().trim());
                         } catch (Throwable e) {
+                            Notify.show(R.string.web_player_token_length_error);
+                            return;
+                        }
+                        if (length < 6 || length > 64) {
                             Notify.show(R.string.web_player_token_length_error);
                             return;
                         }
