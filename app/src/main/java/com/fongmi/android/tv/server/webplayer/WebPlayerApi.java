@@ -82,6 +82,8 @@ public class WebPlayerApi implements Process {
     private static final Pattern URI_ATTR = Pattern.compile("URI=\"([^\"]+)\"");
     private static final Pattern RANGE = Pattern.compile("bytes=(\\d+)-(\\d*)");
     private static final String MIME_M3U8 = "application/vnd.apple.mpegurl; charset=utf-8";
+    /** 当前请求使用的令牌；生成播放链接和写 Cookie 时都沿用它，避免多令牌时串到别的身份。 */
+    private static final ThreadLocal<String> REQUEST_TOKEN = new ThreadLocal<>();
 
     @Override
     public boolean isRequest(IHTTPSession session, String url) {
@@ -102,6 +104,7 @@ public class WebPlayerApi implements Process {
             if (url.startsWith(ASSETS)) return asset(url.substring(ASSETS.length()));
             String token = tokenOf(session);
             if (!WebPlayerToken.check(token)) return unauthorized();
+            REQUEST_TOKEN.set(token);
             if (PATH.equals(url) || (PATH + "/").equals(url)) return page();
             if (API.equals(url)) return api(session);
             if (LOG.equals(url)) return clientLog(session);
@@ -122,6 +125,8 @@ public class WebPlayerApi implements Process {
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "doResponse error url=%s: %s", url, e.getMessage());
             return Nano.error(Response.Status.INTERNAL_ERROR, "Web player error");
+        } finally {
+            REQUEST_TOKEN.remove();
         }
     }
 
@@ -228,6 +233,12 @@ public class WebPlayerApi implements Process {
         return "";
     }
 
+    /** 当前请求令牌；静态资源等早于鉴权的路径回落到首选令牌。 */
+    private String currentToken() {
+        String token = REQUEST_TOKEN.get();
+        return TextUtils.isEmpty(token) ? WebPlayerToken.get() : token;
+    }
+
     private Response unauthorized() {
         Response response = NanoHTTPD.newFixedLengthResponse(Response.Status.UNAUTHORIZED,
                 "text/html; charset=utf-8",
@@ -267,7 +278,7 @@ public class WebPlayerApi implements Process {
             if (input == null) throw new IOException("asset missing: " + path);
             Response response = NanoHTTPD.newFixedLengthResponse(Response.Status.OK, mime, input, -1);
             response.addHeader("Cache-Control", "no-store");
-            if (withCookie) response.addHeader("Set-Cookie", COOKIE + "=" + WebPlayerToken.get() + "; Path=" + PATH + "; HttpOnly; SameSite=Lax");
+            if (withCookie) response.addHeader("Set-Cookie", COOKIE + "=" + currentToken() + "; Path=" + PATH + "; HttpOnly; SameSite=Lax");
             return response;
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "serve %s failed: %s", path, e.getMessage());
@@ -971,7 +982,7 @@ public class WebPlayerApi implements Process {
         if (TextUtils.isEmpty(base)) return "";
         return base.replaceAll("/+$", "") + SMBFILE + "/" + encodeSegment(name)
                 + "?host=" + encode(host) + "&share=" + encode(share) + "&path=" + encode(path)
-                + "&k=" + WebPlayerToken.get();
+                + "&k=" + currentToken();
     }
 
     /**
@@ -1271,7 +1282,7 @@ public class WebPlayerApi implements Process {
                 url.append(STREAM).append("?u=").append(encode(target));
             }
             if (!TextUtils.isEmpty(headers)) url.append("&h=").append(encode(headers));
-            url.append("&k=").append(WebPlayerToken.get());
+            url.append("&k=").append(currentToken());
             body.append(url).append('\n');
             where = "proxy";
         }
@@ -1502,7 +1513,7 @@ public class WebPlayerApi implements Process {
         StringBuilder builder = new StringBuilder(STREAM).append("?u=").append(encode(absolute));
         if (!TextUtils.isEmpty(headers)) builder.append("&h=").append(encode(headers));
         // 改写出来的子播放列表/分片也要带令牌，否则 hls.js 拿到的全是 401，表现为黑屏。
-        builder.append("&k=").append(encode(WebPlayerToken.get()));
+        builder.append("&k=").append(encode(currentToken()));
         return builder.toString();
     }
 
