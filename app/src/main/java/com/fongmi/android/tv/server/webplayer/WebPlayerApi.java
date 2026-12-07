@@ -266,7 +266,9 @@ public class WebPlayerApi implements Process {
             // 不再用 Java 的 <ul> 正则把多线路压成一条。
             if (resolved != null && resolved.has("episodes") && resolved.get("episodes").isJsonArray()) {
                 JsonArray grouped = resolved.getAsJsonArray("episodes");
-                if (grouped.size() > 0) episodes = grouped;
+                // 扩展分组通常比 Java 正则更准；但隐藏解析兜底只补了“当前线路”一条时，
+                // 不能拿它覆盖页面 HTML 已经解析出的多线路。
+                if (grouped.size() > 0 && (grouped.size() > 1 || episodes.size() == 0)) episodes = grouped;
             }
             Map<String, String> headers = HeaderPolicy.parse(resolved == null ? null : resolved.get("headers"));
             String media = resolved == null ? "" : Json.safeString(resolved, "url");
@@ -299,7 +301,11 @@ public class WebPlayerApi implements Process {
                 }
             }
             JsonObject payload = new JsonObject();
-            payload.addProperty("vod_name", site == null || TextUtils.isEmpty(site.getName()) ? "网页播放" : site.getName());
+            String siteName = site == null ? "" : site.getName();
+            String title = firstNonEmpty(Json.safeString(resolved, "title"), htmlTitle(html), siteName);
+            String cover = normalizeCover(firstNonEmpty(Json.safeString(resolved, "cover"), htmlCover(html, current)), current);
+            payload.addProperty("vod_name", TextUtils.isEmpty(title) ? "网页播放" : title);
+            payload.addProperty("vod_pic", cover == null ? "" : cover);
             payload.addProperty("mark", mark);
             payload.addProperty("pageUrl", current);
             payload.add("episodes", episodes);
@@ -606,6 +612,67 @@ public class WebPlayerApi implements Process {
         try {
             String host = android.net.Uri.parse(url).getHost();
             return host == null ? "" : host.toLowerCase(Locale.ROOT);
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
+    private static String firstNonEmpty(String... values) {
+        for (String value : values) {
+            if (!TextUtils.isEmpty(value)) return value;
+        }
+        return "";
+    }
+
+    /** 目标页标题：隐藏页拿不到 document.title 时，用静态 HTML 的 <title> 兜底。 */
+    private String htmlTitle(String html) {
+        if (TextUtils.isEmpty(html)) return "";
+        try {
+            Matcher matcher = Pattern.compile("(?is)<title[^>]*>(.*?)</title>").matcher(html);
+            if (!matcher.find()) return "";
+            return htmlDecode(matcher.group(1).replaceAll("(?is)<[^>]+>", " "))
+                    .replaceAll("\\s+", " ").trim();
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
+    /** 页面封面：og:image / twitter:image / image_src，取不到返回空串。 */
+    private String htmlCover(String html, String pageUrl) {
+        if (TextUtils.isEmpty(html)) return "";
+        String value = "";
+        try {
+            Matcher meta = Pattern.compile("(?is)<meta\\s+[^>]*(?:property|name)\\s*=\\s*[\"']"
+                    + "(?:og:image|og:image:url|twitter:image|image)[\"'][^>]*>").matcher(html);
+            while (meta.find() && TextUtils.isEmpty(value)) {
+                Matcher content = Pattern.compile("(?is)content\\s*=\\s*[\"']([^\"']+)[\"']")
+                        .matcher(meta.group());
+                if (content.find()) value = content.group(1);
+            }
+            if (TextUtils.isEmpty(value)) {
+                Matcher link = Pattern.compile("(?is)<link\\s+[^>]*rel\\s*=\\s*[\"']image_src[\"'][^>]*>")
+                        .matcher(html);
+                if (link.find()) {
+                    Matcher href = Pattern.compile("(?is)href\\s*=\\s*[\"']([^\"']+)[\"']").matcher(link.group());
+                    if (href.find()) value = href.group(1);
+                }
+            }
+        } catch (Throwable e) {
+            return "";
+        }
+        return normalizeCover(htmlDecode(value).trim(), pageUrl);
+    }
+
+    /** 统一封面地址：协议相对、站内相对路径补成绝对地址，非 http 丢弃。 */
+    private String normalizeCover(String value, String pageUrl) {
+        if (TextUtils.isEmpty(value)) return "";
+        try {
+            if (value.startsWith("//")) return "https:" + value;
+            if (value.startsWith("/") || value.startsWith("./") || value.startsWith("../")) {
+                return new java.net.URL(new java.net.URL(pageUrl), value).toString();
+            }
+            if (!value.startsWith("http")) return "";
+            return value;
         } catch (Throwable e) {
             return "";
         }

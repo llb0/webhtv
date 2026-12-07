@@ -9,6 +9,7 @@ import android.webkit.WebView;
 import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.bean.Site;
+import com.fongmi.android.tv.utils.Sniffer;
 import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.utils.Json;
 import com.google.gson.JsonArray;
@@ -136,11 +137,15 @@ public final class WebHomeHiddenResolver {
             // 给站点脚本、扩展和页面内的首屏请求留一点时间。
             Thread.sleep(700L);
             JsonObject result = new JsonObject();
+            String current = controller.getCurrentUrl();
             if (withHtml) {
                 String html = captureHtml(controller);
                 if (!TextUtils.isEmpty(html)) result.addProperty("html", html);
-                String current = controller.getCurrentUrl();
                 result.addProperty("pageUrl", TextUtils.isEmpty(current) ? pageUrl : current);
+                String title = evaluateString(controller, "document.title");
+                if (!TextUtils.isEmpty(title)) result.addProperty("title", title);
+                String cover = evaluateString(controller, PAGE_COVER_SCRIPT);
+                if (!TextUtils.isEmpty(cover)) result.addProperty("cover", cover);
                 JsonArray episodes = evaluateEpisodes(controller);
                 if (episodes != null && episodes.size() > 0) result.add("episodes", episodes);
             }
@@ -159,6 +164,28 @@ public final class WebHomeHiddenResolver {
                 SpiderDebug.log("webhome-inline", "hidden resolve episode failed cost=%sms error=%s",
                         System.currentTimeMillis() - start, e.getMessage());
             }
+            // 扩展的 A/A2 解析依赖 net.request，隐藏页首次加载时远端桥可能还没就绪；
+            // 但原生 shouldInterceptRequest 已经命中过媒体。这里优先把这份命中带出，
+            // 与 App WebHome 播放使用同一份嗅探结果，而不是再让网页端等一次 A1A2。
+            if (!isMediaUrl(Json.safeString(result, "url"))) {
+                applyNativeMedia(controller, result);
+            }
+            // 原生条目里通常还带真实片名和封面；即使已有媒体地址也补一次元信息。
+            applyNativeItems(controller, result);
+            // 没有页面剧集分组时，至少给网页端一条当前线路，避免 /sniff 只有媒体没有选集。
+            if ((!result.has("episodes") || !result.get("episodes").isJsonArray()
+                    || result.getAsJsonArray("episodes").size() == 0)
+                    && isMediaUrl(Json.safeString(result, "url"))) {
+                JsonArray episodes = new JsonArray();
+                JsonObject ep = new JsonObject();
+                String page = first(Json.safeString(result, "pageUrl"), current, pageUrl);
+                ep.addProperty("flag", "线路1");
+                ep.addProperty("name", "当前线路");
+                if (!TextUtils.isEmpty(page)) ep.addProperty("pageUrl", page);
+                ep.addProperty("mediaUrl", Json.safeString(result, "url"));
+                episodes.add(ep);
+                result.add("episodes", episodes);
+            }
             return result;
         } catch (Throwable e) {
             SpiderDebug.log("webhome-inline", "hidden resolve failed cost=%sms error=%s", System.currentTimeMillis() - start, e.getMessage());
@@ -169,6 +196,95 @@ public final class WebHomeHiddenResolver {
                 App.post(target::destroyHidden);
             }
             running = false;
+        }
+    }
+
+    /** 页面封面：优先 og:image，其次 image_src / 海报图。 */
+    private static final String PAGE_COVER_SCRIPT = "(function(){try{"
+            + "var m=document.querySelector('meta[property=\"og:image\"]')||"
+            + "document.querySelector('meta[name=\"og:image\"]')||"
+            + "document.querySelector('meta[itemprop=\"image\"]');"
+            + "if(m&&(m.content||m.value))return m.content||m.value;"
+            + "var l=document.querySelector('link[rel=\"image_src\"]');"
+            + "if(l&&l.href)return l.href;"
+            + "var i=document.querySelector('img.cover,img.poster');"
+            + "if(i)return i.currentSrc||i.src||i.getAttribute('data-src')||'';"
+            + "return '';}catch(e){return '';}})()";
+
+    private static String evaluateString(HomeWebController controller, String script) {
+        if (controller == null) return "";
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<String> value = new AtomicReference<>("");
+        controller.evaluate(script, raw -> {
+            try {
+                value.set(raw == null ? "" : raw);
+            } finally {
+                latch.countDown();
+            }
+        });
+        try {
+            if (!latch.await(3, TimeUnit.SECONDS)) return "";
+            String raw = value.get();
+            if (TextUtils.isEmpty(raw) || "null".equals(raw)) return "";
+            // evaluateJavascript 返回 JSON 字符串字面量；document.title 等纯字符串需要去引号。
+            if (raw.length() >= 2 && raw.startsWith("\"") && raw.endsWith("\"")) {
+                return JsonParser.parseString(raw).getAsString();
+            }
+            return raw;
+        } catch (Throwable e) {
+            SpiderDebug.log("webhome-inline", "evaluate string failed: %s", e.getMessage());
+            return "";
+        }
+    }
+
+    private static boolean isMediaUrl(String url) {
+        return !TextUtils.isEmpty(url) && Sniffer.isVideoFormat(url);
+    }
+
+    private static void applyNativeMedia(HomeWebController controller, JsonObject result) {
+        HomeWebController.SniffedMedia selected = null;
+        for (HomeWebController.SniffedMedia hit : controller.getSniffedMedia()) {
+            if (hit == null || TextUtils.isEmpty(hit.url) || !Sniffer.isVideoFormat(hit.url)) continue;
+            if (selected == null || (hit.url.contains(".m3u8") && !selected.url.contains(".m3u8"))) selected = hit;
+        }
+        if (selected == null) return;
+        result.addProperty("url", selected.url);
+        JsonObject headers = new JsonObject();
+        for (Map.Entry<String, String> entry : selected.headers.entrySet()) headers.addProperty(entry.getKey(), entry.getValue());
+        if (headers.size() > 0) result.add("headers", headers);
+        SpiderDebug.log("webhome-inline", "hidden native media url=%s headers=%s",
+                selected.url, selected.headers.keySet());
+    }
+
+    private static void applyNativeItems(HomeWebController controller, JsonObject result) {
+        String raw = evaluateString(controller,
+                "(function(){try{var s=window.__fmWebHomeSniffer;"
+                        + "if(!s||typeof s.items!=='function')return '[]';"
+                        + "var a=s.items();if(!a)return '[]';"
+                        + "if(!Array.isArray(a))a=(a.items&&Array.isArray(a.items))?a.items:[a];"
+                        + "return JSON.stringify(a.slice(0,8));}catch(e){return '[]';}})()");
+        if (TextUtils.isEmpty(raw)) return;
+        try {
+            JsonElement parsed = JsonParser.parseString(raw);
+            if (!parsed.isJsonArray()) return;
+            JsonArray items = parsed.getAsJsonArray();
+            for (int i = 0; i < items.size(); i++) {
+                if (!items.get(i).isJsonObject()) continue;
+                JsonObject item = items.get(i).getAsJsonObject();
+                String url = first(Json.safeString(item, "url"), Json.safeString(item, "mediaUrl"));
+                if (TextUtils.isEmpty(url) || !Sniffer.isVideoFormat(url)) continue;
+                if (!result.has("url") || TextUtils.isEmpty(Json.safeString(result, "url"))) result.addProperty("url", url);
+                if (!result.has("headers") && item.has("headers")) result.add("headers", item.get("headers"));
+                // 原生 item 的 title/pic 已经是 App 播放时用的片名和封面，优先覆盖页面标题。
+                if (!TextUtils.isEmpty(Json.safeString(item, "title"))) {
+                    result.addProperty("title", Json.safeString(item, "title"));
+                }
+                String pic = first(Json.safeString(item, "pic"), Json.safeString(item, "cover"), Json.safeString(item, "image"));
+                if (!TextUtils.isEmpty(pic)) result.addProperty("cover", pic);
+                break;
+            }
+        } catch (Throwable e) {
+            SpiderDebug.log("webhome-inline", "native items parse failed: %s", e.getMessage());
         }
     }
 

@@ -16,9 +16,6 @@ import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.bean.drive.DriveCheckRequest;
 import com.fongmi.android.tv.server.Server;
-import com.fongmi.android.tv.server.webplayer.WebPlayerPlayQueue;
-import com.fongmi.android.tv.server.webplayer.WebPlayerToken;
-import com.fongmi.android.tv.server.webplayer.WebPlayerState;
 import com.fongmi.android.tv.service.DriveCheckService;
 import com.fongmi.android.tv.service.PlaybackService;
 import com.fongmi.android.tv.ui.activity.KeepActivity;
@@ -293,9 +290,8 @@ public class HomeWebBridge {
         String pic = Json.safeString(payload, "pic");
         String wall = wallPic(payload);
         String content = content(payload);
-        // 网页端只需要最终媒体地址；这里先把原始地址和请求头镜像给网播队列，
-        // 再按 App 原有逻辑把它包成 /webResource（不会把原地址弄丢）。
-        if (WebPlayerState.isEnabled()) WebPlayerPlayQueue.publishSingle(targetToken(payload), url, title, pic, payload.get("headers"));
+        // App 自己的 WebHome 播放只走 App，不再镜像到网页端：
+        // 网页端播放包由 /webplayer/sniff 单独生成，避免两端同时开始播放。
         if (payload.has("headers") || "include".equals(Json.safeString(payload, "credentials"))) url = resourceUrl(url, payload.toString());
         final String playUrl = url;
         final String playTitle = TextUtils.isEmpty(title) ? playUrl : title;
@@ -350,9 +346,7 @@ public class HomeWebBridge {
         if (controller.isHiddenInstance()) return "{}";
         Site originSite = VodConfig.get().getHome();
         String vodId = WebHomeInlineVodStore.put(payload, this::resolveInlineEpisode, originSite);
-        // 同一份剧集包镜像给网页端：当前集带直链，其余集带剧集页，由网页端点哪集再解析。
-        // 不依赖 WebHomeInlineVodStore 的内存 id，浏览器刷新/换进程都能继续用。
-        if (WebPlayerState.isEnabled()) WebPlayerPlayQueue.publishVod(targetToken(payload), payload);
+        // App 自己的 WebHome 播放包不再镜像给网页端；网页端 /sniff 会独立构建播放包。
         String title = Json.safeString(payload, "title");
         if (TextUtils.isEmpty(title)) title = Json.safeString(payload, "vod_name");
         String pic = Json.safeString(payload, "pic");
@@ -539,15 +533,6 @@ public class HomeWebBridge {
                 type, playTitle, HomeWebController.safeLogUrl(playUrl));
         App.post(() -> controller.prepareNativePlayback(() -> VideoActivity.start(activity, SiteApi.PUSH, playUrl, playTitle, playPic, null, playWall, playContent)));
         return "{}";
-    }
-
-    /**
-     * 播放包的目标令牌：网页页面可显式回传 token；手机端 WebHome 页面没有浏览器令牌时，
-     * 退回首选令牌，绝不把包广播给所有令牌。
-     */
-    private String targetToken(JsonObject payload) {
-        String token = payload == null ? "" : Json.safeString(payload, "token");
-        return TextUtils.isEmpty(token) ? WebPlayerToken.get() : token;
     }
 
     private String stripPush(String url) {

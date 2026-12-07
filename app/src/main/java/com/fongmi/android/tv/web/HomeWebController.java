@@ -139,8 +139,9 @@ public class HomeWebController {
     private volatile String pendingHiddenUrl;
     private String homePage;
     private String homeIdentity;
-    private String lastPageUrl;
+    private volatile String lastPageUrl;
     private final Set<String> sniffedUrls = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final java.util.List<SniffedMedia> sniffedMedia = new java.util.concurrent.CopyOnWriteArrayList<>();
     private WebHomeRawAdapter rawAdapter;
     private WebHomeViewport viewport = WebHomeViewport.EMPTY;
     private String lastViewportKey;
@@ -958,9 +959,30 @@ public class HomeWebController {
     /** 当前 WebView 实际停留的地址；隐藏实例抓页面时用它补 &lt;base&gt;。 */
     public String getCurrentUrl() {
         try {
-            return webView == null ? "" : webView.getUrl();
+            String current = webView == null ? "" : webView.getUrl();
+            // 隐藏实例从入口页跳到播放页时，getUrl() 在 onPageFinished 前可能短暂为空；
+            // 这时用最近一次真正下发的 URL，避免等待目标页时把当前页判空。
+            if (TextUtils.isEmpty(current) || "about:blank".equals(current)) current = lastPageUrl;
+            return TextUtils.isEmpty(current) ? "" : current;
         } catch (Throwable e) {
-            return "";
+            return TextUtils.isEmpty(lastPageUrl) ? "" : lastPageUrl;
+        }
+    }
+
+    /** 本次页面加载中被原生 shouldInterceptRequest 命中的媒体，用于隐藏解析兜底。 */
+    public java.util.List<SniffedMedia> getSniffedMedia() {
+        return new java.util.ArrayList<>(sniffedMedia);
+    }
+
+    public static final class SniffedMedia {
+        public final String url;
+        public final String method;
+        public final Map<String, String> headers;
+
+        SniffedMedia(String url, String method, Map<String, String> headers) {
+            this.url = url;
+            this.method = method;
+            this.headers = headers;
         }
     }
 
@@ -1980,6 +2002,18 @@ public class HomeWebController {
         if (!Setting.isWebHomeSniffer()) return;
         if (TextUtils.isEmpty(url) || !Sniffer.isVideoFormat(url)) return;
         if (!sniffedUrls.add(url)) return;
+        Map<String, String> storedHeaders = new HashMap<>();
+        if (requestHeaders != null) {
+            for (Map.Entry<String, String> entry : requestHeaders.entrySet()) {
+                String key = entry.getKey();
+                String value = entry.getValue();
+                if (key == null || value == null) continue;
+                String lower = key.toLowerCase();
+                if ("cookie".equals(lower) || "host".equals(lower) || "content-length".equals(lower)) continue;
+                storedHeaders.put(key, value);
+            }
+        }
+        if (sniffedMedia.size() < 32) sniffedMedia.add(new SniffedMedia(url, method == null ? "GET" : method, storedHeaders));
         if (webView == null) return;
         try {
             org.json.JSONObject headers = new org.json.JSONObject();
@@ -2020,6 +2054,7 @@ public class HomeWebController {
     private void resetSniffedMedia() {
         try {
             sniffedUrls.clear();
+            sniffedMedia.clear();
         } catch (Throwable ignored) {
         }
     }

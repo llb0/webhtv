@@ -19,7 +19,7 @@
 
     var state = {
         sites: [], classes: [], filters: {}, filterValues: {}, site: '', style: null, page: 1, tid: '', mode: 'list', keyword: '',
-        engine: null, group: null, index: 0, item: null, liveCtx: null, autoMuted: false,
+        engine: null, group: null, groups: null, index: 0, item: null, liveCtx: null, autoMuted: false,
         unmuteTried: false, bannerKind: '', progressTimer: null, progressMark: null,
         pendingSeek: 0, wantFullscreen: false, titleLines: 0, handoff: 'ask', lastProbe: null, fallbackView: null, hlsNativeTried: false,
         webPageProbe: null,
@@ -75,6 +75,7 @@
         video: document.getElementById('video'),
         playerTip: document.getElementById('playerTip'),
         playerTitle: document.getElementById('playerTitle'),
+        playerLines: document.getElementById('playerLines'),
         episodes: document.getElementById('episodes'),
         banner: document.getElementById('banner'),
         loading: document.getElementById('loading'),
@@ -821,6 +822,7 @@
             vod_pic: play.pic || '',
             vod_id: play.id || '',
             __webhome: true,
+            __webhomeGroups: groups,
             __pageUrl: play.pageUrl || group.episodes[index].pageUrl || '',
             __site: state.webhome ? state.webhome.site : state.site
         };
@@ -1803,6 +1805,13 @@
         el.video.style.display = '';
         el.ctrl.hidden = false;
         el.playerTitle.textContent = view.title || '';
+        var groups = view.item ? parseEpisodes(view.item) : [];
+        if (!groups.length && view.group) groups = [view.group];
+        if (view.group) {
+            var same = groups.filter(function (one) { return one === view.group || one.flag === view.group.flag; })[0];
+            if (same) view.group = same;
+        }
+        state.groups = groups;
         state.group = view.group;
         state.index = view.index;
         state.item = view.item;
@@ -1814,6 +1823,7 @@
     }
 
     function renderPlayerEpisodes() {
+        renderPlayerLines();
         el.episodes.innerHTML = '';
         var live = !!state.liveCtx;
         var list = live ? liveChannels(state.liveCtx) : (state.group ? state.group.episodes : []);
@@ -1832,6 +1842,56 @@
             el.episodes.appendChild(button);
         });
         renderEpisodeSheet();
+    }
+
+    /** 播放页线路行：详情页能看到的全部线路，播放页也必须能切。 */
+    function renderPlayerLines() {
+        if (!el.playerLines) return;
+        el.playerLines.innerHTML = '';
+        var groups = state.liveCtx ? [] : (state.groups || []);
+        if (groups.length < 2) {
+            el.playerLines.hidden = true;
+            return;
+        }
+        el.playerLines.hidden = false;
+        groups.forEach(function (group, i) {
+            var button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'chip line-chip' + (group === state.group || (group.flag && state.group && group.flag === state.group.flag) ? ' on' : '');
+            button.textContent = group.flag || ('线路' + (i + 1));
+            button.onclick = function () { switchLine(i); };
+            el.playerLines.appendChild(button);
+        });
+    }
+
+    /** 切线路：保持当前集索引，越界回落到该线路第一集。 */
+    function switchLine(lineIndex) {
+        var view = topView();
+        if (!view || view.view !== 'play' || view.liveCtx) return;
+        var groups = state.groups || [];
+        var group = groups[lineIndex];
+        if (!group || !group.episodes || !group.episodes.length) return;
+        var index = Math.max(0, Math.min(Number(view.index) || 0, group.episodes.length - 1));
+        view.group = group;
+        view.index = index;
+        view.ep = group.episodes[index];
+        state.group = group;
+        state.index = index;
+        state.item = view.item;
+        renderPlayerEpisodes();
+        if (view.webhome) {
+            view.pendingOpen = !view.ep.mediaUrl;
+            view.target = view.ep.mediaUrl || '';
+            view.headerKey = view.ep.headerKey || '';
+            if (view.pendingOpen) {
+                openWebHomeEpisode(view, index, false);
+            } else {
+                setWebHomeEpisode(view, index, view.ep.mediaUrl, view.ep.headerKey || '');
+                startVideo(view);
+            }
+            return;
+        }
+        switchEpisode(index);
     }
 
     function renderEpisodeSheet() {
