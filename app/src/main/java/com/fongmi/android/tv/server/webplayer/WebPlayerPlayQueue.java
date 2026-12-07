@@ -43,6 +43,16 @@ public final class WebPlayerPlayQueue {
         publishVod(WebPlayerToken.get(), payload);
     }
 
+    /** 只构建播放包，不写入长轮询队列；供 /webplayer/sniff 立即返回给前端。 */
+    static JsonObject build(String token, JsonObject payload) {
+        try {
+            return buildVod(token, payload);
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "build failed: %s", e.getMessage());
+            return null;
+        }
+    }
+
     public static void publishVod(String token, JsonObject payload) {
         if (payload == null) return;
         try {

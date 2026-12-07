@@ -87,25 +87,22 @@ public class WebHomeExtensionRegistry {
             globalExtensions = Collections.emptyList();
             globalLoaded = false;
             ready.clear();
-            installed.clear();
-            states.clear();
+            // 不清 installed/states：设置页在站点首页为空时也要能列出已加载的配置脚本。
             event("sources updated");
         }
     }
 
     public void prepare(Site site, Runnable callback) {
-        if (site == null || site.isEmpty()) {
-            if (callback != null) App.post(callback);
-            return;
-        }
-        String siteKey = site.getKey();
+        String siteKey = site == null || site.isEmpty() ? "" : site.getKey();
         if (!Setting.isWebHomeExtension()) {
-            ready.remove(siteKey);
+            if (!TextUtils.isEmpty(siteKey)) ready.remove(siteKey);
             if (callback != null) App.post(callback);
             return;
         }
-        if (!hasGlobalSources() && WebHomeExtensionSourceStore.enabledCount() == 0 && isEmpty(site.getExtensions()) && !hasBuiltinExtensions()) {
-            ready.remove(siteKey);
+        boolean hasSite = !TextUtils.isEmpty(siteKey);
+        if (!hasGlobalSources() && WebHomeExtensionSourceStore.enabledCount() == 0
+                && (!hasSite || isEmpty(site.getExtensions())) && !hasBuiltinExtensions()) {
+            if (hasSite) ready.remove(siteKey);
             installed.clear();
             if (callback != null) App.post(callback);
             return;
@@ -113,12 +110,12 @@ public class WebHomeExtensionRegistry {
         Task.execute(() -> {
             try {
                 List<WebHomeExtension> items = load(site);
-                ready.put(siteKey, items);
-                SpiderDebug.log("webhome-ext", "prepared site=%s matched=%s ready=%s", siteKey, lastMatchedCount, items.size());
+                if (hasSite) ready.put(siteKey, items);
+                SpiderDebug.log("webhome-ext", "prepared site=%s matched=%s ready=%s", TextUtils.isEmpty(siteKey) ? "-" : siteKey, lastMatchedCount, items.size());
             } catch (Throwable e) {
-                ready.remove(siteKey);
+                if (hasSite) ready.remove(siteKey);
                 event("prepare failed " + e.getMessage());
-                SpiderDebug.log("webhome-ext", "prepare failed site=%s error=%s", siteKey, e.getMessage());
+                SpiderDebug.log("webhome-ext", "prepare failed site=%s error=%s", TextUtils.isEmpty(siteKey) ? "-" : siteKey, e.getMessage());
             } finally {
                 if (callback != null) App.post(callback);
             }
@@ -167,8 +164,6 @@ public class WebHomeExtensionRegistry {
     }
 
     public Snapshot snapshot() {
-        // 配置源加载时会清空 installed；内置扩展必须始终能在设置页看到，否则退出再进就"消失"。
-        ensureBuiltinInstalled();
         List<Item> items = new ArrayList<>();
         for (WebHomeExtension extension : installed.values()) {
             State state = states.get(extension.getId());
@@ -190,16 +185,6 @@ public class WebHomeExtensionRegistry {
         }
     }
 
-    private void ensureBuiltinInstalled() {
-        if (!Setting.isWebHomeExtension()) return;
-        // 有外部全局/用户源时以配置为准，不在列表里伪造内置扩展。
-        if (hasGlobalSources() || WebHomeExtensionSourceStore.enabledCount() > 0) return;
-        for (WebHomeExtension extension : loadBuiltinExtensions(Collections.emptyList())) {
-            if (extension == null) continue;
-            installed.putIfAbsent(extension.getId(), extension);
-            state(extension.getId());
-        }
-    }
 
     public void recordInject(WebHomeExtension extension, String siteKey, String targetRunAt) {
         State state = state(extension.getId());
@@ -226,10 +211,10 @@ public class WebHomeExtensionRegistry {
     }
 
     private List<WebHomeExtension> load(Site site) {
-        String siteKey = site.getKey();
+        String siteKey = site == null || site.isEmpty() ? "" : site.getKey();
         List<WebHomeExtension> all = new ArrayList<>();
         all.addAll(loadGlobalExtensions());
-        all.addAll(loadSiteExtensions(site));
+        if (!TextUtils.isEmpty(siteKey)) all.addAll(loadSiteExtensions(site));
         all.addAll(loadUserExtensions(site));
         all.addAll(loadBuiltinExtensions(all));
         installed.clear();
@@ -299,13 +284,14 @@ public class WebHomeExtensionRegistry {
     private List<WebHomeExtension> loadUserExtensions(Site site) {
         List<WebHomeExtension> result = new ArrayList<>();
         Order order = new Order(USER_ORDER_BASE);
+        String siteKey = site == null || site.isEmpty() ? "" : site.getKey();
         for (WebHomeExtensionSourceStore.Entry entry : WebHomeExtensionSourceStore.enabledEntries()) {
             try {
-                if (!entry.matches(site.getKey())) continue;
-                loadElement(result, WebHomeExtensionSourceStore.parse(entry.getRaw()), site.getKey(), "", true, true, order);
+                if (!TextUtils.isEmpty(siteKey) && !entry.matches(siteKey)) continue;
+                loadElement(result, WebHomeExtensionSourceStore.parse(entry.getRaw()), siteKey, "", true, true, order);
             } catch (Throwable e) {
                 event("user source skipped " + e.getMessage());
-                SpiderDebug.log("webhome-ext", "user source skipped id=%s site=%s error=%s", entry.getId(), site.getKey(), e.getMessage());
+                SpiderDebug.log("webhome-ext", "user source skipped id=%s site=%s error=%s", entry.getId(), siteKey, e.getMessage());
             }
         }
         return result;
@@ -559,7 +545,10 @@ public class WebHomeExtensionRegistry {
     }
 
     private int sourceCount(Site site) {
-        return WebHomeExtensionSourceStore.enabledCount(site.getKey()) + elements(globalSources).size() + elements(site.getExtensions()).size();
+        String siteKey = site == null || site.isEmpty() ? "" : site.getKey();
+        return (TextUtils.isEmpty(siteKey) ? WebHomeExtensionSourceStore.enabledCount() : WebHomeExtensionSourceStore.enabledCount(siteKey))
+                + elements(globalSources).size()
+                + (site == null || site.isEmpty() ? 0 : elements(site.getExtensions()).size());
     }
 
     private State state(String id) {

@@ -9,6 +9,7 @@
     /** 手机端 WebHome 推送包：长轮询取最新一条；只有剧集页链接时再请求 episode 解析。 */
     var PLAY = '/webplayer/play';
     var EPISODE = '/webplayer/episode';
+    var SNIFF = '/webplayer/sniff';
     /** WebHome 站点：后端加载过滤后的网页并返回临时页面链接。 */
     var HOME = '/webplayer/home';
     var STORE_KEYS = {
@@ -58,6 +59,7 @@
         webhomeFrame: document.getElementById('webhomeFrame'),
         webhomeMsg: document.getElementById('webhomeMsg'),
         webhomeReload: document.getElementById('webhomeReload'),
+        webhomeSniff: document.getElementById('webhomeSniff'),
         webhomeOpen: document.getElementById('webhomeOpen'),
         webhomeClose: document.getElementById('webhomeClose'),
         cats: document.getElementById('cats'),
@@ -996,7 +998,7 @@
         }
         closePlayer();
         state.mode = 'webhome';
-        state.webhome = { site: siteKey, url: '', pageId: '', pageUrl: '' };
+        state.webhome = { site: siteKey, url: '', pageId: '', pageUrl: '', lastUrl: '' };
         if (el.main) el.main.hidden = true;
         if (el.webhome) el.webhome.hidden = false;
         if (el.webhomeTitle) el.webhomeTitle.textContent = site.name || siteKey;
@@ -1007,7 +1009,7 @@
         return request(HOME, params, 60000).then(function (data) {
             if (!data || !data.url) throw new Error('后端没有返回 WebHome 页面');
             if (state.site !== siteKey || state.mode !== 'webhome') return;
-            state.webhome = { site: siteKey, url: data.url, pageId: data.pageId || '', pageUrl: data.pageUrl || '' };
+            state.webhome = { site: siteKey, url: data.url, pageId: data.pageId || '', pageUrl: data.pageUrl || '', lastUrl: data.pageUrl || '' };
             el.webhomeFrame.src = data.url;
             showWebHomeMsg('');
         }).catch(function (e) {
@@ -1082,8 +1084,13 @@
                 (data.stack ? ' stack=' + data.stack : ''));
             return;
         }
-        if (data.type === 'navigate') {
-            openWebHomeLink(String(data.url || ''));
+        if (data.type === 'visited' || data.type === 'navigate') {
+            // B 方案：不拦截站点导航，只记住用户最后点的地址，供“嗅探”按钮发给后端。
+            var visited = String(data.url || '');
+            if (/^https?:/i.test(visited)) {
+                state.webhome.lastUrl = visited;
+                state.webhome.pageUrl = visited;
+            }
             return;
         }
         if (data.type !== 'call') return;
@@ -1109,75 +1116,31 @@
 
     window.addEventListener('message', onWebHomeMessage);
 
-    /** 临时页里的普通 <a> 被拦截后，按链接类型分流：播放页直接解析，列表/详情页重新抓快照。 */
-    function openWebHomeLink(url) {
-        if (!state.webhome || !/^https?:/i.test(url)) return;
-        var target = document.createElement('a');
-        target.href = url;
-        var base = document.createElement('a');
-        base.href = state.webhome.pageUrl || state.webhome.url || '';
-        if (base.host && target.host && target.host !== base.host &&
-            !(target.host.indexOf('.' + base.host) >= 0)) {
-            showBanner('外部页面暂不支持：' + target.host);
+    /**
+     * 嗅探按钮：把前端记录的当前页面地址交给手机端，由手机端 WebView 解析媒体。
+     * 不经过逐页抓 DOM 的代理链路，页面在 iframe 里直接加载。
+     */
+    function sniffWebHome() {
+        if (!state.webhome) return;
+        var url = state.webhome.lastUrl || state.webhome.pageUrl;
+        if (!url || !/^https?:/i.test(url)) {
+            showBanner('还没有可嗅探的页面，请先在网页里打开一集');
             return;
         }
-        if (/\/play\//i.test(target.pathname)) {
-            playWebHomePage(url);
-        } else {
-            openWebHomePage(url);
-        }
-    }
-
-    /** 同站点页面重新交给手机端抓取一份临时快照，保留广告过滤后的 DOM。 */
-    function openWebHomePage(url) {
-        if (!state.webhome) return Promise.resolve();
         var siteKey = state.webhome.site;
         busy(true);
-        showWebHomeMsg('正在加载页面…');
-        var params = { site: siteKey, u: url };
-        if (state.webhome.pageUrl) params.base = state.webhome.pageUrl;
+        showWebHomeMsg('正在让手机端嗅探当前页面…');
+        var params = { u: url, site: siteKey };
         if (state.configKey) params.configKey = state.configKey;
-        return request(HOME, params, 60000).then(function (data) {
-            if (!data || !data.url) throw new Error('后端没有返回 WebHome 页面');
-            if (!state.webhome || state.webhome.site !== siteKey) return;
-            state.webhome.url = data.url;
-            state.webhome.pageId = data.pageId || '';
-            state.webhome.pageUrl = data.pageUrl || url;
-            el.webhomeFrame.src = data.url;
+        return request(SNIFF, params, 60000).then(function (data) {
+            if (!data || !data.play) throw new Error('后端没有返回播放包');
             showWebHomeMsg('');
+            applyPlayPackage(data.play);
         }).catch(function (e) {
-            var message = e.message || '页面加载失败';
-            remoteLog('webhome page open failed url=' + url + ' ' + message);
+            var message = e.message || '嗅探失败';
+            remoteLog('webhome sniff failed url=' + url + ' ' + message);
             showWebHomeMsg(message);
             showBanner(message);
-        }).finally(function () { busy(false); });
-    }
-
-    /** 播放页不走临时页面：交给手机端 WebView 解析媒体地址，再进网页播放器。 */
-    function playWebHomePage(url) {
-        var siteKey = state.webhome ? state.webhome.site : state.site;
-        busy(true);
-        showWebHomeMsg('正在解析网页播放地址…');
-        return request(EPISODE, { u: url }, 35000).then(function (data) {
-            var target = pickTarget(data && data.url);
-            if (!target) throw new Error('网页没有解析到媒体地址');
-            if (!/^https?:/i.test(target)) throw new Error('该播放页返回的是本地文件或 SMB 地址');
-            var item = { vod_name: (state.webhomeTitle || siteKey || 'WebHome'), vod_pic: '', vod_id: '', __webhome: true };
-            var ep = { name: '网页播放', url: url, pageUrl: url, mediaUrl: target, headerKey: data.headerKey || '' };
-            var group = { flag: '网页', episodes: [ep], webhome: true };
-            var view = {
-                view: 'play', webhome: true, item: item, group: group, index: 0, ep: ep,
-                target: target, headerKey: data.headerKey || '', headers: {}, drm: null,
-                title: '网页播放', fullTitle: item.vod_name + ' - 网页播放', seekTo: 0
-            };
-            pushView(view);
-            openPlayerFrom(view);
-        }).catch(function (e) {
-            var message = e.message || '网页播放页解析失败';
-            remoteLog('webhome play failed url=' + url + ' ' + message);
-            showWebHomeMsg(message);
-            showBanner(message);
-            openWebHomePage(url);
         }).finally(function () { busy(false); });
     }
 
@@ -3630,10 +3593,16 @@
         else closeSitePanel();
     };
     el.sitePanel.onclick = function (event) { event.stopPropagation(); };
-    if (el.webhomeReload) el.webhomeReload.onclick = function () { openWebHome(state.site); };
+    if (el.webhomeReload) el.webhomeReload.onclick = function () {
+        if (!state.webhome) return openWebHome(state.site);
+        var reloadUrl = state.webhome.lastUrl || state.webhome.pageUrl || state.webhome.url;
+        if (reloadUrl) el.webhomeFrame.src = reloadUrl;
+    };
+    if (el.webhomeSniff) el.webhomeSniff.onclick = sniffWebHome;
     if (el.webhomeOpen) el.webhomeOpen.onclick = function () {
-        if (!state.webhome || !state.webhome.url) return;
-        try { window.open(state.webhome.url, '_blank', 'noopener'); } catch (e) { showBanner('浏览器阻止了新窗口'); }
+        var previewUrl = state.webhome && (state.webhome.lastUrl || state.webhome.pageUrl || state.webhome.url);
+        if (!previewUrl) return;
+        try { window.open(previewUrl, '_blank', 'noopener'); } catch (e) { showBanner('浏览器阻止了新窗口'); }
     };
     if (el.webhomeClose) el.webhomeClose.onclick = function () {
         hideWebHome();
