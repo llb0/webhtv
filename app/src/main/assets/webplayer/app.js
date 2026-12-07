@@ -990,6 +990,32 @@
         return loadList(true);
     }
 
+    /**
+     * 所有站点页面都通过同源导航代理加载，iframe 始终是本站地址：
+     * /webplayer/home/page?p=<pageId>&u=<真实页面URL>。
+     * 这样父页面能准确知道当前页，刷新/嗅探不会退回上一次点击；代理页仍不放令牌。
+     * iframe 沙箱不能加 allow-same-origin：代理页和父页面同源，站点脚本会拿到父页面权限。
+     */
+    function setWebHomeFrame(url) {
+        if (!el.webhomeFrame) return;
+        el.webhomeFrame.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox');
+        el.webhomeFrame.src = url;
+    }
+
+    function webHomeProxyUrl(target) {
+        if (!target || !/^https?:/i.test(target)) return target || '';
+        if (!state.webhome || !state.webhome.pageId) return target;
+        return '/webplayer/home/page?p=' + encodeURIComponent(state.webhome.pageId) +
+            '&u=' + encodeURIComponent(target);
+    }
+
+    function reloadWebHomeCurrent() {
+        if (!state.webhome) return;
+        var target = state.webhome.lastUrl || state.webhome.pageUrl;
+        if (state.webhome.direct && target) setWebHomeFrame(webHomeProxyUrl(target));
+        else if (state.webhome.url) setWebHomeFrame(state.webhome.url);
+    }
+
     function openWebHome(siteKey) {
         var site = siteOf(siteKey);
         if (!isWebHomeSite(site)) {
@@ -998,7 +1024,7 @@
         }
         closePlayer();
         state.mode = 'webhome';
-        state.webhome = { site: siteKey, url: '', pageId: '', pageUrl: '', lastUrl: '' };
+        state.webhome = { site: siteKey, url: '', pageId: '', pageUrl: '', lastUrl: '', direct: false };
         if (el.main) el.main.hidden = true;
         if (el.webhome) el.webhome.hidden = false;
         if (el.webhomeTitle) el.webhomeTitle.textContent = site.name || siteKey;
@@ -1009,8 +1035,8 @@
         return request(HOME, params, 60000).then(function (data) {
             if (!data || !data.url) throw new Error('后端没有返回 WebHome 页面');
             if (state.site !== siteKey || state.mode !== 'webhome') return;
-            state.webhome = { site: siteKey, url: data.url, pageId: data.pageId || '', pageUrl: data.pageUrl || '', lastUrl: data.pageUrl || '' };
-            el.webhomeFrame.src = data.url;
+            state.webhome = { site: siteKey, url: data.url, pageId: data.pageId || '', pageUrl: data.pageUrl || '', lastUrl: '', direct: false };
+            setWebHomeFrame(data.url);
             showWebHomeMsg('');
         }).catch(function (e) {
             var message = e.message || 'WebHome 页面加载失败';
@@ -1049,7 +1075,7 @@
             return Promise.resolve({});
         }
         if (method === 'navigation.reload') {
-            openWebHome(siteKey);
+            reloadWebHomeCurrent();
             return Promise.resolve({});
         }
         if (method === 'ui.getViewport') {
@@ -1085,11 +1111,15 @@
             return;
         }
         if (data.type === 'visited' || data.type === 'navigate') {
-            // B 方案：不拦截站点导航，只记住用户最后点的地址，供“嗅探”按钮发给后端。
+            // 每次点击都由桥交出来：前端记录真实地址后，把 iframe 切到同源代理 URL。
+            // 代理页仍是本站地址，父页面始终知道当前页；这里必须 preventDefault，
+            // 否则 iframe 会先按 base 跳到远程站点，父页面就跟丢了。
             var visited = String(data.url || '');
             if (/^https?:/i.test(visited)) {
                 state.webhome.lastUrl = visited;
                 state.webhome.pageUrl = visited;
+                state.webhome.direct = true;
+                setWebHomeFrame(webHomeProxyUrl(visited));
             }
             return;
         }
@@ -3595,8 +3625,7 @@
     el.sitePanel.onclick = function (event) { event.stopPropagation(); };
     if (el.webhomeReload) el.webhomeReload.onclick = function () {
         if (!state.webhome) return openWebHome(state.site);
-        var reloadUrl = state.webhome.lastUrl || state.webhome.pageUrl || state.webhome.url;
-        if (reloadUrl) el.webhomeFrame.src = reloadUrl;
+        reloadWebHomeCurrent();
     };
     if (el.webhomeSniff) el.webhomeSniff.onclick = sniffWebHome;
     if (el.webhomeOpen) el.webhomeOpen.onclick = function () {

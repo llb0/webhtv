@@ -39,6 +39,11 @@ public final class WebPlayerHomeStore {
 
     /** 保存一个页面；成功返回随机 pageId，失败返回空串。 */
     public static String put(String token, String siteKey, String html) {
+        return put(token, siteKey, html, "");
+    }
+
+    /** 保存一个页面，并记录它属于哪个站点/首页，供同源导航代理做能力校验和同域限制。 */
+    public static String put(String token, String siteKey, String html, String homeUrl) {
         if (TextUtils.isEmpty(token) || TextUtils.isEmpty(html)) return "";
         if (html.length() > MAX_HTML_BYTES) {
             SpiderDebug.log(TAG, "page rejected bytes=%s site=%s", html.length(), siteKey);
@@ -48,7 +53,7 @@ public final class WebPlayerHomeStore {
         String tokenKey = tokenKey(token);
         String id = randomId();
         Map<String, Entry> pages = BY_TOKEN.computeIfAbsent(tokenKey, key -> new ConcurrentHashMap<>());
-        Entry entry = new Entry(html, System.currentTimeMillis(), tokenKey);
+        Entry entry = new Entry(html, System.currentTimeMillis(), tokenKey, siteKey, homeUrl);
         pages.put(id, entry);
         BY_ID.put(id, entry);
         trimToken(pages);
@@ -69,6 +74,29 @@ public final class WebPlayerHomeStore {
         }
         entry.time = System.currentTimeMillis();
         return entry.html;
+    }
+
+    /** pageId 对应的站点 key；不存在或过期返回空串。 */
+    public static String siteOf(String id) {
+        Entry entry = live(id);
+        return entry == null ? "" : entry.siteKey;
+    }
+
+    /** pageId 对应的站点首页地址，用于把代理目标限制在同站。 */
+    public static String homeUrlOf(String id) {
+        Entry entry = live(id);
+        return entry == null ? "" : entry.homeUrl;
+    }
+
+    private static Entry live(String id) {
+        if (TextUtils.isEmpty(id)) return null;
+        Entry entry = BY_ID.get(id);
+        if (entry == null) return null;
+        if (System.currentTimeMillis() - entry.time > TTL_MS) {
+            remove(id, entry);
+            return null;
+        }
+        return entry;
     }
 
     /** 按 pageId + 令牌取页面；需要确认页面归属时使用。 */
@@ -186,12 +214,16 @@ public final class WebPlayerHomeStore {
     private static final class Entry {
         final String html;
         final String tokenKey;
+        final String siteKey;
+        final String homeUrl;
         long time;
 
-        Entry(String html, long time, String tokenKey) {
+        Entry(String html, long time, String tokenKey, String siteKey, String homeUrl) {
             this.html = html;
             this.time = time;
             this.tokenKey = tokenKey;
+            this.siteKey = siteKey;
+            this.homeUrl = homeUrl;
         }
     }
 }
