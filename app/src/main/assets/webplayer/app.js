@@ -472,6 +472,7 @@
     }
 
     function openLibrary(kind) {
+        if (state.webhome) hideWebHomeOverlay();
         busy(true);
         pullLibrary(kind).then(function (list) {
             busy(false);
@@ -1783,6 +1784,7 @@
 
     /** 直播列表来自手机端已加载的直播配置：线路 → 分组 → 频道。 */
     function openLive() {
+        if (state.webhome) hideWebHomeOverlay();
         var top = topView();
         if (top && top.view === 'live') { renderLive(top); return; }
         busy(true);
@@ -2015,6 +2017,7 @@
     /* ---------------- 本地文件 ---------------- */
 
     function openFile(path) {
+        if (state.webhome) hideWebHomeOverlay();
         pushView({ view: 'file', path: path || '' });
         applyView();
     }
@@ -2085,6 +2088,7 @@
     /* ---------------- SMB（只用 App 保存过的主机） ---------------- */
 
     function openSmb(host, share, path) {
+        if (state.webhome) hideWebHomeOverlay();
         pushView({ view: 'smb', host: host || '', share: share || '', path: path || '' });
         applyView();
     }
@@ -3732,8 +3736,14 @@
             return;
         }
         var word = el.searchInput.value.trim();
-        if (!word) { state.mode = 'list'; return loadList(true); }
-        if (state.webhome) hideWebHomeOverlay();
+        if (!word) {
+            if (state.webhome) hideWebHomeOverlay();
+            state.mode = 'list';
+            return loadList(true);
+        }
+        // 只要存在 WebHome 覆盖层就收起：搜索范围不是当前源时也要看到网页搜索结果，
+        // 不能只依赖 applyView 对 state.mode 的判断。
+        if (state.webhome || state.mode === 'webhome') hideWebHomeOverlay();
         state.mode = 'search';
         state.keyword = word;
         state.folderName = '';
