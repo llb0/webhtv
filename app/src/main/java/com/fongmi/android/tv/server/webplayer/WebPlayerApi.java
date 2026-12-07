@@ -141,7 +141,8 @@ public class WebPlayerApi implements Process {
             SpiderDebug.log(TAG, "not found: %s", url);
             return Nano.error(Response.Status.NOT_FOUND, "Not found");
         } catch (Throwable e) {
-            SpiderDebug.log(TAG, "doResponse error url=%s: %s", url, e.getMessage());
+            SpiderDebug.log(TAG, "doResponse error url=%s: %s", url, e.toString());
+            if (HOME.equals(url)) return jsonError(Response.Status.INTERNAL_ERROR, "Web player error");
             return Nano.error(Response.Status.INTERNAL_ERROR, "Web player error");
         } finally {
             REQUEST_TOKEN.remove();
@@ -213,6 +214,8 @@ public class WebPlayerApi implements Process {
     private Response home(IHTTPSession session) {
         String siteKey = session.getParms().get("site");
         String configKey = session.getParms().get("configKey");
+        SpiderDebug.log(TAG, "webhome request site=%s config=%s activity=%s anyActivity=%s",
+                siteKey, configKey, App.activity() != null, App.anyActivity() != null);
         try {
             Site site;
             if (TextUtils.isEmpty(configKey)) {
@@ -222,15 +225,16 @@ public class WebPlayerApi implements Process {
                 site = catalog == null ? new Site() : catalog.find(siteKey == null ? "" : siteKey);
             }
             if (site == null || site.isEmpty() || !site.hasHomePage()) {
-                return Nano.error(Response.Status.BAD_REQUEST, "不是 WebHome 站点");
+                return jsonError(Response.Status.BAD_REQUEST, "不是 WebHome 站点");
             }
             WebHomeHiddenResolver.Page page = WebHomeHiddenResolver.capture(site);
             if (page == null || TextUtils.isEmpty(page.html)) {
-                return Nano.error(Response.Status.INTERNAL_ERROR, "WebHome 页面加载失败");
+                SpiderDebug.log(TAG, "webhome capture empty site=%s", site.getKey());
+                return jsonError(Response.Status.INTERNAL_ERROR, "WebHome 页面加载失败，请查看手机端日志");
             }
             String html = prepareHomeHtml(page.html, page.url, site.getKey());
             String id = WebPlayerHomeStore.put(currentToken(), site.getKey(), html);
-            if (TextUtils.isEmpty(id)) return Nano.error(Response.Status.INTERNAL_ERROR, "页面太大，无法生成临时页面");
+            if (TextUtils.isEmpty(id)) return jsonError(Response.Status.INTERNAL_ERROR, "页面太大，无法生成临时页面");
             com.google.gson.JsonObject result = new com.google.gson.JsonObject();
             result.addProperty("siteKey", site.getKey());
             result.addProperty("title", site.getName());
@@ -239,8 +243,9 @@ public class WebPlayerApi implements Process {
             SpiderDebug.log(TAG, "webhome page site=%s pageId=%s bytes=%s", site.getKey(), id, html.length());
             return json(result.toString());
         } catch (Throwable e) {
-            SpiderDebug.log(TAG, "webhome page failed site=%s: %s", siteKey, e.getMessage());
-            return Nano.error(Response.Status.INTERNAL_ERROR, e.getMessage() == null ? "WebHome 页面加载失败" : e.getMessage());
+            SpiderDebug.log(TAG, "webhome page failed site=%s: %s", siteKey, e.toString());
+            return jsonError(Response.Status.INTERNAL_ERROR,
+                    e.getMessage() == null ? "WebHome 页面加载失败" : e.getMessage());
         }
     }
 
@@ -290,6 +295,9 @@ public class WebPlayerApi implements Process {
         return "<script>(function(){" +
                 "if(window.__wpHomeBridge)return;window.__wpHomeBridge=1;" +
                 "var SITE=" + key + ",seq=0,pending={};" +
+                "function report(level,msg,src,line,col,stack){try{parent.postMessage({__wpHome:1,type:'log',level:level,message:String(msg||''),source:String(src||''),line:line||0,column:col||0,stack:String(stack||'')},'*');}catch(e){}}" +
+                "window.addEventListener('error',function(e){report('error',e.message,e.filename,e.lineno,e.colno,e.error&&e.error.stack);});" +
+                "window.addEventListener('unhandledrejection',function(e){var r=e.reason;report('unhandledrejection',(r&&(r.message||r))||'','',0,0,r&&r.stack);});" +
                 "function call(method,args){return new Promise(function(resolve,reject){" +
                 "var id=String(++seq),timer=setTimeout(function(){delete pending[id];reject(new Error('后端没有响应'));},30000);" +
                 "pending[id]={resolve:resolve,reject:reject,timer:timer};" +
@@ -1752,6 +1760,15 @@ public class WebPlayerApi implements Process {
 
     private Response json(String text) {
         return NanoHTTPD.newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", text);
+    }
+
+    /** 给网页端接口的统一错误格式：前端按 JSON 解析，不能把 500 的纯文本当成“非 JSON”。 */
+    private Response jsonError(Response.Status status, String message) {
+        com.google.gson.JsonObject body = new com.google.gson.JsonObject();
+        body.addProperty("error", TextUtils.isEmpty(message) ? status.getDescription() : message);
+        Response response = NanoHTTPD.newFixedLengthResponse(status, "application/json; charset=utf-8", body.toString());
+        response.addHeader("Cache-Control", "no-store");
+        return response;
     }
 
     private Response.Status status(int code) {

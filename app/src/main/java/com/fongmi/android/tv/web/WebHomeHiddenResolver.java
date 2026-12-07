@@ -33,6 +33,11 @@ public final class WebHomeHiddenResolver {
     // 只在冷启动链路用，同一时间只允许一个隐藏实例，避免多个 WebView 抢音频焦点
     private static volatile boolean running;
 
+    private static Activity usableActivity() {
+        Activity activity = App.activity();
+        return activity != null ? activity : App.anyActivity();
+    }
+
     private static final class Waiter implements HomeWebController.Listener {
 
         private final CountDownLatch latch = new CountDownLatch(1);
@@ -75,7 +80,7 @@ public final class WebHomeHiddenResolver {
         long start = System.currentTimeMillis();
         HomeWebController controller = null;
         try {
-            Activity activity = App.activity();
+            Activity activity = usableActivity();
             String siteKey = Json.safeString(payload, "siteKey");
             // 有站点 key 就用它，没有就退回当前首页源（WebHome 站点）
             Site selected = TextUtils.isEmpty(siteKey) ? VodConfig.get().getHome() : VodConfig.get().getSite(siteKey);
@@ -144,10 +149,16 @@ public final class WebHomeHiddenResolver {
         long start = System.currentTimeMillis();
         HomeWebController controller = null;
         try {
+            // 抓临时页只用前台 Activity；App 退到后台时 anyActivity 仍可能是 paused 的界面，
+            // 挂在 paused Activity 上的 WebView 会跟着冻结，所以后台一律走无窗口抓页。
             Activity activity = App.activity();
-            if (activity == null || site == null || !site.hasHomePage()) {
-                SpiderDebug.log("webhome-page", "capture skip activity=%s site=%s", activity != null, site == null ? "" : site.getKey());
+            if (site == null || !site.hasHomePage()) {
+                SpiderDebug.log("webhome-page", "capture skip site=%s", site == null ? "" : site.getKey());
                 return null;
+            }
+            if (activity == null) {
+                SpiderDebug.log("webhome-page", "no activity, use headless site=%s", site.getKey());
+                return WebHomeHeadlessCapture.capture(site);
             }
             final String pageUrl = site.getHomePage();
             final Waiter waiter = new Waiter();

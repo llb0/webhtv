@@ -642,15 +642,28 @@
         return fetch(url, init).then(function (res) {
             if (timer) clearTimeout(timer);
             if (res.status === 401) throw new Error('令牌无效，请在手机端重新复制链接');
+            var status = res.status;
             return res.text().then(function (text) {
+                if (status === 204) return null;
                 var data;
-                try { data = JSON.parse(text); } catch (e) { throw new Error('服务返回了非 JSON 内容'); }
+                try {
+                    data = JSON.parse(text);
+                } catch (e) {
+                    // 后端异常时可能是纯文本/HTML；把状态码和开头内容带给用户，别一律说“非 JSON”。
+                    var brief = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+                    throw new Error('服务返回 HTTP ' + status + (brief ? '：' + brief : '：空响应'));
+                }
                 if (data && data.error) throw new Error(data.error);
+                if (!res.ok) throw new Error('服务返回 HTTP ' + status);
                 return data;
             });
         }).catch(function (e) {
             if (timer) clearTimeout(timer);
-            if (e && e.name === 'AbortError') throw new Error('手机端 ' + Math.round(wait / 1000) + ' 秒没有响应（服务可能没运行或解析太慢）');
+            var message = e && e.name === 'AbortError'
+                ? '手机端 ' + Math.round(wait / 1000) + ' 秒没有响应（服务可能没运行或解析太慢）'
+                : (e && e.message) || String(e);
+            remoteLog('request failed ' + path + ' ' + message);
+            if (e && e.name === 'AbortError') throw new Error(message);
             throw e;
         });
     }
@@ -998,8 +1011,10 @@
             el.webhomeFrame.src = data.url;
             showWebHomeMsg('');
         }).catch(function (e) {
-            showWebHomeMsg(e.message || 'WebHome 页面加载失败');
-            showBanner(e.message || 'WebHome 页面加载失败');
+            var message = e.message || 'WebHome 页面加载失败';
+            remoteLog('webhome open failed site=' + siteKey + ' ' + message);
+            showWebHomeMsg(message);
+            showBanner(message);
         }).finally(function () { busy(false); });
     }
 
@@ -1038,6 +1053,7 @@
         if (method === 'ui.getViewport') {
             return Promise.resolve({ width: window.innerWidth, height: window.innerHeight, top: 0, left: 0, scale: 1 });
         }
+        remoteLog('webhome bridge unsupported method=' + method);
         return Promise.reject(new Error('网页端暂不支持这个操作'));
     }
 
@@ -1059,7 +1075,14 @@
     function onWebHomeMessage(event) {
         if (!state.webhome || !el.webhomeFrame || event.source !== el.webhomeFrame.contentWindow) return;
         var data = event.data;
-        if (!data || data.__wpHome !== 1 || data.type !== 'call') return;
+        if (!data || data.__wpHome !== 1) return;
+        if (data.type === 'log') {
+            remoteLog('webhome page ' + (data.level || 'log') + ' ' +
+                (data.message || '') + (data.source ? ' @' + data.source + ':' + (data.line || 0) : '') +
+                (data.stack ? ' stack=' + data.stack : ''));
+            return;
+        }
+        if (data.type !== 'call') return;
         var id = data.id;
         var reply = function (ok, value) {
             try {
@@ -1075,6 +1098,7 @@
         }).then(function (value) {
             reply(true, value);
         }).catch(function (e) {
+            remoteLog('webhome bridge failed method=' + data.method + ' ' + ((e && e.message) || e));
             reply(false, e);
         });
     }
@@ -3807,16 +3831,19 @@
         } catch (e) { }
     }
     window.addEventListener('error', function (event) {
-        log('window error', event.message);
+        var text = 'window error ' + (event.message || 'unknown') +
+            (event.filename ? ' @' + event.filename + ':' + event.lineno + ':' + event.colno : '') +
+            (event.error && event.error.stack ? ' stack=' + event.error.stack : '');
+        log(text);
+        remoteLog(text);
         showFatal((event.message || 'unknown') + (event.filename ? ' @' + event.filename + ':' + event.lineno : ''));
     });
     window.addEventListener('unhandledrejection', function (event) {
         var reason = event.reason;
-        log('unhandled rejection', reason && reason.message);
+        var text = 'unhandled rejection ' + ((reason && (reason.stack || reason.message)) || String(reason));
+        log(text);
+        remoteLog(text);
         showFatal((reason && (reason.stack || reason.message)) || String(reason));
-    });
-    window.addEventListener('unhandledrejection', function (event) {
-        log('unhandled rejection', event.reason && event.reason.message);
     });
 
     /** 手机端拉回来的设置要覆盖内存里的初始值，否则启动后仍然按旧缓存走。 */
