@@ -820,6 +820,16 @@
         var flagIndex = Math.max(0, Math.min(Number(play.currentFlag) || 0, groups.length - 1));
         var group = groups[flagIndex];
         var index = Math.max(0, Math.min(Number(play.currentIndex) || 0, group.episodes.length - 1));
+        // 播放包只允许当前集带直链。其他集即使被后端误挂了 mediaUrl，
+        // 也必须清掉，点它们才会走 /episode，避免所有剧集都播第一集。
+        groups.forEach(function (g, gi) {
+            (g.episodes || []).forEach(function (ep, ei) {
+                if (gi !== flagIndex || ei !== index) {
+                    ep.mediaUrl = '';
+                    ep.url = ep.pageUrl || ep.url || '';
+                }
+            });
+        });
         var item = {
             vod_name: play.name || 'WebHome',
             vod_pic: play.pic || '',
@@ -1109,7 +1119,7 @@
 
     function reloadWebHomeCurrent() {
         if (!state.webhome) return;
-        var target = state.webhome.lastUrl || state.webhome.pageUrl;
+        var target = state.webhome.frameUrl || state.webhome.lastUrl || state.webhome.pageUrl;
         if (state.webhome.direct && target) setWebHomeFrame(webHomeProxyUrl(target));
         else if (state.webhome.url) setWebHomeFrame(state.webhome.url);
     }
@@ -1122,7 +1132,7 @@
         }
         closePlayer();
         state.mode = 'webhome';
-        state.webhome = { site: siteKey, url: '', pageId: '', pageUrl: '', homePage: '', lastUrl: '', direct: false };
+        state.webhome = { site: siteKey, url: '', pageId: '', pageUrl: '', homePage: '', lastUrl: '', frameUrl: '', direct: false };
         if (el.main) el.main.hidden = true;
         if (el.webhome) el.webhome.hidden = false;
         if (el.webhomeTitle) el.webhomeTitle.textContent = site.name || siteKey;
@@ -1133,7 +1143,7 @@
         return request(HOME, params, 60000).then(function (data) {
             if (!data || !data.url) throw new Error('后端没有返回 WebHome 页面');
             if (state.site !== siteKey || state.mode !== 'webhome') return;
-            state.webhome = { site: siteKey, url: data.url, pageId: data.pageId || '', pageUrl: data.pageUrl || '', homePage: data.homePage || data.pageUrl || '', lastUrl: '', direct: false };
+            state.webhome = { site: siteKey, url: data.url, pageId: data.pageId || '', pageUrl: data.pageUrl || '', homePage: data.homePage || data.pageUrl || '', lastUrl: '', frameUrl: '', direct: false };
             setWebHomeFrame(data.url);
             showWebHomeMsg('');
         }).catch(function (e) {
@@ -1225,6 +1235,10 @@
             // 会把 document.baseURI 报上来，父页面只更新当前地址，不再重新设 src。
             var loaded = String(data.url || '');
             if (!/^https?:/i.test(loaded)) return;
+            // 外层页面可能是首页，详情在它内嵌的 iframe 里；已有内嵌页地址时
+            // 不能被“外层首页”覆盖；但外层真的跳到了详情页，仍要更新。
+            if (state.webhome.frameUrl && loaded === state.webhome.homePage) return;
+            if (state.webhome.frameUrl && loaded !== state.webhome.homePage) state.webhome.frameUrl = '';
             state.webhome.lastUrl = loaded;
             state.webhome.pageUrl = loaded;
             state.webhome.direct = true;
@@ -1241,8 +1255,20 @@
             }
             state.webhome.lastUrl = visited;
             state.webhome.pageUrl = visited;
+            state.webhome.frameUrl = '';
             state.webhome.direct = true;
             setWebHomeFrame(webHomeProxyUrl(visited));
+            return;
+        }
+        if (data.type === 'frame') {
+            // 内嵌 iframe 的真实播放页：只记录地址，不替换外层页面，
+            // 嗅探/剧集按钮优先使用它。
+            var frame = String(data.url || '');
+            if (/^https?:/i.test(frame) && webHomeSameSite(frame)) {
+                state.webhome.frameUrl = frame;
+                state.webhome.lastUrl = frame;
+                state.webhome.pageUrl = frame;
+            }
             return;
         }
         if (data.type !== 'call') return;
@@ -1274,7 +1300,7 @@
      */
     function sniffWebHome() {
         if (!state.webhome) return;
-        var url = state.webhome.lastUrl || state.webhome.pageUrl;
+        var url = state.webhome.frameUrl || state.webhome.lastUrl || state.webhome.pageUrl;
         if (!url || !/^https?:/i.test(url)) {
             showBanner('还没有可嗅探的页面，请先在网页里打开一集');
             return;
@@ -1297,12 +1323,12 @@
     }
 
     /**
-     * “剧集”按钮：只让后端内置脚本按 App WebHome 的 collectEpisodes/packFromPages
-     * 打包当前页剧集，不走媒体嗅探；点某一集时再走 /episode。
+     * “剧集”按钮：只让后端做上一版的 HTML 剧集提取，和嗅探完全分开；
+     * 不走隐藏 WebHome、不解析媒体，点某一集时再走 /episode。
      */
     function packageWebHomeEpisodes() {
         if (!state.webhome) return;
-        var url = state.webhome.lastUrl || state.webhome.pageUrl;
+        var url = state.webhome.frameUrl || state.webhome.lastUrl || state.webhome.pageUrl;
         if (!url || !/^https?:/i.test(url)) {
             showBanner('还没有可打包的页面，请先在网页里打开剧集页');
             return;
@@ -2448,6 +2474,9 @@
         clearProgressWatch();
         clearWebPageProbe();
         if (state.engine) {
+            // hls.js 必须先 detach 再 destroy，否则旧 MSE 的画面会残留在同一个 video 上：
+            // 换集后声音已经是新流，画面却停在上一条流的最后一帧。
+            try { if (state.engine.detachMedia) state.engine.detachMedia(); } catch (e) { }
             try { state.engine.destroy(); } catch (e) { }
             state.engine = null;
         }
@@ -2456,6 +2485,7 @@
             el.video.pause();
             el.video.removeAttribute('src');
             el.video.load();
+            el.video.currentTime = 0;
         } catch (e) { }
         hideCtrl();
     }
@@ -3950,7 +3980,7 @@
     if (el.webhomeEpisodes) el.webhomeEpisodes.onclick = packageWebHomeEpisodes;
     if (el.webhomeSniff) el.webhomeSniff.onclick = sniffWebHome;
     if (el.webhomeOpen) el.webhomeOpen.onclick = function () {
-        var previewUrl = state.webhome && (state.webhome.lastUrl || state.webhome.pageUrl || state.webhome.url);
+        var previewUrl = state.webhome && (state.webhome.frameUrl || state.webhome.lastUrl || state.webhome.pageUrl || state.webhome.url);
         if (!previewUrl) return;
         try { window.open(previewUrl, '_blank', 'noopener'); } catch (e) { showBanner('浏览器阻止了新窗口'); }
     };

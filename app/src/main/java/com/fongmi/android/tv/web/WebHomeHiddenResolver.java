@@ -72,7 +72,7 @@ public final class WebHomeHiddenResolver {
         }
     }
 
-    private enum Mode { SNIFF, EPISODES, EPISODE }
+    private enum Mode { SNIFF, EPISODE }
 
     /**
      * 同步解析一个剧集：成功返回 {url, headers, format}，失败返回 null。
@@ -80,14 +80,6 @@ public final class WebHomeHiddenResolver {
      */
     public static JsonObject resolve(JsonObject payload) {
         return run(payload, Mode.EPISODE);
-    }
-
-    /**
-     * 网页端“剧集”按钮：只让内置嗅探脚本按它自己的 collectEpisodes/packFromPages
-     * 打包剧集，不在这里补任何媒体兜底；真正点某一集时才走 resolve()。
-     */
-    public static JsonObject resolveEpisodes(JsonObject payload) {
-        return run(payload, Mode.EPISODES);
     }
 
     /**
@@ -148,14 +140,6 @@ public final class WebHomeHiddenResolver {
             if (!TextUtils.isEmpty(title)) result.addProperty("title", title);
             String cover = evaluateString(controller, PAGE_COVER_SCRIPT);
             if (!TextUtils.isEmpty(cover)) result.addProperty("cover", cover);
-
-            if (mode == Mode.EPISODES) {
-                JsonObject pack = evaluatePack(controller, "");
-                applyPack(result, pack, "", false);
-                SpiderDebug.log("webhome-inline", "hidden episodes cost=%sms count=%s",
-                        System.currentTimeMillis() - start, episodesCount(result));
-                return result;
-            }
 
             if (mode == Mode.SNIFF) {
                 // 与 App WebHome 的自动播放同一口径：倒序取当前页最新的一条 m3u8。

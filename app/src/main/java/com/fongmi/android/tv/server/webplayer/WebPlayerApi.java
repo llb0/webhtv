@@ -73,7 +73,7 @@ public class WebPlayerApi implements Process {
     private static final String HOME = PATH + "/home";
     /** WebHome 前端按钮：只对用户当前页面做一次内置嗅探，不再逐页代理。 */
     private static final String SNIFF = PATH + "/sniff";
-    /** WebHome 前端“剧集”按钮：只用内置脚本打包剧集，不解析媒体。 */
+    /** WebHome 前端“剧集”按钮：只用上一版 HTML 剧集提取，不解析媒体。 */
     private static final String EPISODES = PATH + "/episodes";
     /** 临时 HTML 页面本身，使用随机 pageId 作为能力凭证，不依赖浏览器 Cookie。 */
     private static final String HOME_VIEW = PATH + "/home/view";
@@ -651,20 +651,6 @@ public class WebPlayerApi implements Process {
         return resolveWithWebHome(siteKey, pageUrl, false);
     }
 
-    private JsonObject resolveEpisodesWithWebHome(String siteKey, String pageUrl) {
-        if (TextUtils.isEmpty(pageUrl)) return null;
-        JsonObject payload = new JsonObject();
-        payload.addProperty("siteKey", siteKey == null ? "" : siteKey);
-        payload.addProperty("pageUrl", pageUrl);
-        payload.addProperty("url", pageUrl);
-        payload.addProperty("href", pageUrl);
-        JsonObject resolved = WebHomeHiddenResolver.resolveEpisodes(payload);
-        SpiderDebug.log(TAG, "webhome episodes site=%s page=%s count=%s",
-                siteKey, shortUrl(pageUrl),
-                resolved != null && resolved.has("episodes") ? resolved.getAsJsonArray("episodes").size() : 0);
-        return resolved;
-    }
-
     private JsonObject resolveWithWebHome(String siteKey, String pageUrl, boolean withHtml) {
         if (TextUtils.isEmpty(pageUrl)) return null;
         JsonObject payload = new JsonObject();
@@ -681,8 +667,9 @@ public class WebPlayerApi implements Process {
     }
 
     /**
-     * 网页端“剧集”按钮：只复用内置脚本 collectEpisodes/packFromPages 的打包结果，
-     * 不对当前页做媒体嗅探；点具体某一集时前端再走 /episode。
+     * 网页端“剧集”按钮：只走上一版网页端的 HTML 剧集提取，和嗅探完全分开。
+     * 这里不启动隐藏 WebHome、不读内置 epPack()、不解析任何媒体；
+     * 只有点具体某一集时才由前端走 /episode。
      */
     private Response episodes(IHTTPSession session) {
         String page = session.getParms().get("u");
@@ -691,27 +678,27 @@ public class WebPlayerApi implements Process {
             return jsonError(Response.Status.BAD_REQUEST, "页面地址无效");
         }
         try {
-            JsonObject resolved = resolveEpisodesWithWebHome(siteKey, page);
-            JsonArray episodes = resolved != null && resolved.has("episodes") && resolved.get("episodes").isJsonArray()
-                    ? resolved.getAsJsonArray("episodes") : new JsonArray();
-            if (episodes.size() == 0) return jsonError(Response.Status.INTERNAL_ERROR, "没有打包到剧集");
-            String title = firstNonEmpty(Json.safeString(resolved, "title"), "网页播放");
-            String cover = normalizeCover(Json.safeString(resolved, "cover"), page);
+            Site site = TextUtils.isEmpty(siteKey) ? VodConfig.get().getHome() : VodConfig.get().getSite(siteKey);
+            String html = fetchPage(page, site);
+            JsonArray episodes = episodeLinks(html, page);
+            if (episodes.size() == 0) return jsonError(Response.Status.INTERNAL_ERROR, "没有提取到剧集");
+            String title = firstNonEmpty(htmlTitle(html), "网页播放");
+            String cover = normalizeCover(htmlCover(html, page), page);
             JsonObject payload = new JsonObject();
             payload.addProperty("vod_name", title);
             payload.addProperty("vod_pic", cover == null ? "" : cover);
-            payload.addProperty("pageUrl", firstNonEmpty(Json.safeString(resolved, "pageUrl"), page));
+            payload.addProperty("pageUrl", page);
             payload.add("episodes", episodes);
             JsonObject play = WebPlayerPlayQueue.build(currentToken(), payload);
             if (play == null) return jsonError(Response.Status.INTERNAL_ERROR, "剧集包生成失败");
             JsonObject result = new JsonObject();
             result.add("play", play);
-            result.addProperty("pageUrl", Json.safeString(payload, "pageUrl"));
-            SpiderDebug.log(TAG, "episodes ok site=%s page=%s count=%s", siteKey, shortUrl(page), episodes.size());
+            result.addProperty("pageUrl", page);
+            SpiderDebug.log(TAG, "episodes html site=%s page=%s count=%s", siteKey, shortUrl(page), episodes.size());
             return json(result.toString());
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "episodes failed page=%s: %s", shortUrl(page), e.getMessage());
-            return jsonError(Response.Status.INTERNAL_ERROR, e.getMessage() == null ? "剧集打包失败" : e.getMessage());
+            return jsonError(Response.Status.INTERNAL_ERROR, e.getMessage() == null ? "剧集提取失败" : e.getMessage());
         }
     }
 
@@ -921,10 +908,14 @@ public class WebPlayerApi implements Process {
                 "window.addEventListener('load',loaded);" +
                 "window.addEventListener('pageshow',loaded);" +
                 "window.addEventListener('hashchange',loaded);" +
+                "function unwrap(u){try{if(!u)return '';if(/\\/webplayer\\/home\\/page/i.test(u)){var q=/[?&]u=([^&]+)/.exec(u);if(q){var d=decodeURIComponent(q[1]);if(/^https?:/i.test(d))return d;}}if(/^https?:/i.test(u))return u;}catch(e){}return '';}" +
+                "var lastFrame='';function frameReport(){try{var fs=document.querySelectorAll('iframe');for(var i=0;i<fs.length;i++){var u=unwrap(fs[i].src||fs[i].getAttribute('src')||'');if(u&&u!==lastFrame){lastFrame=u;parent.postMessage({__wpHome:1,type:'frame',url:u},'*');}}}catch(e){}}" +
                 "window.addEventListener('popstate',loaded);" +
                 "window.addEventListener('beforeunload',loaded);" +
                 "window.addEventListener('unload',loaded);" +
                 "setInterval(pollUrl,400);" +
+                "setInterval(frameReport,700);" +
+                "window.addEventListener('load',frameReport);" +
                 "document.addEventListener('submit',function(e){var a=e.target&&e.target.action;if(a)try{parent.postMessage({__wpHome:1,type:'visited',url:String(a)},'*');}catch(x){}},true);" +
                 // window 捕获阶段先于页面内的 clickGuard，避免广告脚本先吃掉点击。
                 "window.addEventListener('click',function(e){"
