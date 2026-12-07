@@ -12,7 +12,7 @@
     };
 
     var state = {
-        sites: [], site: '', style: null, page: 1, tid: '', mode: 'list', keyword: '',
+        sites: [], classes: [], filters: {}, filterValues: {}, site: '', style: null, page: 1, tid: '', mode: 'list', keyword: '',
         engine: null, group: null, index: 0, item: null, liveCtx: null, autoMuted: false,
         unmuteTried: false, bannerKind: '', progressTimer: null, progressMark: null,
         pendingSeek: 0, wantFullscreen: false, titleLines: 0, handoff: 'ask', lastProbe: null, fallbackView: null, hlsNativeTried: false,
@@ -46,6 +46,7 @@
         searchForm: document.getElementById('searchForm'),
         searchInput: document.getElementById('searchInput'),
         cats: document.getElementById('cats'),
+        filters: document.getElementById('filters'),
         grid: document.getElementById('grid'),
         pager: document.getElementById('pager'),
         pageInfo: document.getElementById('pageInfo'),
@@ -464,6 +465,7 @@
         el.detail.hidden = true;
         el.pager.hidden = true;
         el.cats.hidden = false;
+        el.filters.hidden = true;
         el.grid.hidden = false;
         el.cats.innerHTML = '';
         var clear = document.createElement('button');
@@ -707,6 +709,9 @@
             var site = state.sites.filter(function (item) { return item.key === saved; })[0] || state.sites[0];
             state.site = site.key;
             state.style = site.style || null;
+            state.classes = [];
+            state.filters = {};
+            state.filterValues = {};
             state.titleLines = Number(data.titleLines) || 0;
             updateSiteLabel();
             updateSourceLabel();
@@ -759,8 +764,14 @@
             el.grid.scrollTop = 0;
         }
         busy(true);
-        return api({ key: state.site, t: state.tid, pg: state.page }).then(function (data) {
-            renderCats(data.class || []);
+        var params = { key: state.site, t: state.tid, pg: state.page };
+        var ext = filterExt();
+        if (ext) params.ext = ext;
+        return api(params).then(function (data) {
+            if (Array.isArray(data.class) && data.class.length) state.classes = data.class;
+            mergeFilters(data.filters);
+            renderCats(state.classes);
+            renderFilters();
             renderGrid(data.list || []);
             el.pager.hidden = state.mode !== 'list';
             el.pageInfo.textContent = '第 ' + state.page + ' 页';
@@ -774,7 +785,7 @@
 
     function renderCats(cats) {
         el.cats.innerHTML = '';
-        if (state.mode !== 'list') { el.cats.hidden = true; return; }
+        if (state.mode !== 'list') { el.cats.hidden = true; el.filters.hidden = true; return; }
         el.cats.hidden = false;
         // 二级目录：从首页的目录卡钻进来时，给出「上级」入口和当前目录名，
         // 否则用户只能靠浏览器返回键退出去。
@@ -810,6 +821,113 @@
         });
     }
 
+    /** 合并站源返回的 filters。分类接口常常只回列表，不回筛选；不能把首页拿到的分组清掉。 */
+    function mergeFilters(map) {
+        if (!map || typeof map !== 'object') return;
+        Object.keys(map).forEach(function (key) {
+            var group = map[key];
+            if (Array.isArray(group) && group.length) state.filters[key] = group;
+        });
+    }
+
+    /** 当前分类对应的筛选组；首页筛选组按 TVBox 约定用空字符串做 key。 */
+    function currentFilterGroup() {
+        var group = state.filters[state.tid || ''];
+        return Array.isArray(group) ? group : [];
+    }
+
+    function filterExt() {
+        var payload = {};
+        Object.keys(state.filterValues || {}).forEach(function (key) {
+            var value = state.filterValues[key];
+            if (value !== undefined && value !== null && String(value) !== '') payload[key] = String(value);
+        });
+        if (!Object.keys(payload).length) return '';
+        try {
+            var text = JSON.stringify(payload);
+            var binary = '';
+            if (typeof TextEncoder !== 'undefined') {
+                var bytes = new TextEncoder().encode(text);
+                for (var i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+            } else {
+                text = unescape(encodeURIComponent(text));
+                for (var j = 0; j < text.length; j++) binary += String.fromCharCode(text.charCodeAt(j));
+            }
+            return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        } catch (e) {
+            return '';
+        }
+    }
+
+    function renderFilters() {
+        if (!el.filters) return;
+        el.filters.innerHTML = '';
+        if (state.mode !== 'list') {
+            el.filters.hidden = true;
+            return;
+        }
+        var filters = currentFilterGroup().filter(function (filter) {
+            return filter && filter.key && Array.isArray(filter.value) && filter.value.length;
+        });
+        if (!filters.length) {
+            el.filters.hidden = true;
+            return;
+        }
+        filters.forEach(function (filter) {
+            var group = document.createElement('label');
+            group.className = 'filter-group';
+            var name = document.createElement('span');
+            name.textContent = filter.name || filter.key;
+            var select = document.createElement('select');
+            select.className = 'filter-select';
+            select.setAttribute('aria-label', filter.name || filter.key);
+            var all = document.createElement('option');
+            all.value = '';
+            all.textContent = '全部';
+            select.appendChild(all);
+            filter.value.forEach(function (value) {
+                if (!value) return;
+                var v = value.v == null ? '' : String(value.v);
+                if (!v) return;
+                var option = document.createElement('option');
+                option.value = v;
+                option.textContent = value.n || v;
+                select.appendChild(option);
+            });
+            select.value = state.filterValues[filter.key] || '';
+            select.onchange = function () { applyFilter(filter.key, select.value); };
+            group.appendChild(name);
+            group.appendChild(select);
+            el.filters.appendChild(group);
+        });
+        if (Object.keys(state.filterValues || {}).some(function (key) { return state.filterValues[key]; })) {
+            var reset = document.createElement('button');
+            reset.type = 'button';
+            reset.className = 'ghost filter-reset';
+            reset.textContent = '重置';
+            reset.onclick = resetFilters;
+            el.filters.appendChild(reset);
+        }
+        el.filters.hidden = false;
+    }
+
+    function applyFilter(key, value) {
+        if (value) state.filterValues[key] = value;
+        else delete state.filterValues[key];
+        var view = topView();
+        if (view && view.view === 'list') view.filterValues = state.filterValues;
+        state.page = 1;
+        loadList(true, true);
+    }
+
+    function resetFilters() {
+        state.filterValues = {};
+        var view = topView();
+        if (view && view.view === 'list') view.filterValues = state.filterValues;
+        state.page = 1;
+        loadList(true, true);
+    }
+
     function folderRootTid() {
         var view = topView();
         return (view && view.folderTid) || state.tid;
@@ -818,8 +936,10 @@
     /** 选分类：同步到当前视图，这样返回上一级时能还原 tid，而不是拿旧的分类去请求。 */
     function selectTid(tid) {
         var view = topView();
-        if (view && view.view === 'list') { view.tid = tid; view.page = 1; }
+        var values = {};
+        if (view && view.view === 'list') { view.tid = tid; view.page = 1; view.filterValues = values; }
         state.tid = tid;
+        state.filterValues = values;
         state.mode = 'list';
         state.page = 1;
         loadList(true);
@@ -880,7 +1000,7 @@
         var tid = String(item.vod_id || item.type_id || '');
         if (!tid) { showBanner('这个目录没有可用标识'); return; }
         if (/^http/i.test(tid)) { showBanner('这个目录指向外部网页，网页端暂不支持'); return; }
-        pushView({ view: 'list', tid: tid, folderTid: tid, name: item.vod_name || '目录', mode: 'list', page: 1 });
+        pushView({ view: 'list', tid: tid, folderTid: tid, name: item.vod_name || '目录', mode: 'list', page: 1, filterValues: {} });
         applyView();
     }
 
@@ -906,6 +1026,7 @@
         el.grid.hidden = true;
         el.pager.hidden = true;
         el.cats.hidden = true;
+        el.filters.hidden = true;
         el.detail.hidden = false;
         el.detail.innerHTML = '';
 
@@ -1272,6 +1393,7 @@
         el.grid.hidden = false;
         el.pager.hidden = true;
         el.cats.hidden = false;
+        el.filters.hidden = true;
         var lives = state.lives || [];
         if (!lives.length) return;
         var live = lives[Math.min(view.live || 0, lives.length - 1)];
@@ -1435,6 +1557,7 @@
         el.grid.hidden = false;
         el.pager.hidden = true;
         el.cats.hidden = false;
+        el.filters.hidden = true;
         busy(true);
         api({ ac: 'file', path: view.path || '' }).then(function (data) {
             view.path = data.path || '';
@@ -1504,6 +1627,7 @@
         el.grid.hidden = false;
         el.pager.hidden = true;
         el.cats.hidden = false;
+        el.filters.hidden = true;
         busy(true);
         api({ ac: 'smb', host: view.host || '', share: view.share || '', path: view.path || '' }).then(function (data) {
             el.cats.innerHTML = '';
@@ -2807,6 +2931,7 @@
         applyStyle();
         state.tid = view.tid || '';
         state.folderName = view.name || '';
+        state.filterValues = view.filterValues || {};
         el.detail.hidden = true;
         el.grid.hidden = false;
         if (view.mode === 'search' && view.items) {
@@ -2815,6 +2940,7 @@
             el.searchInput.value = state.keyword;
             el.pager.hidden = true;
             el.cats.hidden = true;
+            el.filters.hidden = true;
             renderGrid(view.items, true);
             return;
         }
@@ -3013,6 +3139,9 @@
         if (!changed) return;
         state.tid = '';
         state.folderName = '';
+        state.classes = [];
+        state.filters = {};
+        state.filterValues = {};
         state.mode = 'list';
         state.keyword = '';
         state.page = 1;
@@ -3084,6 +3213,7 @@
         pushView({ view: 'list', mode: 'search', keyword: word, items: [], tid: '', site: state.site, page: 1 });
         el.pager.hidden = true;
         el.cats.hidden = true;
+        el.filters.hidden = true;
         runSearch(word);
     };
 

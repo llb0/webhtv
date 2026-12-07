@@ -159,6 +159,22 @@ select:focus, input:focus { border-color: var(--accent-on); }
 
 .cats { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
 
+/* 分类筛选：跟在分类 chip 下面，横向可滚动，避免多个下拉把页面撑高 */
+.filters { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: -4px 0 12px; }
+.filter-group {
+    display: flex; align-items: center; gap: 6px;
+    min-width: 0; padding: 4px 6px;
+    background: #131820; border: 1px solid var(--line); border-radius: 6px;
+}
+.filter-group > span { font-size: 12px; color: var(--dim); white-space: nowrap; }
+.filter-select {
+    min-width: 64px; max-width: 34vw;
+    padding: 3px 4px; border: 0; background: transparent;
+    color: var(--text); font-size: 13px;
+}
+.filter-select:focus { border-color: transparent; }
+.filter-reset { padding: 4px 10px; font-size: 12px; }
+
 .chip {
     background: #131820;
     color: var(--dim);
