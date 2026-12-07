@@ -145,6 +145,9 @@
 
     function applyView() {
         var view = topView() || { view: 'list', tid: '', mode: 'list', page: 1 };
+        // WebHome 是覆盖在列表上的整页 iframe；进入历史/直播/文件等其它视图时必须先让出界面，
+        // 否则它一直盖在 main 上面，用户点历史只会看到空网格或原网页。
+        if (state.mode === 'webhome' && state.webhome && view.view !== 'list') hideWebHomeOverlay();
         if (view.view === 'list') {
             closePlayer();
             showList(view);
@@ -434,7 +437,8 @@
         var record = itemRecord(view.item, {
             position: current, duration: isFinite(total) && total > 0 ? total : 0,
             groupFlag: view.group && view.group.flag || '', epIndex: view.index || 0,
-            epName: view.ep && view.ep.name || view.title || ''
+            epName: view.ep && view.ep.name || view.title || '',
+            __webhome: view.item.__webhome
         });
         if (!record) return;
         var list = libraryItems('history');
@@ -755,7 +759,8 @@
             vod_name: play.name || 'WebHome',
             vod_pic: play.pic || '',
             vod_id: play.id || '',
-            __webhome: true
+            __webhome: true,
+            __site: state.site
         };
         var ep = group.episodes[index];
         var view = {
@@ -777,6 +782,14 @@
 
     /** 推送的播放页替换当前播放页，不继续压栈，避免返回键要按很多次。 */
     function finishPushedPackage(view) {
+        // WebHome 播放包不会经过普通 play() 的 history 写入，必须在这里补一条，
+        // 否则历史页只有站源播放，网页 WebHome 播放完全不可见。
+        rememberHistory(view.item, {
+            position: 0, duration: 0,
+            groupFlag: view.group && view.group.flag || '',
+            epIndex: view.index || 0, epName: view.ep && view.ep.name || '',
+            __webhome: true
+        });
         var top = topView();
         if (top && top.view === 'play') {
             stack[stack.length - 1] = view;
@@ -839,6 +852,12 @@
         state.index = index;
         state.pendingSeek = 0;
         el.playerTitle.textContent = view.title;
+        rememberHistory(view.item, {
+            position: 0, duration: 0,
+            groupFlag: view.group && view.group.flag || '',
+            epIndex: index, epName: ep.name || '',
+            __webhome: true
+        });
         renderPlayerEpisodes();
         renderEpisodeSheet();
     }
@@ -971,6 +990,13 @@
         el.webhome.hidden = false;
         el.main.hidden = true;
         el.detail.hidden = true;
+    }
+
+    /** 暂时收起 WebHome 覆盖层，但保留 state.webhome；返回列表时 showList 会重新显示。 */
+    function hideWebHomeOverlay() {
+        if (el.webhome) el.webhome.hidden = true;
+        if (el.main) el.main.hidden = false;
+        if (el.detail) el.detail.hidden = true;
     }
 
     function hideWebHome() {

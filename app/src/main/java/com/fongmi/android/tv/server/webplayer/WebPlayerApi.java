@@ -253,7 +253,7 @@ public class WebPlayerApi implements Process {
                     SpiderDebug.log(TAG, "sniff follow page site=%s page=%s", siteKey, shortUrl(current));
                 }
             }
-            Map<String, String> headers = WebPageLiveResolver.resolve(App.get(), "webview://" + current, 25000L);
+            Map<String, String> headers = WebPageLiveResolver.resolve(App.get(), "webview://" + current, 25000L, siteKey);
             String media = headers.remove("__media");
             // 当前页没有媒体时，按剧集入口再试两个，避免第一集源失效就整次嗅探失败。
             if (TextUtils.isEmpty(media) && episodes.size() > 0) {
@@ -264,7 +264,7 @@ public class WebPlayerApi implements Process {
                     if (TextUtils.isEmpty(candidate) || TextUtils.equals(candidate, current)) continue;
                     if (!isEpisodePath(candidate)) continue;
                     tried++;
-                    Map<String, String> candidateHeaders = WebPageLiveResolver.resolve(App.get(), "webview://" + candidate, 15000L);
+                    Map<String, String> candidateHeaders = WebPageLiveResolver.resolve(App.get(), "webview://" + candidate, 15000L, siteKey);
                     String candidateMedia = candidateHeaders.remove("__media");
                     if (TextUtils.isEmpty(candidateMedia)) continue;
                     current = candidate;
@@ -285,6 +285,7 @@ public class WebPlayerApi implements Process {
             JsonObject payload = new JsonObject();
             payload.addProperty("vod_name", site == null || TextUtils.isEmpty(site.getName()) ? "网页播放" : site.getName());
             payload.addProperty("mark", mark);
+            payload.addProperty("pageUrl", current);
             payload.add("episodes", episodes);
             JsonObject map = new JsonObject();
             for (Map.Entry<String, String> entry : headers.entrySet()) map.addProperty(entry.getKey(), entry.getValue());
@@ -381,59 +382,181 @@ public class WebPlayerApi implements Process {
     }
 
     /**
-     * 从已经过滤后的页面里取同站播放页链接。只把 /play/ 一类明确剧集入口打包，
-     * 不把详情页、广告页混进播放队列。
+     * 从已经过滤后的页面里取同站播放页链接。
+     *
+     * <p>不能整页扁平扫描 &lt;a&gt;：播放页里“上一集/下一集”、线路 tab（#down1）、
+     * 猜你喜欢/相关推荐都带 /play、/vodplay 路径，会被当成剧集；多线路的同一批集号
+     * 也会被平铺到同一组。这里只解析真正的选集列表（ul.playlist / ul.play__list 等），
+     * 按所在的 tab-pane / 标题分组，并把线路名写进每集的 flag。
      */
     private JsonArray episodeLinks(String html, String pageUrl) {
         JsonArray result = new JsonArray();
         if (TextUtils.isEmpty(html)) {
-            addEpisode(result, pageUrl, "当前页", true);
+            addEpisode(result, pageUrl, "当前页", true, "WebHome");
             return result;
         }
-        java.util.Set<String> seen = new java.util.HashSet<>();
-        java.util.regex.Matcher matcher = java.util.regex.Pattern.compile(
-                "(?is)<a\\s+[^>]*href\\s*=\\s*([\"'])(.*?)\\1[^>]*>(.*?)</a>").matcher(html);
-        String baseHost = hostOf(pageUrl);
-        int count = 0;
-        while (matcher.find() && count < 300) {
-            String href = htmlDecode(matcher.group(2));
-            String text = htmlDecode(matcher.group(3).replaceAll("(?is)<[^>]+>", " ")).replaceAll("\\s+", " ").trim();
-            if (TextUtils.isEmpty(href) || TextUtils.isEmpty(text)) continue;
-            String absolute;
-            try {
-                absolute = new java.net.URL(new java.net.URL(pageUrl), href).toString();
-            } catch (Throwable e) {
-                continue;
-            }
-            if (!absolute.startsWith("http")) continue;
-            if (!sameHostText(baseHost, hostOf(absolute))) continue;
-            if (!isEpisodePath(absolute)) continue;
-            if (!seen.add(absolute)) continue;
-            addEpisode(result, absolute, text, false);
-            count++;
-        }
-        if (result.size() == 0) addEpisode(result, pageUrl, "当前页", true);
-        else {
-            boolean hasCurrent = false;
-            for (int i = 0; i < result.size(); i++) {
-                if (TextUtils.equals(Json.safeString(result.get(i).getAsJsonObject(), "pageUrl"), pageUrl)) {
-                    hasCurrent = true;
-                    break;
+        java.util.Map<String, String> tabNames = tabNames(html);
+        java.util.Map<String, JsonArray> groups = new java.util.LinkedHashMap<>();
+        java.util.regex.Matcher blocks = java.util.regex.Pattern.compile(
+                "(?is)<ul\\b([^>]*)>(.*?)</ul>").matcher(html);
+        int groupIndex = 0;
+        while (blocks.find()) {
+            String attrs = blocks.group(1) == null ? "" : blocks.group(1);
+            String inner = blocks.group(2) == null ? "" : blocks.group(2);
+            if (!isPlaylistBlock(attrs, inner)) continue;
+            String flag = groupName(html, blocks.start(), tabNames, groupIndex);
+            groupIndex++;
+            JsonArray episodes = new JsonArray();
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            java.util.regex.Matcher anchors = java.util.regex.Pattern.compile(
+                    "(?is)<a\\s+[^>]*href\\s*=\\s*([\"'])(.*?)\\1[^>]*>(.*?)</a>").matcher(inner);
+            String baseHost = hostOf(pageUrl);
+            while (anchors.find() && episodes.size() < 300) {
+                String href = htmlDecode(anchors.group(2));
+                String tag = anchors.group(0);
+                String title = attr(tag, "title");
+                String text = htmlDecode(anchors.group(3).replaceAll("(?is)<[^>]+>", " ")).replaceAll("\\s+", " ").trim();
+                String name = cleanEpisodeName(TextUtils.isEmpty(title) ? text : title);
+                if (TextUtils.isEmpty(href) || TextUtils.isEmpty(name) || badEpisodeName(name)) continue;
+                String absolute;
+                try {
+                    absolute = new java.net.URL(new java.net.URL(pageUrl), href).toString();
+                } catch (Throwable e) {
+                    continue;
                 }
+                if (!absolute.startsWith("http")) continue;
+                if (!sameHostText(baseHost, hostOf(absolute))) continue;
+                if (!isEpisodePath(absolute)) continue;
+                if (!seen.add(absolute)) continue;
+                episodes.add(episode(absolute, name, false, flag));
             }
-            if (!hasCurrent) result.add(episode(pageUrl, "当前页", true));
+            if (episodes.size() > 0) {
+                if (groups.containsKey(flag)) flag = flag + " " + (groups.size() + 1);
+                for (int i = 0; i < episodes.size(); i++) {
+                    episodes.get(i).getAsJsonObject().addProperty("flag", flag);
+                }
+                groups.put(flag, episodes);
+            }
+        }
+        if (groups.isEmpty()) {
+            addEpisode(result, pageUrl, "当前页", true, "WebHome");
+            return result;
+        }
+        for (java.util.Map.Entry<String, JsonArray> entry : groups.entrySet()) {
+            for (int i = 0; i < entry.getValue().size(); i++) result.add(entry.getValue().get(i));
+        }
+        boolean hasCurrent = false;
+        for (int i = 0; i < result.size(); i++) {
+            if (TextUtils.equals(Json.safeString(result.get(i).getAsJsonObject(), "pageUrl"), pageUrl)) {
+                hasCurrent = true;
+                break;
+            }
+        }
+        // 从播放页进来的当前集正常会在选集列表里；个别站点用 JS 生成当前集链接，
+        // 这里补一条“当前页”，flag 跟随第一组，避免当前媒体没有落点。
+        if (!hasCurrent && isEpisodePath(pageUrl)) {
+            String flag = groups.keySet().iterator().next();
+            result.add(episode(pageUrl, "当前页", true, flag));
         }
         return result;
     }
 
+    /** 线路 tab 的锚文本：<a ... href="#down1">播放源1</a>。 */
+    private java.util.Map<String, String> tabNames(String html) {
+        java.util.Map<String, String> names = new java.util.LinkedHashMap<>();
+        java.util.regex.Matcher matcher = java.util.regex.Pattern.compile(
+                "(?is)<a\\s+[^>]*href\\s*=\\s*[\"']#([^\"']+)[\"'][^>]*>(.*?)</a>").matcher(html);
+        while (matcher.find()) {
+            String name = htmlDecode(matcher.group(2).replaceAll("(?is)<[^>]+>", " ")).replaceAll("\\s+", " ").trim();
+            if (!TextUtils.isEmpty(name)) names.put(matcher.group(1), name);
+        }
+        return names;
+    }
+
+    private boolean isPlaylistBlock(String attrs, String inner) {
+        String lower = attrs.toLowerCase(Locale.ROOT);
+        boolean hint = lower.contains("playlist") || lower.contains("play__list") || lower.contains("play-list")
+                || lower.contains("episode") || lower.contains("选集");
+        int total = 0;
+        int episodeLike = 0;
+        java.util.regex.Matcher matcher = java.util.regex.Pattern.compile(
+                "(?is)<a\\s+[^>]*href\\s*=\\s*[\"'](.*?)[\"'][^>]*>(.*?)</a>").matcher(inner);
+        while (matcher.find()) {
+            String text = htmlDecode(matcher.group(2).replaceAll("(?is)<[^>]+>", " ")).replaceAll("\\s+", " ").trim();
+            if (text.isEmpty()) continue;
+            total++;
+            if (episodeLikeName(text)) episodeLike++;
+        }
+        // 没有 class 提示时，只有“几乎每一条都像集号”才认作选集，避免把相关推荐当剧集。
+        return total >= 2 && (hint || episodeLike == total);
+    }
+
+    private String groupName(String html, int blockStart, java.util.Map<String, String> tabNames, int index) {
+        int from = Math.max(0, blockStart - 2200);
+        String prefix = html.substring(from, blockStart);
+        String paneId = "";
+        java.util.regex.Matcher panes = java.util.regex.Pattern.compile("(?is)<div\\b[^>]*>").matcher(prefix);
+        while (panes.find()) {
+            String tag = panes.group(0);
+            if (!tag.toLowerCase(Locale.ROOT).contains("tab-pane")) continue;
+            String id = attr(tag, "id");
+            if (!TextUtils.isEmpty(id)) paneId = id;
+        }
+        if (!TextUtils.isEmpty(paneId) && tabNames.containsKey(paneId)) return tabNames.get(paneId);
+        String heading = "";
+        java.util.regex.Matcher headings = java.util.regex.Pattern.compile("(?is)<h3\\b[^>]*>(.*?)</h3>").matcher(prefix);
+        while (headings.find()) {
+            String text = htmlDecode(headings.group(1).replaceAll("(?is)<[^>]+>", " ")).replaceAll("\\s+", " ").trim();
+            if (!TextUtils.isEmpty(text) && !badEpisodeName(text)) heading = text;
+        }
+        if (!TextUtils.isEmpty(heading)) return heading;
+        return "线路" + (index + 1);
+    }
+
+    private String attr(String tag, String name) {
+        if (TextUtils.isEmpty(tag)) return "";
+        java.util.regex.Matcher matcher = java.util.regex.Pattern.compile(
+                "(?is)" + java.util.regex.Pattern.quote(name) + "\\s*=\\s*([\"'])(.*?)\\1").matcher(tag);
+        return matcher.find() ? htmlDecode(matcher.group(2)) : "";
+    }
+
+    private String cleanEpisodeName(String text) {
+        String value = text == null ? "" : text.replaceAll("\\s+", " ").trim();
+        return value.length() > 80 ? value.substring(0, 80).trim() : value;
+    }
+
+    private boolean episodeLikeName(String text) {
+        String value = text == null ? "" : text.trim();
+        return value.matches(".*第\\s*[0-9一二三四五六七八九十百千]+\\s*[集话期].*")
+                || value.matches("(?i).*\\b(?:ep|e)\\s*\\d+.*")
+                || value.matches("^\\d{1,4}$");
+    }
+
+    private boolean badEpisodeName(String text) {
+        String value = text == null ? "" : text.replaceAll("\\s+", "");
+        return value.equals("上一集") || value.equals("下一集") || value.equals("播放选集")
+                || value.equals("相关推荐") || value.equals("猜你喜欢") || value.equals("切换线路")
+                || value.contains("播放源") || value.contains("线路") || value.equals("展开")
+                || value.equals("收起") || value.equals("更多") || value.equals("排序");
+    }
+
     private void addEpisode(JsonArray array, String url, String name, boolean current) {
-        array.add(episode(url, name, current));
+        addEpisode(array, url, name, current, "WebHome");
+    }
+
+    private void addEpisode(JsonArray array, String url, String name, boolean current, String flag) {
+        array.add(episode(url, name, current, flag));
     }
 
     private JsonObject episode(String url, String name, boolean current) {
+        return episode(url, name, current, "WebHome");
+    }
+
+    private JsonObject episode(String url, String name, boolean current, String flag) {
         JsonObject ep = new JsonObject();
         ep.addProperty("name", TextUtils.isEmpty(name) ? "播放" : name);
         ep.addProperty("pageUrl", url);
+        ep.addProperty("flag", TextUtils.isEmpty(flag) ? "WebHome" : flag);
         if (current) ep.addProperty("mediaUrl", ""); // 真正的 mediaUrl 由 build 前单独填
         return ep;
     }

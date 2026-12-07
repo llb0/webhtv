@@ -1,6 +1,7 @@
 package com.fongmi.android.tv.server.webplayer;
 
 import android.content.Context;
+import android.text.TextUtils;
 import android.os.Handler;
 import android.os.Looper;
 import android.webkit.CookieManager;
@@ -10,7 +11,12 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+
 import com.github.catvod.crawler.SpiderDebug;
+import com.fongmi.android.tv.web.ext.WebHomeExtension;
+import com.fongmi.android.tv.web.ext.WebHomeExtensionRegistry;
 
 import java.io.ByteArrayInputStream;
 import java.util.LinkedHashMap;
@@ -49,6 +55,11 @@ final class WebPageLiveResolver {
 
     /** 阻塞式解析（在 NanoHTTPD 线程调用），返回 mediaUrl/headers/referer，失败抛 IOException。 */
     static Map<String, String> resolve(Context context, String target, long timeoutMs) throws Exception {
+        return resolve(context, target, timeoutMs, "");
+    }
+
+    /** 网页端 /sniff 和 App WebHome 共用同一套站源扩展，避免两边嗅探规则不一致。 */
+    static Map<String, String> resolve(Context context, String target, long timeoutMs, String siteKey) throws Exception {
         String page = pageUrl(target);
         if (!page.startsWith("http")) throw new IllegalArgumentException("webview 频道地址无效");
         CountDownLatch latch = new CountDownLatch(1);
@@ -65,6 +76,7 @@ final class WebPageLiveResolver {
                 settings.setMediaPlaybackRequiresUserGesture(false);
                 settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
                 settings.setUserAgentString(DESKTOP_UA);
+                installExtensions(view, siteKey);
                 view.setWebViewClient(new WebViewClient() {
                     @Override
                     public WebResourceResponse shouldInterceptRequest(WebView webView, WebResourceRequest request) {
@@ -120,6 +132,29 @@ final class WebPageLiveResolver {
         Map<String, String> result = headersFor(page, mediaUrl);
         result.put("__media", mediaUrl);
         return result;
+    }
+
+    /** 把 WebHome 注册表里当前站点启用的扩展挂到 document-start；内置嗅探脚本走的就是这条路径。 */
+    private static void installExtensions(WebView view, String siteKey) {
+        if (TextUtils.isEmpty(siteKey)) return;
+        try {
+            if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return;
+            StringBuilder script = new StringBuilder();
+            script.append("window.fm=window.fm||{};")
+                    .append("window.fm.cache=window.fm.cache||{get:function(k,d){return Promise.resolve(d===undefined?'':d);},set:function(){return Promise.resolve();},del:function(){return Promise.resolve();}};")
+                    .append("window.fm.ext=window.fm.ext||{log:function(){},toast:function(){}};");
+            int injected = 0;
+            for (WebHomeExtension extension : WebHomeExtensionRegistry.get().get(siteKey)) {
+                if (!WebHomeExtension.RUN_AT_START.equals(extension.getRunAt())) continue;
+                script.append('\n').append(extension.script(siteKey));
+                injected++;
+                SpiderDebug.log(TAG, "inject extension site=%s id=%s runAt=%s", siteKey, extension.getId(), extension.getRunAt());
+            }
+            if (injected == 0) return;
+            WebViewCompat.addDocumentStartJavaScript(view, script.toString(), java.util.Collections.singleton("*"));
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "inject extension failed site=%s error=%s", siteKey, e.getMessage());
+        }
     }
 
     private static Map<String, String> headersFor(String page, String mediaUrl) {

@@ -175,8 +175,32 @@ public final class WebPlayerPlayQueue {
         int currentIndex = 0;
         String currentUrl = "";
         boolean located = false;
+
+        // 多线路里“第01集”会重复出现，只按 mark 找会永远落在第一条线路。
+        // 嗅探结果带了当前真实 pageUrl，优先按 URL 定位到当前线路和当前集。
+        String currentPage = first(Json.safeString(payload, "pageUrl"), Json.safeString(payload, "currentPageUrl"));
+        if (!TextUtils.isEmpty(currentPage)) {
+            int flagIndex = 0;
+            for (Map.Entry<String, JsonArray> entry : groups.entrySet()) {
+                JsonArray episodes = entry.getValue();
+                for (int i = 0; i < episodes.size(); i++) {
+                    JsonObject ep = episodes.get(i).getAsJsonObject();
+                    if (TextUtils.equals(currentPage, Json.safeString(ep, "pageUrl"))) {
+                        currentFlag = flagIndex;
+                        currentIndex = i;
+                        currentUrl = Json.safeString(ep, "mediaUrl");
+                        located = true;
+                        break;
+                    }
+                }
+                if (located) break;
+                flagIndex++;
+            }
+        }
+
         int flagIndex = 0;
         for (Map.Entry<String, JsonArray> entry : groups.entrySet()) {
+            if (located) break;
             JsonArray episodes = entry.getValue();
             int found = -1;
             for (int i = 0; i < episodes.size(); i++) {
