@@ -150,6 +150,11 @@ public final class WebHomeHeadlessCapture {
                         message.messageLevel(), message.lineNumber(), safeUrl(message.sourceId()), safeText(message.message()));
                 return true;
             }
+
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, android.os.Message resultMsg) {
+                return false;
+            }
         });
         webView.setWebViewClient(new WebViewClient() {
             @Override
@@ -172,11 +177,6 @@ public final class WebHomeHeadlessCapture {
                     SpiderDebug.log(TAG, "intercept failed url=%s error=%s", safeUrl(request == null ? "" : request.getUrl().toString()), e.getMessage());
                     return super.shouldInterceptRequest(view, request);
                 }
-            }
-
-            @Override
-            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, android.os.Message resultMsg) {
-                return false;
             }
 
             @Override
