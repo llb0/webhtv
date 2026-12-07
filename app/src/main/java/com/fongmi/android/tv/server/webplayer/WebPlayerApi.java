@@ -678,6 +678,7 @@ public class WebPlayerApi implements Process {
             result.addProperty("title", site.getName());
             result.addProperty("pageId", id);
             result.addProperty("pageUrl", page.url == null ? "" : page.url);
+            result.addProperty("homePage", site.getHomePage() == null ? "" : site.getHomePage());
             result.addProperty("url", HOME_VIEW + "?p=" + id);
             SpiderDebug.log(TAG, "webhome page site=%s pageId=%s bytes=%s page=%s",
                     site.getKey(), id, html.length(), shortUrl(pageUrl));
@@ -768,7 +769,7 @@ public class WebPlayerApi implements Process {
         clean = clean.replaceAll("(?is)<meta[^>]+http-equiv\\s*=\\s*[\"']?content-security-policy[\"']?[^>]*>", "");
         String base = TextUtils.isEmpty(baseUrl) ? "" : baseUrl;
         String injection = (TextUtils.isEmpty(base) ? "" : "<base href=\"" + htmlAttr(base) + "\">")
-                + homeBridgeScript(siteKey);
+                + homeBridgeScript(siteKey) + homeCrossOriginLinkHideScript();
         String lower = clean.toLowerCase(Locale.ROOT);
         int head = lower.indexOf("<head");
         int insert;
@@ -827,6 +828,29 @@ public class WebPlayerApi implements Process {
                 "req:function(){return Promise.reject(new Error('network bridge unavailable'));},ctrl:noop,stat:noop,preloadArtwork:noop};" +
                 "try{parent.postMessage({__wpHome:1,type:'ready'},'*');}catch(e){}" +
                 "})();</script>";
+    }
+
+    /**
+     * 只隐藏 href 指向其它域名的链接，不碰图片、iframe 和媒体资源：
+     * 海报常放在 CDN 上，按图片域名拦会把正常封面误伤。
+     * 页面自己的广告脚本仍可能用 location.href 跳转，父页面还有一道跨域点击拦截。
+     */
+    private String homeCrossOriginLinkHideScript() {
+        return "<script>(function(){"
+                + "function hide(){try{"
+                + "var base=document.baseURI||location.href;var home=new URL(base);"
+                + "var links=document.querySelectorAll('a[href]');"
+                + "for(var i=0;i<links.length;i++){var el=links[i],raw=el.getAttribute('href')||'';"
+                + "if(!raw||raw.charAt(0)==='#'||/^(javascript|mailto|tel):/i.test(raw))continue;"
+                + "var u;try{u=new URL(raw,base);}catch(e){continue;}"
+                + "if(!/^https?:/i.test(u.protocol))continue;"
+                + "if(u.hostname!==home.hostname){el.style.setProperty('display','none','important');el.setAttribute('aria-hidden','true');}"
+                + "}"
+                + "}catch(e){}}"
+                + "function later(){if(window.__wpCrossTimer)return;window.__wpCrossTimer=setTimeout(function(){window.__wpCrossTimer=0;hide();},200);}"
+                + "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',hide);else hide();"
+                + "try{new MutationObserver(later).observe(document.documentElement,{childList:true,subtree:true});}catch(e){}"
+                + "})();</script>";
     }
 
     private String htmlAttr(String value) {

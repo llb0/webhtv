@@ -2054,6 +2054,7 @@ public class HomeWebController {
         StringBuilder script = new StringBuilder();
         for (WebHomeExtension extension : WebHomeExtensionRegistry.get().get(site.getKey())) {
             if (!WebHomeExtension.RUN_AT_START.equals(extension.getRunAt())) continue;
+            if (extension.isSnifferOrAdBlock()) continue;
             if (script.length() == 0) script.append(getSdk());
             script.append('\n').append(extension.script(site.getKey()));
         }
@@ -2068,6 +2069,7 @@ public class HomeWebController {
                 || !documentStartKey.equals(site.getKey())) return;
         for (WebHomeExtension extension : WebHomeExtensionRegistry.get().get(site.getKey())) {
             if (!WebHomeExtension.RUN_AT_START.equals(extension.getRunAt())) continue;
+            if (extension.isSnifferOrAdBlock()) continue;
             injectedExtensions.add(extension.getId());
             WebHomeExtensionRegistry.get().recordInject(extension, site.getKey(), WebHomeExtension.RUN_AT_START);
         }
@@ -2088,6 +2090,7 @@ public class HomeWebController {
         if (target == null || !target.injectsSiteExtensions() || !sdkReady || site == null || !isVisible()) return;
         for (WebHomeExtension extension : WebHomeExtensionRegistry.get().get(site.getKey())) {
             if (!extension.shouldInjectAt(runAt)) continue;
+            if (extension.isSnifferOrAdBlock()) continue;
             if (!injectedExtensions.add(extension.getId())) continue;
             if (WebHomeExtension.RUN_AT_START.equals(extension.getRunAt())) SpiderDebug.log("webhome-ext", "document-start downgraded id=%s site=%s", extension.getId(), site.getKey());
             SpiderDebug.log("webhome-ext", "inject id=%s runAt=%s target=%s site=%s", extension.getId(), extension.getRunAt(), runAt, site.getKey());

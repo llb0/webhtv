@@ -141,6 +141,15 @@ public class WebHomeExtension {
         return id;
     }
 
+    /**
+     * 广告过滤 / 媒体嗅探脚本。嗅探由原生请求拦截完成，广告过滤由原生 WebHomeAdBlocker
+     * 和页面内“只隐藏跨域链接”的小脚本完成，这两个扩展再注入只会拖慢页面。
+     */
+    public boolean isSnifferOrAdBlock() {
+        String text = id == null ? "" : id.toLowerCase(Locale.ROOT);
+        return text.contains("sniffer") || text.contains("adblock");
+    }
+
     public String getName() {
         return name;
     }

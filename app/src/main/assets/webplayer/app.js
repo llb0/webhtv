@@ -1051,7 +1051,7 @@
         }
         closePlayer();
         state.mode = 'webhome';
-        state.webhome = { site: siteKey, url: '', pageId: '', pageUrl: '', lastUrl: '', direct: false };
+        state.webhome = { site: siteKey, url: '', pageId: '', pageUrl: '', homePage: '', lastUrl: '', direct: false };
         if (el.main) el.main.hidden = true;
         if (el.webhome) el.webhome.hidden = false;
         if (el.webhomeTitle) el.webhomeTitle.textContent = site.name || siteKey;
@@ -1062,7 +1062,7 @@
         return request(HOME, params, 60000).then(function (data) {
             if (!data || !data.url) throw new Error('后端没有返回 WebHome 页面');
             if (state.site !== siteKey || state.mode !== 'webhome') return;
-            state.webhome = { site: siteKey, url: data.url, pageId: data.pageId || '', pageUrl: data.pageUrl || '', lastUrl: '', direct: false };
+            state.webhome = { site: siteKey, url: data.url, pageId: data.pageId || '', pageUrl: data.pageUrl || '', homePage: data.homePage || data.pageUrl || '', lastUrl: '', direct: false };
             setWebHomeFrame(data.url);
             showWebHomeMsg('');
         }).catch(function (e) {
@@ -1127,6 +1127,18 @@
         return item;
     }
 
+    /** 与后端 sameHost 同一口径：同域或当前站域名的子域才允许在 WebHome 里导航。 */
+    function webHomeSameSite(url) {
+        try {
+            var base = new URL(state.webhome.homePage || state.webhome.pageUrl || '');
+            var target = new URL(url);
+            if (!base.hostname || !target.hostname) return false;
+            return target.hostname === base.hostname || target.hostname.endsWith('.' + base.hostname);
+        } catch (e) {
+            return false;
+        }
+    }
+
     function onWebHomeMessage(event) {
         if (!state.webhome || !el.webhomeFrame || event.source !== el.webhomeFrame.contentWindow) return;
         var data = event.data;
@@ -1139,15 +1151,17 @@
         }
         if (data.type === 'visited' || data.type === 'navigate') {
             // 每次点击都由桥交出来：前端记录真实地址后，把 iframe 切到同源代理 URL。
-            // 代理页仍是本站地址，父页面始终知道当前页；这里必须 preventDefault，
-            // 否则 iframe 会先按 base 跳到远程站点，父页面就跟丢了。
+            // 跨域链接不跳转，否则 iframe 会落到后端 400 提示页，用户还得返回一次。
             var visited = String(data.url || '');
-            if (/^https?:/i.test(visited)) {
-                state.webhome.lastUrl = visited;
-                state.webhome.pageUrl = visited;
-                state.webhome.direct = true;
-                setWebHomeFrame(webHomeProxyUrl(visited));
+            if (!/^https?:/i.test(visited)) return;
+            if (!webHomeSameSite(visited)) {
+                showBanner('该链接指向站外，已拦截');
+                return;
             }
+            state.webhome.lastUrl = visited;
+            state.webhome.pageUrl = visited;
+            state.webhome.direct = true;
+            setWebHomeFrame(webHomeProxyUrl(visited));
             return;
         }
         if (data.type !== 'call') return;

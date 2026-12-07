@@ -241,13 +241,24 @@ public final class WebHomeHeadlessCapture {
             // 即使扩展没准备好，也要注入最小 fm 空实现，避免广告脚本访问 window.fm 时报错。
             webView.evaluateJavascript(fmNoopScript(site), null);
             List<WebHomeExtension> extensions = registry.get(site.getKey());
+            int injected = 0;
             for (WebHomeExtension extension : extensions) {
                 if (extension == null || !registry.isExtensionEnabled(extension)) continue;
+                if (extension.isSnifferOrAdBlock()) {
+                    SpiderDebug.log(TAG, "skip auxiliary script site=%s id=%s", site.getKey(), extension.getId());
+                    continue;
+                }
                 String script = extension.script(site.getKey());
                 if (TextUtils.isEmpty(script)) continue;
                 SpiderDebug.log(TAG, "inject extension site=%s id=%s runAt=%s",
                         site.getKey(), extension.getId(), extension.getRunAt());
                 webView.evaluateJavascript(script, null);
+                injected++;
+            }
+            if (injected == 0) {
+                // 没有需要注入的业务脚本就不空等扩展执行窗口，直接滚动抓 DOM。
+                scrollThenCapture(webView, site, handler, done, destroyed, result, pageVersion, version);
+                return;
             }
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "inject extensions failed site=%s error=%s", site.getKey(), e.toString());
