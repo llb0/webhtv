@@ -522,6 +522,12 @@
             remark.textContent = progress || item.vod_remarks || item.type_name || '';
             card.appendChild(remark);
             card.onclick = function () {
+                // WebHome 历史记录用的是首页源，不能直接拿播放包里的 inline id 起播；
+                // 先回到详情，再由详情里的剧集入口播放，跟 App WebHome 走同一条链路。
+                if (view.kind === 'history' && item.__webhome) {
+                    openDetail(item.vod_id, state.webhome ? state.webhome.site : item.__site, false);
+                    return;
+                }
                 if (view.kind === 'history') resumeHistory(item);
                 else openDetail(item.vod_id, item.__site);
             };
@@ -761,7 +767,7 @@
             vod_pic: play.pic || '',
             vod_id: play.id || '',
             __webhome: true,
-            __site: state.site
+            __site: state.webhome ? state.webhome.site : state.site
         };
         var ep = group.episodes[index];
         var view = {
@@ -822,7 +828,9 @@
             return;
         }
         busy(true);
-        request(EPISODE, { u: ep.pageUrl }, 30000).then(function (data) {
+        var params = { u: ep.pageUrl, site: state.webhome ? state.webhome.site : state.site };
+        if (state.configKey) params.configKey = state.configKey;
+        request(EPISODE, params, 90000).then(function (data) {
             if (!data || !data.url) throw new Error('手机端没有返回媒体地址');
             ep.mediaUrl = data.url;
             if (data.headerKey) ep.headerKey = data.headerKey;
@@ -1203,7 +1211,7 @@
         showWebHomeMsg('正在让手机端嗅探当前页面…');
         var params = { u: url, site: siteKey };
         if (state.configKey) params.configKey = state.configKey;
-        return request(SNIFF, params, 60000).then(function (data) {
+        return request(SNIFF, params, 90000).then(function (data) {
             if (!data || !data.play) throw new Error('后端没有返回播放包');
             showWebHomeMsg('');
             applyPlayPackage(data.play);

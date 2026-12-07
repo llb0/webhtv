@@ -12,6 +12,7 @@ import com.fongmi.android.tv.share.SmbShareController;
 import com.fongmi.android.tv.smb.SmbClient;
 import com.fongmi.android.tv.smb.SmbCredentialStore;
 import com.fongmi.android.tv.server.impl.Process;
+import com.fongmi.android.tv.web.HeaderPolicy;
 import com.fongmi.android.tv.web.WebHomeHiddenResolver;
 import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.net.OkHttp;
@@ -253,8 +254,16 @@ public class WebPlayerApi implements Process {
                     SpiderDebug.log(TAG, "sniff follow page site=%s page=%s", siteKey, shortUrl(current));
                 }
             }
-            Map<String, String> headers = WebPageLiveResolver.resolve(App.get(), "webview://" + current, 25000L, siteKey);
-            String media = headers.remove("__media");
+            JsonObject resolved = resolveWithWebHome(siteKey, current, true);
+            String resolvedPage = resolved == null ? "" : Json.safeString(resolved, "pageUrl");
+            if (!TextUtils.isEmpty(resolvedPage)) current = resolvedPage;
+            String resolvedHtml = resolved == null ? "" : Json.safeString(resolved, "html");
+            if (!TextUtils.isEmpty(resolvedHtml)) {
+                html = resolvedHtml;
+                episodes = episodeLinks(html, current);
+            }
+            Map<String, String> headers = HeaderPolicy.parse(resolved == null ? null : resolved.get("headers"));
+            String media = resolved == null ? "" : Json.safeString(resolved, "url");
             // 当前页没有媒体时，按剧集入口再试两个，避免第一集源失效就整次嗅探失败。
             if (TextUtils.isEmpty(media) && episodes.size() > 0) {
                 int tried = 0;
@@ -264,8 +273,9 @@ public class WebPlayerApi implements Process {
                     if (TextUtils.isEmpty(candidate) || TextUtils.equals(candidate, current)) continue;
                     if (!isEpisodePath(candidate)) continue;
                     tried++;
-                    Map<String, String> candidateHeaders = WebPageLiveResolver.resolve(App.get(), "webview://" + candidate, 15000L, siteKey);
-                    String candidateMedia = candidateHeaders.remove("__media");
+                    JsonObject candidateResolved = resolveWithWebHome(siteKey, candidate);
+                    Map<String, String> candidateHeaders = HeaderPolicy.parse(candidateResolved == null ? null : candidateResolved.get("headers"));
+                    String candidateMedia = candidateResolved == null ? "" : Json.safeString(candidateResolved, "url");
                     if (TextUtils.isEmpty(candidateMedia)) continue;
                     current = candidate;
                     headers = candidateHeaders;
@@ -573,7 +583,10 @@ public class WebPlayerApi implements Process {
         try {
             String path = android.net.Uri.parse(url).getPath();
             path = path == null ? "" : path.toLowerCase(Locale.ROOT);
-            return path.contains("/play") || path.contains("/vodplay") || path.contains("/episode");
+            // 不同站点的播放页路径不统一：/play/、/vodplay/，也有 /voddetail/xxx-1-1.html。
+            // 只认“两个数字段 + html”，避免把普通详情页当成剧集页。
+            return path.contains("/play") || path.contains("/vodplay") || path.contains("/episode")
+                    || path.matches(".*-\\d+-\\d+\\.html?$");
         } catch (Throwable e) {
             return false;
         }
@@ -599,6 +612,29 @@ public class WebPlayerApi implements Process {
     }
 
     /**
+     * 网页端的嗅探/剧集解析统一交给 App WebHome 的隐藏实例：
+     * 同一套站点脚本、广告过滤和 JS 解析规则，不在 webplayer 里另造一套。
+     */
+    private JsonObject resolveWithWebHome(String siteKey, String pageUrl) {
+        return resolveWithWebHome(siteKey, pageUrl, false);
+    }
+
+    private JsonObject resolveWithWebHome(String siteKey, String pageUrl, boolean withHtml) {
+        if (TextUtils.isEmpty(pageUrl)) return null;
+        JsonObject payload = new JsonObject();
+        payload.addProperty("siteKey", siteKey == null ? "" : siteKey);
+        payload.addProperty("pageUrl", pageUrl);
+        payload.addProperty("url", pageUrl);
+        payload.addProperty("href", pageUrl);
+        JsonObject resolved = withHtml ? WebHomeHiddenResolver.resolvePage(payload) : WebHomeHiddenResolver.resolve(payload);
+        SpiderDebug.log(TAG, "webhome inline resolve site=%s page=%s url=%s html=%s",
+                siteKey, shortUrl(pageUrl),
+                resolved == null ? "" : shortUrl(Json.safeString(resolved, "url")),
+                resolved != null && resolved.has("html") ? resolved.get("html").getAsString().length() : 0);
+        return resolved;
+    }
+
+    /**
      * 解析剧集页：网页端点没有 mediaUrl 的集时调用。
      * 解析工作全部在手机端 WebView 完成，浏览器只拿到最终媒体地址和 headerKey。
      */
@@ -608,11 +644,13 @@ public class WebPlayerApi implements Process {
             return Nano.error(Response.Status.BAD_REQUEST, "Bad page url");
         }
         try {
-            Map<String, String> headers = WebPageLiveResolver.resolve(App.get(), "webview://" + page, 25000L);
-            String media = headers.remove("__media");
+            String siteKey = session.getParms().get("site");
+            JsonObject resolved = resolveWithWebHome(siteKey, page);
+            String media = resolved == null ? "" : Json.safeString(resolved, "url");
             if (TextUtils.isEmpty(media)) {
                 return Nano.error(Response.Status.INTERNAL_ERROR, "没有解析到媒体地址");
             }
+            Map<String, String> headers = HeaderPolicy.parse(resolved.get("headers"));
             String headerKey = WebPlayerHeaderStore.putMap(currentToken(), headers);
             com.google.gson.JsonObject result = new com.google.gson.JsonObject();
             result.addProperty("url", media);
@@ -769,7 +807,7 @@ public class WebPlayerApi implements Process {
         clean = clean.replaceAll("(?is)<meta[^>]+http-equiv\\s*=\\s*[\"']?content-security-policy[\"']?[^>]*>", "");
         String base = TextUtils.isEmpty(baseUrl) ? "" : baseUrl;
         String injection = (TextUtils.isEmpty(base) ? "" : "<base href=\"" + htmlAttr(base) + "\">")
-                + homeBridgeScript(siteKey) + homeCrossOriginLinkHideScript();
+                + homeBridgeScript(siteKey) + homeAdblockScript(siteKey);
         String lower = clean.toLowerCase(Locale.ROOT);
         int head = lower.indexOf("<head");
         int insert;
@@ -831,26 +869,26 @@ public class WebPlayerApi implements Process {
     }
 
     /**
-     * 只隐藏 href 指向其它域名的链接，不碰图片、iframe 和媒体资源：
-     * 海报常放在 CDN 上，按图片域名拦会把正常封面误伤。
-     * 页面自己的广告脚本仍可能用 location.href 跳转，父页面还有一道跨域点击拦截。
+     * 代理页里恢复站点的广告过滤扩展；启用/禁用仍由 WebHome 设置控制，
+     * 这里不自己造规则，也不再额外塞一个跨域 href 隐藏脚本。
      */
-    private String homeCrossOriginLinkHideScript() {
-        return "<script>(function(){"
-                + "function hide(){try{"
-                + "var base=document.baseURI||location.href;var home=new URL(base);"
-                + "var links=document.querySelectorAll('a[href]');"
-                + "for(var i=0;i<links.length;i++){var el=links[i],raw=el.getAttribute('href')||'';"
-                + "if(!raw||raw.charAt(0)==='#'||/^(javascript|mailto|tel):/i.test(raw))continue;"
-                + "var u;try{u=new URL(raw,base);}catch(e){continue;}"
-                + "if(!/^https?:/i.test(u.protocol))continue;"
-                + "if(u.hostname!==home.hostname){el.style.setProperty('display','none','important');el.setAttribute('aria-hidden','true');}"
-                + "}"
-                + "}catch(e){}}"
-                + "function later(){if(window.__wpCrossTimer)return;window.__wpCrossTimer=setTimeout(function(){window.__wpCrossTimer=0;hide();},200);}"
-                + "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',hide);else hide();"
-                + "try{new MutationObserver(later).observe(document.documentElement,{childList:true,subtree:true});}catch(e){}"
-                + "})();</script>";
+    private String homeAdblockScript(String siteKey) {
+        if (TextUtils.isEmpty(siteKey)) return "";
+        try {
+            com.fongmi.android.tv.web.ext.WebHomeExtensionRegistry registry =
+                    com.fongmi.android.tv.web.ext.WebHomeExtensionRegistry.get();
+            StringBuilder script = new StringBuilder();
+            for (com.fongmi.android.tv.web.ext.WebHomeExtension extension : registry.get(siteKey)) {
+                if (extension == null || !registry.isExtensionEnabled(extension)) continue;
+                if (!extension.getId().toLowerCase(Locale.ROOT).contains("adblock")) continue;
+                script.append('\n').append(extension.script(siteKey));
+            }
+            if (script.length() == 0) return "";
+            return "<script>" + script + "</script>";
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "home adblock inject failed site=%s error=%s", siteKey, e.getMessage());
+            return "";
+        }
     }
 
     private String htmlAttr(String value) {

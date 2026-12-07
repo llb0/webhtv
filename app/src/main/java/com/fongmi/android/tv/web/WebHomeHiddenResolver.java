@@ -14,6 +14,7 @@ import com.github.catvod.utils.Json;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -73,6 +74,18 @@ public final class WebHomeHiddenResolver {
      * 必须在后台线程调用。
      */
     public static JsonObject resolve(JsonObject payload) {
+        return run(payload, false);
+    }
+
+    /**
+     * 同一次隐藏加载里同时拿到解析结果和经过站点脚本处理后的 DOM。
+     * 网页端嗅探需要这份 DOM 才能看到多线路 tab，而不是抓原始 HTML 只拿到一条。
+     */
+    public static JsonObject resolvePage(JsonObject payload) {
+        return run(payload, true);
+    }
+
+    private static JsonObject run(JsonObject payload, boolean withHtml) {
         synchronized (LOCK) {
             if (running) return null;
             running = true;
@@ -115,9 +128,34 @@ public final class WebHomeHiddenResolver {
                 SpiderDebug.log("webhome-inline", "hidden resolve not ready cost=%sms", System.currentTimeMillis() - start);
                 return null;
             }
-            JsonObject object = controller.resolveEpisode(payload == null ? new JsonObject() : payload.deepCopy());
-            SpiderDebug.log("webhome-inline", "hidden resolve ok cost=%sms url=%s", System.currentTimeMillis() - start, Json.safeString(object, "url"));
-            return object;
+            // loadHidden 先加载站点首页再跳到目标页；首页的 onWebReady 可能先到，
+            // 必须确认已经停在目标页，否则解析器会在首页上执行并直接失败。
+            awaitTargetPage(controller, pageUrl, site.getHomePage(), 10_000L);
+            // 给站点脚本、扩展和页面内的首屏请求留一点时间。
+            Thread.sleep(700L);
+            JsonObject result = new JsonObject();
+            if (withHtml) {
+                String html = captureHtml(controller);
+                if (!TextUtils.isEmpty(html)) result.addProperty("html", html);
+                String current = controller.getCurrentUrl();
+                result.addProperty("pageUrl", TextUtils.isEmpty(current) ? pageUrl : current);
+            }
+            try {
+                JsonObject object = controller.resolveEpisode(payload == null ? new JsonObject() : payload.deepCopy());
+                if (object != null) {
+                    for (Map.Entry<String, com.google.gson.JsonElement> entry : object.entrySet()) {
+                        if (!result.has(entry.getKey())) result.add(entry.getKey(), entry.getValue());
+                    }
+                }
+                SpiderDebug.log("webhome-inline", "hidden resolve ok cost=%sms url=%s html=%s",
+                        System.currentTimeMillis() - start, Json.safeString(result, "url"),
+                        result.has("html") ? result.get("html").getAsString().length() : 0);
+            } catch (Throwable e) {
+                // DOM 已经拿到就仍然返回：网页端可以先用它展示多线路，媒体地址交给后续 /episode。
+                SpiderDebug.log("webhome-inline", "hidden resolve episode failed cost=%sms error=%s",
+                        System.currentTimeMillis() - start, e.getMessage());
+            }
+            return result;
         } catch (Throwable e) {
             SpiderDebug.log("webhome-inline", "hidden resolve failed cost=%sms error=%s", System.currentTimeMillis() - start, e.getMessage());
             return null;
@@ -128,6 +166,30 @@ public final class WebHomeHiddenResolver {
             }
             running = false;
         }
+    }
+
+    /** 取当前隐藏 WebView 的 outerHTML；失败或超时返回空串。 */
+    private static String captureHtml(HomeWebController controller) {
+        if (controller == null) return "";
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<String> html = new AtomicReference<>("");
+        controller.evaluate(WebHomeHeadlessCapture.outerHtmlScript(), value -> {
+            try {
+                if (value == null || value.equals("null")) html.set("");
+                else html.set(JsonParser.parseString(value).getAsString());
+            } catch (Throwable e) {
+                html.set("");
+            } finally {
+                latch.countDown();
+            }
+        });
+        try {
+            if (!latch.await(12, TimeUnit.SECONDS)) return "";
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return "";
+        }
+        return html.get();
     }
 
     public static Page capture(String siteKey) {

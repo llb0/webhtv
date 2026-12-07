@@ -244,10 +244,6 @@ public final class WebHomeHeadlessCapture {
             int injected = 0;
             for (WebHomeExtension extension : extensions) {
                 if (extension == null || !registry.isExtensionEnabled(extension)) continue;
-                if (extension.isSnifferOrAdBlock()) {
-                    SpiderDebug.log(TAG, "skip auxiliary script site=%s id=%s", site.getKey(), extension.getId());
-                    continue;
-                }
                 String script = extension.script(site.getKey());
                 if (TextUtils.isEmpty(script)) continue;
                 SpiderDebug.log(TAG, "inject extension site=%s id=%s runAt=%s",
