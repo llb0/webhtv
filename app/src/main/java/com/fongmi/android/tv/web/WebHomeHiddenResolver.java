@@ -142,6 +142,10 @@ public final class WebHomeHiddenResolver {
      * <p>必须在后台线程调用。返回 null 表示页面加载/抓取失败。
      */
     public static Page capture(Site site) {
+        return capture(site, site == null ? null : site.getHomePage());
+    }
+
+    public static Page capture(Site site, String targetUrl) {
         synchronized (LOCK) {
             if (running) return null;
             running = true;
@@ -156,11 +160,11 @@ public final class WebHomeHiddenResolver {
                 SpiderDebug.log("webhome-page", "capture skip site=%s", site == null ? "" : site.getKey());
                 return null;
             }
+            final String pageUrl = TextUtils.isEmpty(targetUrl) ? site.getHomePage() : targetUrl;
             if (activity == null) {
-                SpiderDebug.log("webhome-page", "no activity, use headless site=%s", site.getKey());
-                return WebHomeHeadlessCapture.capture(site);
+                SpiderDebug.log("webhome-page", "no activity, use headless site=%s page=%s", site.getKey(), pageUrl);
+                return WebHomeHeadlessCapture.capture(site, pageUrl);
             }
-            final String pageUrl = site.getHomePage();
             final Waiter waiter = new Waiter();
             CompletableFuture<HomeWebController> setup = new CompletableFuture<>();
             App.post(() -> {
@@ -182,11 +186,15 @@ public final class WebHomeHiddenResolver {
                         System.currentTimeMillis() - start, site.getKey(), pageUrl);
                 return null;
             }
-            // 给 document-idle 扩展和页面自己的首屏请求留出时间，避免抓到半成品 DOM。
+            // loadHidden 先加载站点首页再跳到目标页；首页的 onWebReady 可能先到，必须等真正目标页再抓。
+            awaitTargetPage(controller, pageUrl, site.getHomePage(), 10_000L);
+            // 给 document-idle 扩展和页面自己的首屏请求留出时间；再滚到底触发懒加载图片。
             Thread.sleep(900L);
+            controller.evaluate(WebHomeHeadlessCapture.scrollScript(), null);
+            Thread.sleep(1_200L);
             final CountDownLatch htmlLatch = new CountDownLatch(1);
             final AtomicReference<String> htmlRef = new AtomicReference<>("");
-            controller.evaluate("(function(){try{return document.documentElement?document.documentElement.outerHTML:'';}catch(e){return '';}})()",
+            controller.evaluate(WebHomeHeadlessCapture.outerHtmlScript(),
                     new ValueCallback<String>() {
                         @Override
                         public void onReceiveValue(String value) {
@@ -207,7 +215,14 @@ public final class WebHomeHiddenResolver {
             if (TextUtils.isEmpty(current) || !current.startsWith("http")) current = pageUrl;
             SpiderDebug.log("webhome-page", "capture ok cost=%sms site=%s bytes=%s url=%s",
                     System.currentTimeMillis() - start, site.getKey(), html.length(), current);
-            return new Page(html, current);
+            Page page = new Page(html, current);
+            String next = WebHomeLanding.nextPage(html, current);
+            if (!TextUtils.isEmpty(next) && !next.equals(current)) {
+                SpiderDebug.log("webhome-page", "landing resolved from=%s to=%s", current, next);
+                Page resolved = WebHomeHeadlessCapture.capture(site, next);
+                if (resolved != null) return resolved;
+            }
+            return page;
         } catch (Throwable e) {
             SpiderDebug.log("webhome-page", "capture failed cost=%sms error=%s", System.currentTimeMillis() - start, e.getMessage());
             return null;
@@ -228,6 +243,38 @@ public final class WebHomeHiddenResolver {
             this.html = html;
             this.url = url;
         }
+    }
+
+    /** 隐藏实例会先加载站点首页再跳目标页；onWebReady 可能来自首页，抓取前确认 WebView 已停在目标页。 */
+    private static void awaitTargetPage(HomeWebController controller, String target, String siteHome, long timeoutMs) {
+        if (controller == null || TextUtils.isEmpty(target)) return;
+        android.net.Uri home = android.net.Uri.parse(target);
+        String targetPath = home.getPath() == null ? "" : home.getPath();
+        String homePath = "";
+        try {
+            android.net.Uri site = android.net.Uri.parse(siteHome);
+            homePath = site.getPath() == null ? "" : site.getPath();
+        } catch (Throwable ignored) {
+        }
+        long end = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < end) {
+            try {
+                android.net.Uri current = android.net.Uri.parse(controller.getCurrentUrl());
+                String path = current.getPath() == null ? "" : current.getPath();
+                if (!TextUtils.isEmpty(path) && path.equals(targetPath)) return;
+                // 目标是站点首页时，302 可能落到 /index.html 等不同路径；只要离开原首页路径就认为已到目标。
+                if (targetPath.equals(homePath) && !TextUtils.isEmpty(path) && !path.equals(homePath)) return;
+            } catch (Throwable ignored) {
+            }
+            try {
+                Thread.sleep(200L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+        SpiderDebug.log("webhome-page", "target page wait timeout target=%s current=%s",
+                target, controller.getCurrentUrl());
     }
 
     private static String first(String... values) {

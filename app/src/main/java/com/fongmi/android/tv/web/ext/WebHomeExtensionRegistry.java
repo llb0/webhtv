@@ -167,6 +167,8 @@ public class WebHomeExtensionRegistry {
     }
 
     public Snapshot snapshot() {
+        // 配置源加载时会清空 installed；内置扩展必须始终能在设置页看到，否则退出再进就"消失"。
+        ensureBuiltinInstalled();
         List<Item> items = new ArrayList<>();
         for (WebHomeExtension extension : installed.values()) {
             State state = states.get(extension.getId());
@@ -185,6 +187,17 @@ public class WebHomeExtensionRegistry {
                     List.copyOf(items),
                     List.copyOf(events)
             );
+        }
+    }
+
+    private void ensureBuiltinInstalled() {
+        if (!Setting.isWebHomeExtension()) return;
+        // 有外部全局/用户源时以配置为准，不在列表里伪造内置扩展。
+        if (hasGlobalSources() || WebHomeExtensionSourceStore.enabledCount() > 0) return;
+        for (WebHomeExtension extension : loadBuiltinExtensions(Collections.emptyList())) {
+            if (extension == null) continue;
+            installed.putIfAbsent(extension.getId(), extension);
+            state(extension.getId());
         }
     }
 

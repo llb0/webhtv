@@ -45,6 +45,7 @@ public final class WebHomeHeadlessCapture {
     private static final long EXTENSION_TIMEOUT_MS = 6_000L;
     private static final long IDLE_AFTER_LOAD_MS = 900L;
     private static final long IDLE_AFTER_EXTENSIONS_MS = 700L;
+    private static final long SCROLL_IDLE_MS = 1_200L;
     private static final int VIRTUAL_WIDTH = 1080;
     private static final int VIRTUAL_HEIGHT = 1920;
 
@@ -52,6 +53,14 @@ public final class WebHomeHeadlessCapture {
     }
 
     public static WebHomeHiddenResolver.Page capture(Site site) {
+        return capture(site, site == null ? null : site.getHomePage());
+    }
+
+    public static WebHomeHiddenResolver.Page capture(Site site, String targetUrl) {
+        return captureInternal(site, targetUrl, 0);
+    }
+
+    private static WebHomeHiddenResolver.Page captureInternal(Site site, String targetUrl, int depth) {
         if (site == null || !site.hasHomePage()) {
             SpiderDebug.log(TAG, "capture skip site=%s", site == null ? "" : site.getKey());
             return null;
@@ -61,7 +70,7 @@ public final class WebHomeHeadlessCapture {
             SpiderDebug.log(TAG, "capture rejected on main thread site=%s", site.getKey());
             return null;
         }
-        String pageUrl = site.getHomePage();
+        final String pageUrl = TextUtils.isEmpty(targetUrl) ? site.getHomePage() : targetUrl;
         // prepare 可能访问网络，必须在调用线程先完成；放到主线程 await 会卡住页面加载回调。
         try {
             if (Setting.isWebHomeExtension()) {
@@ -121,7 +130,18 @@ public final class WebHomeHeadlessCapture {
             result.fail(e);
         }
         if (result.html.isEmpty()) return null;
-        return new WebHomeHiddenResolver.Page(result.html, TextUtils.isEmpty(result.url) ? pageUrl : result.url);
+        WebHomeHiddenResolver.Page page = new WebHomeHiddenResolver.Page(
+                result.html, TextUtils.isEmpty(result.url) ? pageUrl : result.url);
+        if (depth < 2) {
+            String next = WebHomeLanding.nextPage(page.html, page.url);
+            if (!TextUtils.isEmpty(next) && !next.equals(page.url)) {
+                SpiderDebug.log(TAG, "landing resolved site=%s from=%s to=%s",
+                        site.getKey(), safeUrl(page.url), safeUrl(next));
+                WebHomeHiddenResolver.Page resolved = captureInternal(site, next, depth + 1);
+                if (resolved != null) return resolved;
+            }
+        }
+        return page;
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -142,6 +162,7 @@ public final class WebHomeHeadlessCapture {
 
         WebHomeAdBlocker blocker = WebHomeAdBlocker.get();
         blocker.setSiteHost(hostOf(pageUrl));
+        java.util.concurrent.atomic.AtomicInteger pageVersion = new java.util.concurrent.atomic.AtomicInteger();
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onConsoleMessage(ConsoleMessage message) {
@@ -183,9 +204,11 @@ public final class WebHomeHeadlessCapture {
             public void onPageFinished(WebView view, String url) {
                 // 初始 about:blank 也会回调；不能把它当成真实页面。
                 if (TextUtils.isEmpty(url) || !url.startsWith("http")) return;
-                if (!settled.compareAndSet(false, true)) return;
-                SpiderDebug.log(TAG, "finished site=%s url=%s", site.getKey(), safeUrl(url));
-                handler.postDelayed(() -> injectExtensions(webView, site, handler, done, destroyed, result), IDLE_AFTER_LOAD_MS);
+                // 页面可能 302、meta refresh 或 JS 跳到真正主页；每次 finish 都递增版本，旧页面延迟任务自动作废。
+                int version = pageVersion.incrementAndGet();
+                settled.set(true);
+                SpiderDebug.log(TAG, "finished site=%s url=%s version=%s", site.getKey(), safeUrl(url), version);
+                handler.postDelayed(() -> injectExtensions(webView, site, handler, done, destroyed, result, pageVersion, version), IDLE_AFTER_LOAD_MS);
             }
 
             @SuppressWarnings("deprecation")
@@ -210,8 +233,9 @@ public final class WebHomeHeadlessCapture {
     }
 
     private static void injectExtensions(WebView webView, Site site, Handler handler,
-            CountDownLatch done, AtomicBoolean destroyed, CaptureResult result) {
-        if (destroyed.get()) return;
+            CountDownLatch done, AtomicBoolean destroyed, CaptureResult result,
+            java.util.concurrent.atomic.AtomicInteger pageVersion, int version) {
+        if (destroyed.get() || version != pageVersion.get()) return;
         try {
             WebHomeExtensionRegistry registry = WebHomeExtensionRegistry.get();
             // 即使扩展没准备好，也要注入最小 fm 空实现，避免广告脚本访问 window.fm 时报错。
@@ -228,19 +252,28 @@ public final class WebHomeHeadlessCapture {
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "inject extensions failed site=%s error=%s", site.getKey(), e.toString());
         }
-        handler.postDelayed(() -> captureHtml(webView, site, done, destroyed, result), IDLE_AFTER_EXTENSIONS_MS);
+        handler.postDelayed(() -> scrollThenCapture(webView, site, handler, done, destroyed, result, pageVersion, version), IDLE_AFTER_EXTENSIONS_MS);
+    }
+
+    /** 懒加载图片只有进入视口才会赋值；先滚到底触发一轮，再抓 DOM。 */
+    private static void scrollThenCapture(WebView webView, Site site, Handler handler,
+            CountDownLatch done, AtomicBoolean destroyed, CaptureResult result,
+            java.util.concurrent.atomic.AtomicInteger pageVersion, int version) {
+        if (destroyed.get() || version != pageVersion.get()) return;
+        webView.evaluateJavascript(scrollScript(), null);
+        handler.postDelayed(() -> captureHtml(webView, site, done, destroyed, result, pageVersion, version), SCROLL_IDLE_MS);
     }
 
     private static void captureHtml(WebView webView, Site site, CountDownLatch done,
-            AtomicBoolean destroyed, CaptureResult result) {
-        if (destroyed.get()) return;
+            AtomicBoolean destroyed, CaptureResult result,
+            java.util.concurrent.atomic.AtomicInteger pageVersion, int version) {
+        if (destroyed.get() || version != pageVersion.get()) return;
         // 注意：这里必须保留原始 URL 给临时页做 <base>，不能把脱敏/截断后的 safeUrl 当 base。
         String current = webView.getUrl();
-        webView.evaluateJavascript(
-                "(function(){try{return document.documentElement?document.documentElement.outerHTML:'';}catch(e){return '';}})()",
+        webView.evaluateJavascript(outerHtmlScript(),
                 value -> {
                     try {
-                        if (destroyed.get()) return;
+                        if (destroyed.get() || version != pageVersion.get()) return;
                         String html = value == null || "null".equals(value) ? "" : value;
                         if (html.length() >= 2 && html.startsWith("\"") && html.endsWith("\"")) {
                             html = new com.google.gson.Gson().fromJson(html, String.class);
@@ -260,6 +293,30 @@ public final class WebHomeHeadlessCapture {
                         done.countDown();
                     }
                 });
+    }
+
+    static String scrollScript() {
+        return "(function(){try{var h=Math.max(document.body?document.body.scrollHeight:0,"
+                + "document.documentElement?document.documentElement.scrollHeight:0);"
+                + "window.scrollTo(0,h);}catch(e){}})()";
+    }
+
+    /** 把站点懒加载属性还原成真实 src/background，避免临时页缺少站点 JS 时整页占位图。 */
+    static String outerHtmlScript() {
+        return "(function(){try{"
+                + "var nodes=document.querySelectorAll('[data-original],[data-src],[data-lazy-src],[data-bg]');"
+                + "for(var i=0;i<nodes.length;i++){var el=nodes[i];"
+                + "var u=el.getAttribute('data-original')||el.getAttribute('data-src')||"
+                + "el.getAttribute('data-lazy-src')||el.getAttribute('data-bg')||'';"
+                + "if(!u)continue;"
+                + "if(el.tagName==='IMG'){el.setAttribute('src',u);el.setAttribute('loading','eager');}"
+                + "else if(el.tagName==='A'||el.tagName==='DIV'||el.tagName==='LI'||el.tagName==='SPAN'){"
+                + "el.style.backgroundImage='url(\"'+u.replace(/\"/g,'%22')+'\")';"
+                + "el.style.backgroundSize='cover';el.style.backgroundPosition='50% 50%';"
+                + "el.style.backgroundRepeat='no-repeat';}}"
+                + "var imgs=document.images||[];for(var j=0;j<imgs.length;j++){imgs[j].setAttribute('loading','eager');}"
+                + "return document.documentElement?document.documentElement.outerHTML:'';"
+                + "}catch(e){return '';}})()";
     }
 
     private static boolean shouldBlock(WebView view, String target) {

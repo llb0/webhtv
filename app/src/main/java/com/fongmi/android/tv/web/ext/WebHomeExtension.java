@@ -196,7 +196,9 @@ public class WebHomeExtension {
     }
 
     public boolean matches(String siteKey) {
-        boolean include = (siteScoped && cspKeyRegex.isEmpty()) || matchesAny(cspKeyRegex, siteKey);
+        // cspKeyRegex 为空表示不限制站点：内置/全局扩展正是这种形态。
+        // siteScoped 只描述来源范围，不能参与匹配，否则内置扩展会永远 unmatched。
+        boolean include = cspKeyRegex.isEmpty() || matchesAny(cspKeyRegex, siteKey);
         return include && !matchesAny(excludeCspKeyRegex, siteKey);
     }
 

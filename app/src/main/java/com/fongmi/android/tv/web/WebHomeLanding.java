@@ -1,0 +1,90 @@
+package com.fongmi.android.tv.web;
+
+import android.text.TextUtils;
+
+import java.net.URL;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** 识别"发布页/永久地址页"并取出真正的首页入口。 */
+final class WebHomeLanding {
+
+    private static final Pattern META = Pattern.compile(
+            "<meta[^>]+http-equiv\\s*=\\s*[\"']?refresh[\"']?[^>]+content\\s*=\\s*[\"']([^\"']+)[\"']",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern ANCHOR = Pattern.compile(
+            "<a\\b[^>]*href\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>(.*?)</a>",
+            Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+    private static final Pattern TAG = Pattern.compile("<[^>]+>");
+    private static final Pattern MARKER = Pattern.compile(
+            "发布页|發布頁|永久发布|永久地址|最新地址|最新网址|网址发布|域名发布|获取最新地址|防止失联|失联|本站永久|正在跳转|即将跳转|页面跳转|安全跳转",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern LINK_TEXT = Pattern.compile(
+            "发布|永久|最新|地址|网址|入口|进入|访问|主页|首页|跳转|继续|点击",
+            Pattern.CASE_INSENSITIVE);
+
+    private WebHomeLanding() {
+    }
+
+    static String nextPage(String html, String pageUrl) {
+        if (TextUtils.isEmpty(html) || TextUtils.isEmpty(pageUrl)) return "";
+
+        Matcher meta = META.matcher(html);
+        if (meta.find()) {
+            String content = meta.group(1);
+            int at = content.toLowerCase(Locale.ROOT).indexOf("url=");
+            if (at >= 0) {
+                String target = resolve(pageUrl, content.substring(at + 4).trim().replace("\"", "").replace("'", ""));
+                if (!TextUtils.isEmpty(target)) return target;
+            }
+        }
+
+        String text = plain(html);
+        if (!MARKER.matcher(text).find()) return "";
+        Matcher anchor = ANCHOR.matcher(html);
+        while (anchor.find()) {
+            String href = decode(anchor.group(1));
+            String label = plain(anchor.group(2));
+            if (TextUtils.isEmpty(href) || !LINK_TEXT.matcher(label).find()) continue;
+            String target = resolve(pageUrl, href);
+            if (!TextUtils.isEmpty(target) && !samePage(target, pageUrl)) return target;
+        }
+        return "";
+    }
+
+    private static String resolve(String base, String href) {
+        if (TextUtils.isEmpty(href)) return "";
+        String value = href.trim();
+        if (value.startsWith("#") || value.startsWith("javascript:") || value.startsWith("mailto:")) return "";
+        try {
+            URL url = new URL(new URL(base), value);
+            String protocol = url.getProtocol();
+            if (!"http".equalsIgnoreCase(protocol) && !"https".equalsIgnoreCase(protocol)) return "";
+            return url.toString();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static String plain(String html) {
+        return TAG.matcher(html == null ? "" : html).replaceAll(" ")
+                .replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">");
+    }
+
+    private static String decode(String value) {
+        return value.replace("&amp;", "&").replace("&#38;", "&");
+    }
+
+    private static boolean samePage(String a, String b) {
+        try {
+            URL ua = new URL(a);
+            URL ub = new URL(b);
+            String pa = ua.getPath() == null ? "/" : ua.getPath();
+            String pb = ub.getPath() == null ? "/" : ub.getPath();
+            return ua.getHost().equalsIgnoreCase(ub.getHost()) && pa.equals(pb);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+}

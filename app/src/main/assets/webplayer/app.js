@@ -996,7 +996,7 @@
         }
         closePlayer();
         state.mode = 'webhome';
-        state.webhome = { site: siteKey, url: '', pageId: '' };
+        state.webhome = { site: siteKey, url: '', pageId: '', pageUrl: '' };
         if (el.main) el.main.hidden = true;
         if (el.webhome) el.webhome.hidden = false;
         if (el.webhomeTitle) el.webhomeTitle.textContent = site.name || siteKey;
@@ -1007,7 +1007,7 @@
         return request(HOME, params, 60000).then(function (data) {
             if (!data || !data.url) throw new Error('后端没有返回 WebHome 页面');
             if (state.site !== siteKey || state.mode !== 'webhome') return;
-            state.webhome = { site: siteKey, url: data.url, pageId: data.pageId || '' };
+            state.webhome = { site: siteKey, url: data.url, pageId: data.pageId || '', pageUrl: data.pageUrl || '' };
             el.webhomeFrame.src = data.url;
             showWebHomeMsg('');
         }).catch(function (e) {
@@ -1082,6 +1082,10 @@
                 (data.stack ? ' stack=' + data.stack : ''));
             return;
         }
+        if (data.type === 'navigate') {
+            openWebHomeLink(String(data.url || ''));
+            return;
+        }
         if (data.type !== 'call') return;
         var id = data.id;
         var reply = function (ok, value) {
@@ -1104,6 +1108,78 @@
     }
 
     window.addEventListener('message', onWebHomeMessage);
+
+    /** 临时页里的普通 <a> 被拦截后，按链接类型分流：播放页直接解析，列表/详情页重新抓快照。 */
+    function openWebHomeLink(url) {
+        if (!state.webhome || !/^https?:/i.test(url)) return;
+        var target = document.createElement('a');
+        target.href = url;
+        var base = document.createElement('a');
+        base.href = state.webhome.pageUrl || state.webhome.url || '';
+        if (base.host && target.host && target.host !== base.host &&
+            !(target.host.indexOf('.' + base.host) >= 0)) {
+            showBanner('外部页面暂不支持：' + target.host);
+            return;
+        }
+        if (/\/play\//i.test(target.pathname)) {
+            playWebHomePage(url);
+        } else {
+            openWebHomePage(url);
+        }
+    }
+
+    /** 同站点页面重新交给手机端抓取一份临时快照，保留广告过滤后的 DOM。 */
+    function openWebHomePage(url) {
+        if (!state.webhome) return Promise.resolve();
+        var siteKey = state.webhome.site;
+        busy(true);
+        showWebHomeMsg('正在加载页面…');
+        var params = { site: siteKey, u: url };
+        if (state.webhome.pageUrl) params.base = state.webhome.pageUrl;
+        if (state.configKey) params.configKey = state.configKey;
+        return request(HOME, params, 60000).then(function (data) {
+            if (!data || !data.url) throw new Error('后端没有返回 WebHome 页面');
+            if (!state.webhome || state.webhome.site !== siteKey) return;
+            state.webhome.url = data.url;
+            state.webhome.pageId = data.pageId || '';
+            state.webhome.pageUrl = data.pageUrl || url;
+            el.webhomeFrame.src = data.url;
+            showWebHomeMsg('');
+        }).catch(function (e) {
+            var message = e.message || '页面加载失败';
+            remoteLog('webhome page open failed url=' + url + ' ' + message);
+            showWebHomeMsg(message);
+            showBanner(message);
+        }).finally(function () { busy(false); });
+    }
+
+    /** 播放页不走临时页面：交给手机端 WebView 解析媒体地址，再进网页播放器。 */
+    function playWebHomePage(url) {
+        var siteKey = state.webhome ? state.webhome.site : state.site;
+        busy(true);
+        showWebHomeMsg('正在解析网页播放地址…');
+        return request(EPISODE, { u: url }, 35000).then(function (data) {
+            var target = pickTarget(data && data.url);
+            if (!target) throw new Error('网页没有解析到媒体地址');
+            if (!/^https?:/i.test(target)) throw new Error('该播放页返回的是本地文件或 SMB 地址');
+            var item = { vod_name: (state.webhomeTitle || siteKey || 'WebHome'), vod_pic: '', vod_id: '', __webhome: true };
+            var ep = { name: '网页播放', url: url, pageUrl: url, mediaUrl: target, headerKey: data.headerKey || '' };
+            var group = { flag: '网页', episodes: [ep], webhome: true };
+            var view = {
+                view: 'play', webhome: true, item: item, group: group, index: 0, ep: ep,
+                target: target, headerKey: data.headerKey || '', headers: {}, drm: null,
+                title: '网页播放', fullTitle: item.vod_name + ' - 网页播放', seekTo: 0
+            };
+            pushView(view);
+            openPlayerFrom(view);
+        }).catch(function (e) {
+            var message = e.message || '网页播放页解析失败';
+            remoteLog('webhome play failed url=' + url + ' ' + message);
+            showWebHomeMsg(message);
+            showBanner(message);
+            openWebHomePage(url);
+        }).finally(function () { busy(false); });
+    }
 
     /* ---------------- 列表 ---------------- */
 

@@ -214,8 +214,11 @@ public class WebPlayerApi implements Process {
     private Response home(IHTTPSession session) {
         String siteKey = session.getParms().get("site");
         String configKey = session.getParms().get("configKey");
-        SpiderDebug.log(TAG, "webhome request site=%s config=%s activity=%s anyActivity=%s",
-                siteKey, configKey, App.activity() != null, App.anyActivity() != null);
+        String requestedPage = session.getParms().get("u");
+        String requestedBase = session.getParms().get("base");
+        SpiderDebug.log(TAG, "webhome request site=%s config=%s page=%s base=%s activity=%s anyActivity=%s",
+                siteKey, configKey, shortUrl(requestedPage), shortUrl(requestedBase),
+                App.activity() != null, App.anyActivity() != null);
         try {
             Site site;
             if (TextUtils.isEmpty(configKey)) {
@@ -227,7 +230,14 @@ public class WebPlayerApi implements Process {
             if (site == null || site.isEmpty() || !site.hasHomePage()) {
                 return jsonError(Response.Status.BAD_REQUEST, "不是 WebHome 站点");
             }
-            WebHomeHiddenResolver.Page page = WebHomeHiddenResolver.capture(site);
+            String pageUrl = "";
+            if (!TextUtils.isEmpty(requestedPage)) {
+                pageUrl = sameSitePage(site, requestedPage, requestedBase);
+                if (TextUtils.isEmpty(pageUrl)) {
+                    return jsonError(Response.Status.BAD_REQUEST, "页面地址不属于当前站点或当前页面");
+                }
+            }
+            WebHomeHiddenResolver.Page page = WebHomeHiddenResolver.capture(site, pageUrl);
             if (page == null || TextUtils.isEmpty(page.html)) {
                 SpiderDebug.log(TAG, "webhome capture empty site=%s", site.getKey());
                 return jsonError(Response.Status.INTERNAL_ERROR, "WebHome 页面加载失败，请查看手机端日志");
@@ -239,8 +249,10 @@ public class WebPlayerApi implements Process {
             result.addProperty("siteKey", site.getKey());
             result.addProperty("title", site.getName());
             result.addProperty("pageId", id);
+            result.addProperty("pageUrl", page.url == null ? "" : page.url);
             result.addProperty("url", HOME_VIEW + "?p=" + id);
-            SpiderDebug.log(TAG, "webhome page site=%s pageId=%s bytes=%s", site.getKey(), id, html.length());
+            SpiderDebug.log(TAG, "webhome page site=%s pageId=%s bytes=%s page=%s",
+                    site.getKey(), id, html.length(), shortUrl(pageUrl));
             return json(result.toString());
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "webhome page failed site=%s: %s", siteKey, e.toString());
@@ -298,6 +310,13 @@ public class WebPlayerApi implements Process {
                 "function report(level,msg,src,line,col,stack){try{parent.postMessage({__wpHome:1,type:'log',level:level,message:String(msg||''),source:String(src||''),line:line||0,column:col||0,stack:String(stack||'')},'*');}catch(e){}}" +
                 "window.addEventListener('error',function(e){report('error',e.message,e.filename,e.lineno,e.colno,e.error&&e.error.stack);});" +
                 "window.addEventListener('unhandledrejection',function(e){var r=e.reason;report('unhandledrejection',(r&&(r.message||r))||'','',0,0,r&&r.stack);});" +
+                "document.addEventListener('click',function(e){"
+                + "if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;"
+                + "var n=e.target;while(n&&n.nodeName!=='A')n=n.parentNode;"
+                + "if(!n||!n.href)return;var u=String(n.href);if(!/^https?:/i.test(u))return;"
+                + "e.preventDefault();e.stopPropagation();"
+                + "parent.postMessage({__wpHome:1,type:'navigate',url:u},'*');"
+                + "},true);" +
                 "function call(method,args){return new Promise(function(resolve,reject){" +
                 "var id=String(++seq),timer=setTimeout(function(){delete pending[id];reject(new Error('后端没有响应'));},30000);" +
                 "pending[id]={resolve:resolve,reject:reject,timer:timer};" +
@@ -1760,6 +1779,38 @@ public class WebPlayerApi implements Process {
 
     private Response json(String text) {
         return NanoHTTPD.newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", text);
+    }
+
+    /** 网页端只能请求当前 WebHome 站点同域的页面，避免本地服务被当成任意 URL 抓取器。 */
+    private String sameSitePage(Site site, String raw, String baseRaw) {
+        if (TextUtils.isEmpty(raw) || raw.length() > 4096) return "";
+        try {
+            android.net.Uri target = android.net.Uri.parse(raw.trim());
+            String scheme = target.getScheme();
+            if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) return "";
+            String host = target.getHost();
+            if (TextUtils.isEmpty(host)) return "";
+            host = host.toLowerCase(java.util.Locale.ROOT);
+            if (sameHost(host, site.getHomePage())) return target.toString();
+            // 首页可能先落到发布页，再跳到真正地址；允许当前临时页所在主机继续抓取。
+            if (!TextUtils.isEmpty(baseRaw) && sameHost(host, baseRaw)) return target.toString();
+            return "";
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "webhome page invalid: %s", e.getMessage());
+            return "";
+        }
+    }
+
+    private boolean sameHost(String targetHost, String pageUrl) {
+        try {
+            android.net.Uri page = android.net.Uri.parse(pageUrl);
+            String pageHost = page.getHost();
+            if (TextUtils.isEmpty(pageHost)) return false;
+            pageHost = pageHost.toLowerCase(java.util.Locale.ROOT);
+            return targetHost.equals(pageHost) || targetHost.endsWith("." + pageHost);
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     /** 给网页端接口的统一错误格式：前端按 JSON 解析，不能把 500 的纯文本当成“非 JSON”。 */
