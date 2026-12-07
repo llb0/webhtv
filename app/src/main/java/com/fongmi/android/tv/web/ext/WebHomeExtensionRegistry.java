@@ -23,6 +23,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -33,6 +34,15 @@ public class WebHomeExtensionRegistry {
     private static final String PREF_ENABLED = "web_home_ext_enabled_";
     private static final int SITE_ORDER_BASE = 10000;
     private static final int USER_ORDER_BASE = 20000;
+    private static final String BUILTIN_ADBLOCK_ID = "webhome-adblock";
+    private static final String BUILTIN_SNIFFER_ID = "webhome-media-sniffer";
+    /** 加密后的内置脚本资源，文件名不带用途，内容由 WebHomeAssetCipher 解密。 */
+    private static final String BUILTIN_ADBLOCK_ASSET = "webhome/r/xa";
+    private static final String BUILTIN_SNIFFER_ASSET = "webhome/r/xb";
+    private static final String BUILTIN_ADBLOCK_MARKER = "_FM_AD_KEYS";
+    private static final String BUILTIN_SNIFFER_MARKER = "fm_sniffer_v3";
+    private static final String BUILTIN_ADBLOCK_VERSION = "3.51.6";
+    private static final String BUILTIN_SNIFFER_VERSION = "3.11.0";
 
     private final Map<String, List<WebHomeExtension>> ready;
     private final Map<String, WebHomeExtension> installed;
@@ -94,7 +104,7 @@ public class WebHomeExtensionRegistry {
             if (callback != null) App.post(callback);
             return;
         }
-        if (!hasGlobalSources() && WebHomeExtensionSourceStore.enabledCount() == 0 && isEmpty(site.getExtensions())) {
+        if (!hasGlobalSources() && WebHomeExtensionSourceStore.enabledCount() == 0 && isEmpty(site.getExtensions()) && !hasBuiltinExtensions()) {
             ready.remove(siteKey);
             installed.clear();
             if (callback != null) App.post(callback);
@@ -208,6 +218,7 @@ public class WebHomeExtensionRegistry {
         all.addAll(loadGlobalExtensions());
         all.addAll(loadSiteExtensions(site));
         all.addAll(loadUserExtensions(site));
+        all.addAll(loadBuiltinExtensions(all));
         installed.clear();
         rememberInstalled(all);
 
@@ -285,6 +296,46 @@ public class WebHomeExtensionRegistry {
             }
         }
         return result;
+    }
+
+    /**
+     * 内置兜底：外部配置（全局/站点/用户源）里已经有 adblock 或 sniffer 时，
+     * 完全以配置为准；只有没有时才把 APK assets 里的脚本挂成扩展。
+     * 这样配置可以随时外置更新，断网/配置缺失时仍有内置脚本可用。
+     */
+    private List<WebHomeExtension> loadBuiltinExtensions(List<WebHomeExtension> configured) {
+        List<WebHomeExtension> result = new ArrayList<>();
+        if (Setting.isWebHomeAdblock() && !hasConfiguredExtension(configured, BUILTIN_ADBLOCK_ID, "adblock", BUILTIN_ADBLOCK_MARKER)) {
+            WebHomeExtension extension = WebHomeExtension.builtin(BUILTIN_ADBLOCK_ID, "WebHome 广告过滤（内置）", BUILTIN_ADBLOCK_VERSION, WebHomeExtension.RUN_AT_START, BUILTIN_ADBLOCK_ASSET);
+            if (extension != null) {
+                result.add(extension);
+                SpiderDebug.log("webhome-ext", "builtin adblock used");
+            }
+        }
+        if (Setting.isWebHomeSniffer() && !hasConfiguredExtension(configured, BUILTIN_SNIFFER_ID, "sniffer", BUILTIN_SNIFFER_MARKER)) {
+            WebHomeExtension extension = WebHomeExtension.builtin(BUILTIN_SNIFFER_ID, "WebHome 媒体嗅探（内置）", BUILTIN_SNIFFER_VERSION, WebHomeExtension.RUN_AT_START, BUILTIN_SNIFFER_ASSET);
+            if (extension != null) {
+                result.add(extension);
+                SpiderDebug.log("webhome-ext", "builtin sniffer used");
+            }
+        }
+        return result;
+    }
+
+    private boolean hasConfiguredExtension(List<WebHomeExtension> configured, String id, String keyword, String marker) {
+        for (WebHomeExtension extension : configured) {
+            if (extension == null) continue;
+            String extId = extension.getId() == null ? "" : extension.getId().toLowerCase(Locale.ROOT);
+            String source = extension.getSourceUrl() == null ? "" : extension.getSourceUrl().toLowerCase(Locale.ROOT);
+            if (extId.equals(id) || extId.contains(keyword)) return true;
+            if (source.contains(id) || source.contains(keyword)) return true;
+            if (extension.containsScript(marker)) return true;
+        }
+        return false;
+    }
+
+    private boolean hasBuiltinExtensions() {
+        return Setting.isWebHomeAdblock() || Setting.isWebHomeSniffer();
     }
 
     private void loadElement(List<WebHomeExtension> result, JsonElement element, String siteKey, String baseUrl, boolean siteScoped, boolean defaultEnabled, Order order) {

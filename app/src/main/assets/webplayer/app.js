@@ -6,6 +6,11 @@
     var API = '/webplayer/api';
     var STREAM = '/webplayer/stream';
     var STORE = '/webplayer/store';
+    /** 手机端 WebHome 推送包：长轮询取最新一条；只有剧集页链接时再请求 episode 解析。 */
+    var PLAY = '/webplayer/play';
+    var EPISODE = '/webplayer/episode';
+    /** WebHome 站点：后端加载过滤后的网页并返回临时页面链接。 */
+    var HOME = '/webplayer/home';
     var STORE_KEYS = {
         settings: 'webplayer.settings', site: 'webplayer.site', speed: 'webplayer.speed',
         handoff: 'webplayer.handoff', configKey: 'webplayer.configKey', configName: 'webplayer.configName'
@@ -21,7 +26,9 @@
         configName: localStorage.getItem('webplayer.configName') || '',
         panelMode: 'site',
         rotateDeg: 0,
-        searchScope: 'current'
+        searchScope: 'current',
+        webhome: null,
+        pushRev: 0
     };
     var SETTINGS_KEY = 'webplayer.settings';
     var settings = null;
@@ -45,6 +52,14 @@
         repoBtn: document.getElementById('repoBtn'),
         searchForm: document.getElementById('searchForm'),
         searchInput: document.getElementById('searchInput'),
+        main: document.getElementById('main'),
+        webhome: document.getElementById('webhome'),
+        webhomeTitle: document.getElementById('webhomeTitle'),
+        webhomeFrame: document.getElementById('webhomeFrame'),
+        webhomeMsg: document.getElementById('webhomeMsg'),
+        webhomeReload: document.getElementById('webhomeReload'),
+        webhomeOpen: document.getElementById('webhomeOpen'),
+        webhomeClose: document.getElementById('webhomeClose'),
         cats: document.getElementById('cats'),
         filters: document.getElementById('filters'),
         grid: document.getElementById('grid'),
@@ -646,6 +661,173 @@
         return pic.charAt(0) === '/' ? withToken(pic) : pic;
     }
 
+    /* ---------------- 手机端 WebHome 推送 ---------------- */
+
+    var pushTimer = null;
+    var pushBusy = false;
+    var pushStopped = false;
+    var pushStartedAt = 0;
+
+    /**
+     * 播放包只接收、不解析：当前集有 mediaUrl 就直接起播；其他集只有 pageUrl，
+     * 点中时再让手机端 WebView 解析。这样浏览器不需要跑站点 JS，也不暴露 Cookie。
+     */
+    function startPlayQueue() {
+        pushStartedAt = Date.now();
+        state.pushRev = Number(localStorage.getItem('webplayer.playRev')) || 0;
+        pollPlayQueue();
+    }
+
+    function pollPlayQueue() {
+        if (pushBusy) return;
+        pushBusy = true;
+        var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        var timer = controller ? setTimeout(function () { controller.abort(); }, 30000) : null;
+        var init = { credentials: 'same-origin', cache: 'no-store' };
+        if (controller) init.signal = controller.signal;
+        fetch(withToken(PLAY + '?since=' + encodeURIComponent(state.pushRev)), init).then(function (res) {
+            if (res.status === 204) return null;
+            if (res.status === 401) throw new Error('令牌无效，请在手机端重新复制链接');
+            return res.text().then(function (text) {
+                var data;
+                try { data = JSON.parse(text); } catch (e) { throw new Error('推送服务返回了非 JSON 内容'); }
+                if (data && data.error) throw new Error(data.error);
+                return data;
+            });
+        }).then(function (data) {
+            if (!data || !data.play) return;
+            var rev = Number(data.rev) || 0;
+            if (rev <= state.pushRev) return;
+            state.pushRev = rev;
+            try { localStorage.setItem('webplayer.playRev', String(rev)); } catch (e) { }
+            // 页面刚打开时不重播很久以前的包；只接受本次打开之后（留 30 秒余量）的推送。
+            var ts = Number(data.ts) || 0;
+            if (ts && ts < pushStartedAt - 30000) return;
+            applyPlayPackage(data.play);
+        }).catch(function (e) {
+            if (e && e.name === 'AbortError') return;
+            if (e && e.message && e.message.indexOf('令牌无效') >= 0) pushStopped = true;
+            log('play queue failed', e && e.message);
+        }).finally(function () {
+            if (timer) clearTimeout(timer);
+            pushBusy = false;
+            if (!pushStopped) pushTimer = setTimeout(pollPlayQueue, 2000);
+        });
+    }
+
+    function applyPlayPackage(play) {
+        var flags = play && play.flags ? play.flags : [];
+        if (!flags.length) return;
+        var groups = [];
+        flags.forEach(function (flag, i) {
+            var episodes = (flag.episodes || []).map(function (ep) {
+                return {
+                    name: ep.name || ('第' + (i + 1) + '集'),
+                    url: ep.mediaUrl || ep.pageUrl || '',
+                    mediaUrl: ep.mediaUrl || '',
+                    pageUrl: ep.pageUrl || '',
+                    headerKey: ep.headerKey || ''
+                };
+            }).filter(function (ep) { return ep.url || ep.pageUrl; });
+            if (episodes.length) groups.push({ flag: flag.name || ('线路' + (i + 1)), episodes: episodes, webhome: true });
+        });
+        if (!groups.length) return;
+
+        var flagIndex = Math.max(0, Math.min(Number(play.currentFlag) || 0, groups.length - 1));
+        var group = groups[flagIndex];
+        var index = Math.max(0, Math.min(Number(play.currentIndex) || 0, group.episodes.length - 1));
+        var item = {
+            vod_name: play.name || 'WebHome',
+            vod_pic: play.pic || '',
+            vod_id: play.id || '',
+            __webhome: true
+        };
+        var ep = group.episodes[index];
+        var view = {
+            view: 'play', webhome: true, pendingOpen: true,
+            item: item, group: group, index: index, ep: ep,
+            target: ep.mediaUrl || play.currentUrl || '',
+            headerKey: ep.headerKey || play.headerKey || '',
+            headers: {}, drm: null,
+            title: ep.name || '', fullTitle: (item.vod_name || '') + (ep.name ? ' - ' + ep.name : '')
+        };
+        showBanner('已接收手机端推送：' + (play.name || 'WebHome'));
+        if (view.target) {
+            view.pendingOpen = false;
+            finishPushedPackage(view);
+        } else {
+            openWebHomeEpisode(view, index, true);
+        }
+    }
+
+    /** 推送的播放页替换当前播放页，不继续压栈，避免返回键要按很多次。 */
+    function finishPushedPackage(view) {
+        var top = topView();
+        if (top && top.view === 'play') {
+            stack[stack.length - 1] = view;
+            openPlayerFrom(view);
+        } else {
+            pushView(view);
+            applyView();
+        }
+        if (settings && settings.autoFullscreen) autoFullscreen();
+    }
+
+    /** 当前集只有 pageUrl：把解析交给手机端，前端只拿最终地址。 */
+    function openWebHomeEpisode(view, index, openAfter) {
+        var group = view.group;
+        var ep = group && group.episodes ? group.episodes[index] : null;
+        if (!ep) return;
+        if (ep.mediaUrl) {
+            setWebHomeEpisode(view, index, ep.mediaUrl, ep.headerKey || view.headerKey || '');
+            if (openAfter) finishPushedPackage(view);
+            else {
+                view.pendingOpen = false;
+                startVideo(view);
+                if (settings && settings.autoFullscreen) autoFullscreen();
+            }
+            return;
+        }
+        if (!ep.pageUrl) {
+            tip('这一集没有可解析的播放页地址');
+            return;
+        }
+        busy(true);
+        request(EPISODE, { u: ep.pageUrl }, 30000).then(function (data) {
+            if (!data || !data.url) throw new Error('手机端没有返回媒体地址');
+            ep.mediaUrl = data.url;
+            if (data.headerKey) ep.headerKey = data.headerKey;
+            setWebHomeEpisode(view, index, data.url, ep.headerKey || '');
+            if (openAfter) finishPushedPackage(view);
+            else {
+                view.pendingOpen = false;
+                startVideo(view);
+                if (settings && settings.autoFullscreen) autoFullscreen();
+            }
+        }).catch(function (e) {
+            showBanner(e.message || '剧集解析失败');
+            if (openAfter) {
+                tip(e.message || '剧集解析失败');
+            }
+        }).finally(function () { busy(false); });
+    }
+
+    function setWebHomeEpisode(view, index, mediaUrl, headerKey) {
+        var ep = view.group.episodes[index];
+        view.index = index;
+        view.ep = ep;
+        view.target = mediaUrl;
+        view.headerKey = headerKey || '';
+        view.headers = {};
+        view.title = ep.name || '';
+        view.fullTitle = (view.item.vod_name || '') + (ep.name ? ' - ' + ep.name : '');
+        state.index = index;
+        state.pendingSeek = 0;
+        el.playerTitle.textContent = view.title;
+        renderPlayerEpisodes();
+        renderEpisodeSheet();
+    }
+
     /** 后端 /livelink 已经给出 /webplayer/stream 代理地址，前端不能再套一层代理。 */
     function isOwnProxy(target) {
         return /\/webplayer\/(stream|cenc|live|file|smbfile)(\?|$)/.test(String(target || ''));
@@ -660,22 +842,25 @@
         } catch (e) { return ''; }
     }
 
-    function streamUrl(target, headers) {
+    function streamUrl(target, headers, headerKey) {
         var url = STREAM + '?u=' + encodeURIComponent(target);
         if (headers && Object.keys(headers).length) url += '&h=' + encodeURIComponent(JSON.stringify(headers));
+        else if (headerKey) url += '&hk=' + encodeURIComponent(headerKey);
         return withToken(url);
     }
 
     /** 直播转封装入口：手机端把 RTP 重封装成 MPEG-TS。 */
-    function liveUrl(target, headers) {
+    function liveUrl(target, headers, headerKey) {
         var url = '/webplayer/live?u=' + encodeURIComponent(target);
         if (headers && Object.keys(headers).length) url += '&h=' + encodeURIComponent(JSON.stringify(headers));
+        else if (headerKey) url += '&hk=' + encodeURIComponent(headerKey);
         return withToken(url);
     }
 
-    function cencUrl(target, headers, key) {
+    function cencUrl(target, headers, key, headerKey) {
         var url = '/webplayer/cenc?u=' + encodeURIComponent(target) + '&key=' + encodeURIComponent(key);
         if (headers && Object.keys(headers).length) url += '&h=' + encodeURIComponent(JSON.stringify(headers));
+        else if (headerKey) url += '&hk=' + encodeURIComponent(headerKey);
         return withToken(url);
     }
 
@@ -753,6 +938,148 @@
     function siteOf(key) {
         return state.sites.filter(function (item) { return item.key === key; })[0] || {};
     }
+
+    /* ---------------- WebHome 页面 ---------------- */
+
+    function isWebHomeSite(site) {
+        return !!(site && site.webHome && site.homePage);
+    }
+
+    function showWebHomeMsg(text) {
+        if (!el.webhomeMsg) return;
+        el.webhomeMsg.textContent = text || '';
+        el.webhomeMsg.hidden = !text;
+    }
+
+    function showWebHomeView() {
+        if (!state.webhome) return;
+        el.webhome.hidden = false;
+        el.main.hidden = true;
+        el.detail.hidden = true;
+    }
+
+    function hideWebHome() {
+        if (state.webhome) {
+            try { el.webhomeFrame.src = 'about:blank'; } catch (e) { }
+            state.webhome = null;
+        }
+        if (el.webhome) el.webhome.hidden = true;
+        if (el.main) el.main.hidden = false;
+        if (state.mode === 'webhome') state.mode = 'list';
+    }
+
+    function openCurrentSite() {
+        var site = siteOf(state.site);
+        if (isWebHomeSite(site)) return openWebHome(state.site);
+        hideWebHome();
+        return loadList(true);
+    }
+
+    function openWebHome(siteKey) {
+        var site = siteOf(siteKey);
+        if (!isWebHomeSite(site)) {
+            hideWebHome();
+            return loadList(true);
+        }
+        closePlayer();
+        state.mode = 'webhome';
+        state.webhome = { site: siteKey, url: '', pageId: '' };
+        if (el.main) el.main.hidden = true;
+        if (el.webhome) el.webhome.hidden = false;
+        if (el.webhomeTitle) el.webhomeTitle.textContent = site.name || siteKey;
+        showWebHomeMsg('正在让手机端加载并过滤网页…');
+        busy(true);
+        var params = { site: siteKey };
+        if (state.configKey) params.configKey = state.configKey;
+        return request(HOME, params, 60000).then(function (data) {
+            if (!data || !data.url) throw new Error('后端没有返回 WebHome 页面');
+            if (state.site !== siteKey || state.mode !== 'webhome') return;
+            state.webhome = { site: siteKey, url: data.url, pageId: data.pageId || '' };
+            el.webhomeFrame.src = data.url;
+            showWebHomeMsg('');
+        }).catch(function (e) {
+            showWebHomeMsg(e.message || 'WebHome 页面加载失败');
+            showBanner(e.message || 'WebHome 页面加载失败');
+        }).finally(function () { busy(false); });
+    }
+
+    function webHomeBridgeCall(method, args) {
+        args = args || [];
+        var siteKey = state.webhome ? state.webhome.site : state.site;
+        if (method === 'vod.home') return api({ key: siteKey });
+        if (method === 'vod.category') {
+            var params = { key: siteKey, t: String(args[0] || ''), pg: Number(args[1]) || 1 };
+            var ext = bridgeExtend(args[2] && args[2].extend);
+            if (ext) params.ext = ext;
+            return api(params);
+        }
+        if (method === 'vod.detail') {
+            var detail = args[0] || {};
+            return api({ key: siteKey, ids: detail.ids || detail.vod_id || detail.vodId || detail.id || '' });
+        }
+        if (method === 'player.playVod' || method === 'vod') {
+            var playSite = args[0] || siteKey;
+            return openDetail(args[1], playSite, true).then(requireDetail);
+        }
+        if (method === 'navigation.openDetail') {
+            var open = args[0] || {};
+            if (typeof open === 'string') open = { siteKey: open, vodId: args[1] };
+            return openDetail(open.vodId || open.vod_id || open.id, open.siteKey || siteKey, false).then(requireDetail);
+        }
+        if (method === 'app.search') return api({ key: args[1] || siteKey, wd: args[0] || '' });
+        if (method === 'navigation.back') {
+            hideWebHome();
+            return Promise.resolve({});
+        }
+        if (method === 'navigation.reload') {
+            openWebHome(siteKey);
+            return Promise.resolve({});
+        }
+        if (method === 'ui.getViewport') {
+            return Promise.resolve({ width: window.innerWidth, height: window.innerHeight, top: 0, left: 0, scale: 1 });
+        }
+        return Promise.reject(new Error('网页端暂不支持这个操作'));
+    }
+
+    function bridgeExtend(value) {
+        if (!value || typeof value !== 'object') return '';
+        try {
+            var json = JSON.stringify(value);
+            return btoa(unescape(encodeURIComponent(json))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        } catch (e) {
+            return '';
+        }
+    }
+
+    function requireDetail(item) {
+        if (!item) throw new Error('详情加载失败');
+        return item;
+    }
+
+    function onWebHomeMessage(event) {
+        if (!state.webhome || !el.webhomeFrame || event.source !== el.webhomeFrame.contentWindow) return;
+        var data = event.data;
+        if (!data || data.__wpHome !== 1 || data.type !== 'call') return;
+        var id = data.id;
+        var reply = function (ok, value) {
+            try {
+                el.webhomeFrame.contentWindow.postMessage({
+                    __wpHome: 1, type: 'reply', id: id, ok: ok,
+                    data: ok ? value : undefined,
+                    error: ok ? undefined : String((value && value.message) || value || '操作失败')
+                }, '*');
+            } catch (e) { }
+        };
+        Promise.resolve().then(function () {
+            return webHomeBridgeCall(data.method, data.args);
+        }).then(function (value) {
+            reply(true, value);
+        }).catch(function (e) {
+            reply(false, e);
+        });
+    }
+
+    window.addEventListener('message', onWebHomeMessage);
 
     /* ---------------- 列表 ---------------- */
 
@@ -1006,23 +1333,38 @@
 
     /* ---------------- 详情 ---------------- */
 
-    function openDetail(id, siteKey) {
-        if (!id) return;
-        busy(true);
-        api({ key: siteKey, ids: id }).then(function (data) {
+    function fetchDetail(id, siteKey) {
+        if (!id) return Promise.reject(new Error('缺少详情 ID'));
+        return api({ key: siteKey || state.site, ids: id }).then(function (data) {
             var item = (data.list || [])[0];
             if (!item) throw new Error('详情为空');
-            item.__site = siteKey;
+            item.__site = siteKey || state.site;
+            return item;
+        });
+    }
+
+    function openDetail(id, siteKey, autoPlay) {
+        if (!id) return Promise.resolve(null);
+        busy(true);
+        return fetchDetail(id, siteKey).then(function (item) {
             pushView({ view: 'detail', site: siteKey, item: item });
             renderDetail(item);
+            if (autoPlay) {
+                var groups = parseEpisodes(item);
+                if (groups.length) play(item, groups[0], 0);
+            }
+            return item;
         }).catch(function (e) {
             showBanner(e.message || '详情加载失败');
+            return null;
         }).finally(function () { busy(false); });
     }
 
     function renderDetail(item) {
         if (!item) return;
         state.item = item;
+        if (el.webhome) el.webhome.hidden = true;
+        if (el.main) el.main.hidden = false;
         el.grid.hidden = true;
         el.pager.hidden = true;
         el.cats.hidden = true;
@@ -1219,6 +1561,7 @@
 
     function openPlayerFrom(view) {
         if (!view) return;
+        if (el.webhome) el.webhome.hidden = true;
         el.player.hidden = false;
         el.playerTip.hidden = true;
         el.video.style.display = '';
@@ -1277,6 +1620,11 @@
         if (view.liveCtx) {
             var channels = liveChannels(view.liveCtx);
             if (index >= 0 && index < channels.length) playLiveChannel(view.liveCtx, index, view);
+            return;
+        }
+        if (view.webhome) {
+            if (index < 0 || index >= view.group.episodes.length) return;
+            openWebHomeEpisode(view, index, false);
             return;
         }
         var item = view.item;
@@ -1900,16 +2248,16 @@
         // webview 直播拿到的已经是后端代理地址（可能已带 h），直接补令牌使用，
         // 否则会变成 /stream?u=/stream?... 的二次代理，探测和起播都会失败。
         if (isOwnProxy(view.target)) return withToken(view.target);
-        if (view.drm && view.drm.key) return cencUrl(view.target, view.headers, view.drm.key);
+        if (view.drm && view.drm.key) return cencUrl(view.target, view.headers, view.drm.key, view.headerKey);
         var headers = view.headers || {};
         var engine = pickEngine(view.target);
         // flv.js 用 fetch/XHR 拉流，代理反而容易卡在 chunked 上；FLV 一律先直链，
         // 直链失败再退回代理（在 failPlay 里做，不在这里预判）。
-        if (engine === 'flv') return view.target;
-        if (engine === 'live') return liveUrl(view.target, headers);
-        var needProxy = Object.keys(headers).length > 0
+        if (engine === 'flv' && !view.headerKey) return view.target;
+        if (engine === 'live') return liveUrl(view.target, headers, view.headerKey);
+        var needProxy = !!view.headerKey || Object.keys(headers).length > 0
                 || engine === 'hls' || engine === 'mpegts' || engine === 'auto';
-        return needProxy ? streamUrl(view.target, view.headers) : view.target;
+        return needProxy ? streamUrl(view.target, view.headers, view.headerKey) : view.target;
     }
 
     var probeCache = {};
@@ -1918,11 +2266,14 @@
      * 起播前探测容器/编码：MKV、HEVC 交给浏览器基本是黑屏，
      * 探测失败或超时一律按"可播"处理，绝不用探测结果去挡播放。
      */
-    function probeTarget(target, headers) {
-        var key = (target || '') + '|' + JSON.stringify(headers || {});
+    function probeTarget(target, headers, headerKey) {
+        var key = (target || '') + '|' + JSON.stringify(headers || {}) + '|' + (headerKey || '');
         if (probeCache[key]) return Promise.resolve(probeCache[key]);
         var guess = { supported: true, container: 'unknown', codec: 'unknown', live: true, hint: '' };
-        var call = request('/webplayer/probe', { u: target, h: JSON.stringify(headers || {}) })
+        var params = { u: target };
+        if (headers && Object.keys(headers).length) params.h = JSON.stringify(headers);
+        else if (headerKey) params.hk = headerKey;
+        var call = request('/webplayer/probe', params)
                 .then(function (data) {
                     var info = {
                         supported: data.supported !== false,
@@ -1964,7 +2315,7 @@
             playByEngine(view, sourceUrl(view));
             return;
         }
-        probeTarget(view.target, view.headers).then(function (info) {
+        probeTarget(view.target, view.headers, view.headerKey).then(function (info) {
             state.lastProbe = info;
             if (!info.supported && state.handoff === 'always') {
                 handoff(view);
@@ -2129,8 +2480,8 @@
         var url = (view.liveLink && view.liveLink.mode === mode)
                 ? withToken(view.liveLink.url)
                 : (mode === 'direct'
-                        ? streamUrl(view.target, view.headers)
-                        : liveUrl(view.target, view.headers || {}));
+                        ? streamUrl(view.target, view.headers, view.headerKey)
+                        : liveUrl(view.target, view.headers || {}, view.headerKey));
         playMpegts(url, view, mode);
     }
 
@@ -2329,7 +2680,7 @@
         }
         // FLV 现在默认走直链：直链被 CORS/防盗链挡住时，用代理再试一次。
         if (view && pickEngine(view.target) === 'flv' && !proxied && !state.proxyTried
-                && Object.keys(view.headers || {}).length > 0) {
+                && (view.headerKey || Object.keys(view.headers || {}).length > 0)) {
             state.proxyTried = true;
             // 直链已经试过了，代理再失败就别绕回直链，直接进面板。
             state.directTried = true;
@@ -2337,7 +2688,7 @@
             log('flv direct failed, retry proxy');
             destroyEngine();
             showBanner('直链播放失败，已改用代理重试…', true);
-            playByEngine(view, streamUrl(view.target, view.headers));
+            playByEngine(view, streamUrl(view.target, view.headers, view.headerKey));
             return;
         }
         // 浏览器放不出来就进兜底面板：面板上有「用本机播放器打开」「仍在网页里试」和自动交接勾选。
@@ -2927,6 +3278,10 @@
      */
     function showList(view) {
         view = view || { view: 'list', tid: '', mode: 'list', page: 1 };
+        if (state.mode === 'webhome' && state.webhome) {
+            showWebHomeView();
+            return;
+        }
         el.grid.classList.remove('text-only');
         applyStyle();
         state.tid = view.tid || '';
@@ -3106,6 +3461,7 @@
                     showBanner(e && e.message ? e.message : '直播列表加载失败');
                 });
             }
+            return openCurrentSite();
         }).catch(function (e) {
             showBanner(e && e.message ? e.message : '接口切换失败');
         });
@@ -3130,12 +3486,29 @@
         if (!key) return;
         closeSitePanel();
         var changed = state.site !== key;
+        var site = siteOf(key);
+        var webHome = isWebHomeSite(site);
         state.site = key;
-        state.style = siteOf(key).style || null;
+        state.style = site.style || null;
         rememberSite(key);
-        api({ ac: 'site', site: key }).catch(function () { });
+        if (!webHome) api({ ac: 'site', site: key }).catch(function () { });
         updateSiteLabel();
         applyStyle();
+        if (webHome) {
+            state.tid = '';
+            state.folderName = '';
+            state.classes = [];
+            state.filters = {};
+            state.filterValues = {};
+            state.mode = 'webhome';
+            state.keyword = '';
+            state.page = 1;
+            el.searchInput.value = '';
+            stack = [{ view: 'list', tid: '', mode: 'list', page: 1 }];
+            try { history.replaceState({ i: 0 }, ''); } catch (e) { }
+            return openWebHome(key);
+        }
+        hideWebHome();
         if (!changed) return;
         state.tid = '';
         state.folderName = '';
@@ -3157,6 +3530,16 @@
         else closeSitePanel();
     };
     el.sitePanel.onclick = function (event) { event.stopPropagation(); };
+    if (el.webhomeReload) el.webhomeReload.onclick = function () { openWebHome(state.site); };
+    if (el.webhomeOpen) el.webhomeOpen.onclick = function () {
+        if (!state.webhome || !state.webhome.url) return;
+        try { window.open(state.webhome.url, '_blank', 'noopener'); } catch (e) { showBanner('浏览器阻止了新窗口'); }
+    };
+    if (el.webhomeClose) el.webhomeClose.onclick = function () {
+        hideWebHome();
+        showWebHomeMsg('');
+        showBanner('已关闭 WebHome 页面，可重新选择站点');
+    };
     el.btnRotate.onclick = rotateManually;
     el.sourceBtn.onclick = showInterfaces;
     el.repoBtn.onclick = showRepos;
@@ -3204,6 +3587,10 @@
 
     el.searchForm.onsubmit = function (event) {
         event.preventDefault();
+        if (state.mode === 'webhome') {
+            showBanner('WebHome 站点请使用页面内搜索');
+            return;
+        }
         var word = el.searchInput.value.trim();
         if (!word) { state.mode = 'list'; return loadList(true); }
         state.mode = 'search';
@@ -3358,6 +3745,10 @@
     }
 
     el.btnHome.onclick = function () {
+        if (state.mode === 'webhome') {
+            openWebHome(state.site);
+            return;
+        }
         state.mode = 'list';
         state.tid = '';
         state.folderName = '';
@@ -3441,9 +3832,10 @@
         loadSettings();
         applyOsdItems();
         updatePlayButton();
+        startPlayQueue();
         try { history.replaceState({ i: 0 }, ''); } catch (e) { }
         try {
-            loadConfig().then(function () { return loadList(true); }).catch(function (e) {
+            loadConfig().then(function () { return openCurrentSite(); }).catch(function (e) {
                 showBanner(e.message || '连接手机端失败');
                 log('boot failed', e && e.message);
             });

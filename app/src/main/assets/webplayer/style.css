@@ -400,3 +400,43 @@ select:focus, input:focus { border-color: var(--accent-on); }
 .card-name { margin: 8px 0 0; font-size: 13px; color: #dbe3ef; }
 .card-remark { margin: 2px 0 0; font-size: 11px; color: var(--dim); }
 .card-del { position: absolute; right: 6px; top: 6px; padding: 2px 8px; border-radius: 6px; border: 1px solid rgba(255,255,255,.2); background: rgba(0,0,0,.66); color: #ffd7d7; font-size: 11px; }
+
+/* WebHome：站点选择后切整页网页，不再复用视频列表容器。 */
+.webhome {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+}
+.webhome-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+}
+.webhome-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text);
+    font-weight: 600;
+}
+.webhome-actions { display: flex; gap: 6px; flex: none; }
+.webhome-frame {
+    flex: 1;
+    width: 100%;
+    min-height: 0;
+    border: 0;
+    background: #fff;
+}
+.webhome-msg {
+    padding: 10px 12px;
+    color: var(--dim);
+    border-bottom: 1px solid var(--line);
+    font-size: 13px;
+}

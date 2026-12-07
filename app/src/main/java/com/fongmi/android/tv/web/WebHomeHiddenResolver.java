@@ -3,6 +3,7 @@ package com.fongmi.android.tv.web;
 import android.app.Activity;
 import android.text.TextUtils;
 import android.view.ViewGroup;
+import android.webkit.ValueCallback;
 import android.webkit.WebView;
 
 import com.fongmi.android.tv.App;
@@ -11,10 +12,12 @@ import com.fongmi.android.tv.bean.Site;
 import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.utils.Json;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 无界面的 WebHome 解析实例。
@@ -119,6 +122,100 @@ public final class WebHomeHiddenResolver {
                 App.post(target::destroyHidden);
             }
             running = false;
+        }
+    }
+
+    public static Page capture(String siteKey) {
+        Site site = TextUtils.isEmpty(siteKey) ? VodConfig.get().getHome() : VodConfig.get().getSite(siteKey);
+        return capture(site);
+    }
+
+    /**
+     * 加载 WebHome 首页并在广告过滤扩展执行完后抓取 DOM 源码。
+     * 返回的 html 已经过站点脚本和内置过滤脚本处理，适合作为临时页面展示。
+     *
+     * <p>必须在后台线程调用。返回 null 表示页面加载/抓取失败。
+     */
+    public static Page capture(Site site) {
+        synchronized (LOCK) {
+            if (running) return null;
+            running = true;
+        }
+        long start = System.currentTimeMillis();
+        HomeWebController controller = null;
+        try {
+            Activity activity = App.activity();
+            if (activity == null || site == null || !site.hasHomePage()) {
+                SpiderDebug.log("webhome-page", "capture skip activity=%s site=%s", activity != null, site == null ? "" : site.getKey());
+                return null;
+            }
+            final String pageUrl = site.getHomePage();
+            final Waiter waiter = new Waiter();
+            CompletableFuture<HomeWebController> setup = new CompletableFuture<>();
+            App.post(() -> {
+                try {
+                    WebView webView = new WebView(activity);
+                    HomeWebController created = new HomeWebController(activity, webView, waiter);
+                    webView.setFocusable(false);
+                    webView.setFocusableInTouchMode(false);
+                    activity.addContentView(webView, new ViewGroup.LayoutParams(1, 1));
+                    if (!created.loadHidden(site, pageUrl)) throw new IllegalStateException("hidden load rejected");
+                    setup.complete(created);
+                } catch (Throwable e) {
+                    setup.completeExceptionally(e);
+                }
+            });
+            controller = setup.get(10, TimeUnit.SECONDS);
+            if (!waiter.await(20, TimeUnit.SECONDS)) {
+                SpiderDebug.log("webhome-page", "capture not ready cost=%sms site=%s url=%s",
+                        System.currentTimeMillis() - start, site.getKey(), pageUrl);
+                return null;
+            }
+            // 给 document-idle 扩展和页面自己的首屏请求留出时间，避免抓到半成品 DOM。
+            Thread.sleep(900L);
+            final CountDownLatch htmlLatch = new CountDownLatch(1);
+            final AtomicReference<String> htmlRef = new AtomicReference<>("");
+            controller.evaluate("(function(){try{return document.documentElement?document.documentElement.outerHTML:'';}catch(e){return '';}})()",
+                    new ValueCallback<String>() {
+                        @Override
+                        public void onReceiveValue(String value) {
+                            try {
+                                if (value == null || value.equals("null")) htmlRef.set("");
+                                else htmlRef.set(JsonParser.parseString(value).getAsString());
+                            } catch (Throwable e) {
+                                htmlRef.set("");
+                            } finally {
+                                htmlLatch.countDown();
+                            }
+                        }
+                    });
+            if (!htmlLatch.await(15, TimeUnit.SECONDS)) return null;
+            String html = htmlRef.get();
+            if (TextUtils.isEmpty(html)) return null;
+            String current = controller.getCurrentUrl();
+            if (TextUtils.isEmpty(current) || !current.startsWith("http")) current = pageUrl;
+            SpiderDebug.log("webhome-page", "capture ok cost=%sms site=%s bytes=%s url=%s",
+                    System.currentTimeMillis() - start, site.getKey(), html.length(), current);
+            return new Page(html, current);
+        } catch (Throwable e) {
+            SpiderDebug.log("webhome-page", "capture failed cost=%sms error=%s", System.currentTimeMillis() - start, e.getMessage());
+            return null;
+        } finally {
+            if (controller != null) {
+                HomeWebController target = controller;
+                App.post(target::destroyHidden);
+            }
+            running = false;
+        }
+    }
+
+    public static final class Page {
+        public final String html;
+        public final String url;
+
+        Page(String html, String url) {
+            this.html = html;
+            this.url = url;
         }
     }
 

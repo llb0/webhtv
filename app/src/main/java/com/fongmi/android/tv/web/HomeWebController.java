@@ -945,6 +945,15 @@ public class HomeWebController {
         webView.post(() -> webView.evaluateJavascript(script, callback));
     }
 
+    /** 当前 WebView 实际停留的地址；隐藏实例抓页面时用它补 &lt;base&gt;。 */
+    public String getCurrentUrl() {
+        try {
+            return webView == null ? "" : webView.getUrl();
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
     public void dispatchDebugConsole(String level, String message) {
         if (!debugTools) return;
         String text = (TextUtils.isEmpty(level) ? "log" : level).toUpperCase(Locale.ROOT) + " " + (message == null ? "" : message);
