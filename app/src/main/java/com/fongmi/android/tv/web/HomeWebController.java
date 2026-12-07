@@ -135,6 +135,8 @@ public class HomeWebController {
     private Map<String, String> pageHeaders = Collections.emptyMap();
     private String documentStartKey;
     private String defaultUserAgent;
+    private volatile boolean hiddenInstance;
+    private volatile String pendingHiddenUrl;
     private String homePage;
     private String homeIdentity;
     private String lastPageUrl;
@@ -567,11 +569,19 @@ public class HomeWebController {
      */
     public boolean loadHidden(Site site, String url) {
         if (site == null || !site.hasHomePage() || TextUtils.isEmpty(url)) return false;
+        hiddenInstance = true;
         WebHomeTarget target = WebHomeTarget.resolve(site);
         if (target == null) return false;
         if (!loadResolved(site, target, WebThemeRoute.EMPTY, true)) return false;
-        loadUrl(url);
+        // 等站点首页/入口页加载完成后再跳目标页：两个 load 同时下发会让部分站点
+        // 在入口页还没种下 Cookie 时直接返回 500。
+        pendingHiddenUrl = url;
         return true;
+    }
+
+    /** 隐藏实例只做抓页/解析，页面里的播放和导航不能把 App 拉起。 */
+    public boolean isHiddenInstance() {
+        return hiddenInstance;
     }
 
     /** 隐藏实例的解析入口：与网页里点击剧集走的是同一套逻辑。 */
@@ -1696,6 +1706,13 @@ public class HomeWebController {
                 }
                 loadTimeoutRecoveries = 0;
                 lastPageUrl = url;
+                if (hiddenInstance) {
+                    String pending = pendingHiddenUrl;
+                    if (!TextUtils.isEmpty(pending)) {
+                        pendingHiddenUrl = null;
+                        if (!TextUtils.equals(url, pending)) view.post(() -> loadUrl(pending));
+                    }
+                }
                 injectSdk();
                 focusWebView("page-finished");
                 listener.onWebReady();

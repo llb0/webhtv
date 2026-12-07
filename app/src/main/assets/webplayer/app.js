@@ -1157,6 +1157,16 @@
                 (data.stack ? ' stack=' + data.stack : ''));
             return;
         }
+        if (data.type === 'loaded') {
+            // 页面自己用 form / location 跳转时没有可拦截的点击；代理页加载完成后
+            // 会把 document.baseURI 报上来，父页面只更新当前地址，不再重新设 src。
+            var loaded = String(data.url || '');
+            if (!/^https?:/i.test(loaded)) return;
+            state.webhome.lastUrl = loaded;
+            state.webhome.pageUrl = loaded;
+            state.webhome.direct = true;
+            return;
+        }
         if (data.type === 'visited' || data.type === 'navigate') {
             // 每次点击都由桥交出来：前端记录真实地址后，把 iframe 切到同源代理 URL。
             // 跨域链接不跳转，否则 iframe 会落到后端 400 提示页，用户还得返回一次。

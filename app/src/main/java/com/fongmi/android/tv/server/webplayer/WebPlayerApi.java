@@ -830,7 +830,14 @@ public class WebPlayerApi implements Process {
                 "function report(level,msg,src,line,col,stack){try{parent.postMessage({__wpHome:1,type:'log',level:level,message:String(msg||''),source:String(src||''),line:line||0,column:col||0,stack:String(stack||'')},'*');}catch(e){}}" +
                 "window.addEventListener('error',function(e){report('error',e.message,e.filename,e.lineno,e.colno,e.error&&e.error.stack);});" +
                 "window.addEventListener('unhandledrejection',function(e){var r=e.reason;report('unhandledrejection',(r&&(r.message||r))||'','',0,0,r&&r.stack);});" +
-                "document.addEventListener('click',function(e){"
+                "function current(){try{var u=document.baseURI||location.href;return /^https?:/i.test(u)?u:'';}catch(e){return '';}}" +
+                "function loaded(){var u=current();if(u)try{parent.postMessage({__wpHome:1,type:'loaded',url:u},'*');}catch(e){}}" +
+                "window.addEventListener('load',loaded);" +
+                "window.addEventListener('pageshow',loaded);" +
+                "window.addEventListener('hashchange',loaded);" +
+                "window.addEventListener('popstate',loaded);" +
+                // window 捕获阶段先于页面内的 clickGuard，避免广告脚本先吃掉点击。
+                "window.addEventListener('click',function(e){"
                 + "if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;"
                 + "var n=e.target;while(n&&n.nodeName!=='A')n=n.parentNode;"
                 + "if(!n||!n.href)return;var u=String(n.href);if(!/^https?:/i.test(u))return;"

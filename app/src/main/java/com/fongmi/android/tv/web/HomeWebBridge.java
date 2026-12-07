@@ -287,6 +287,7 @@ public class HomeWebBridge {
     }
 
     private String playUrl(JsonObject payload) {
+        if (controller.isHiddenInstance()) return "{}";
         String url = Json.safeString(payload, "url");
         String title = Json.safeString(payload, "title");
         String pic = Json.safeString(payload, "pic");
@@ -308,6 +309,7 @@ public class HomeWebBridge {
     }
 
     private String playVod(JsonObject payload) {
+        if (controller.isHiddenInstance()) return "{}";
         String requestedSiteKey = Json.safeString(payload, "siteKey");
         Site contentSite = controller.getContentSite();
         if (controller.isGlobalTheme()) contentSite = activeSite(payload);
@@ -345,6 +347,7 @@ public class HomeWebBridge {
     }
 
     private String playVodInline(JsonObject payload) {
+        if (controller.isHiddenInstance()) return "{}";
         Site originSite = VodConfig.get().getHome();
         String vodId = WebHomeInlineVodStore.put(payload, this::resolveInlineEpisode, originSite);
         // 同一份剧集包镜像给网页端：当前集带直链，其余集带剧集页，由网页端点哪集再解析。
@@ -478,26 +481,31 @@ public class HomeWebBridge {
     }
 
     private String openLive() {
+        if (controller.isHiddenInstance()) return "{}";
         App.post(() -> LiveActivity.start(activity));
         return "{}";
     }
 
     private String openVod() {
+        if (controller.isHiddenInstance()) return "{}";
         App.post(controller::openVod);
         return "{}";
     }
 
     private String openSite() {
+        if (controller.isHiddenInstance()) return "{}";
         App.post(controller::openSite);
         return "{}";
     }
 
     private String openKeep() {
+        if (controller.isHiddenInstance()) return "{}";
         App.post(() -> KeepActivity.start(activity));
         return "{}";
     }
 
     private String openSetting() {
+        if (controller.isHiddenInstance()) return "{}";
         App.post(controller::openSetting);
         return "{}";
     }
