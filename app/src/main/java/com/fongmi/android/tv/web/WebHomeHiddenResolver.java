@@ -9,13 +9,13 @@ import android.webkit.WebView;
 import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.bean.Site;
-import com.fongmi.android.tv.utils.Sniffer;
 import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.utils.Json;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -72,23 +72,34 @@ public final class WebHomeHiddenResolver {
         }
     }
 
+    private enum Mode { SNIFF, EPISODES, EPISODE }
+
     /**
-     * 同步解析一个剧集：成功返回 {url, headers, format}，失败返回 null（调用方退回系统嗅探）。
-     * 必须在后台线程调用。
+     * 同步解析一个剧集：成功返回 {url, headers, format}，失败返回 null。
+     * 这是 App WebHome 点某一集时使用的同一条 A/A2 解析链路。
      */
     public static JsonObject resolve(JsonObject payload) {
-        return run(payload, false);
+        return run(payload, Mode.EPISODE);
     }
 
     /**
-     * 同一次隐藏加载里同时拿到解析结果和经过站点脚本处理后的 DOM。
-     * 网页端嗅探需要这份 DOM 才能看到多线路 tab，而不是抓原始 HTML 只拿到一条。
+     * 网页端“剧集”按钮：只让内置嗅探脚本按它自己的 collectEpisodes/packFromPages
+     * 打包剧集，不在这里补任何媒体兜底；真正点某一集时才走 resolve()。
      */
-    public static JsonObject resolvePage(JsonObject payload) {
-        return run(payload, true);
+    public static JsonObject resolveEpisodes(JsonObject payload) {
+        return run(payload, Mode.EPISODES);
     }
 
-    private static JsonObject run(JsonObject payload, boolean withHtml) {
+    /**
+     * 网页端“嗅探”按钮：只认内置嗅探脚本 items() 里的非广告 m3u8。
+     * items() 已经执行了同一套 Java+JS 规则：广告追踪、短时长、体积兜底等；
+     * 这里不再用 Java 正则或原生命中另造一套兜底。
+     */
+    public static JsonObject resolvePage(JsonObject payload) {
+        return run(payload, Mode.SNIFF);
+    }
+
+    private static JsonObject run(JsonObject payload, Mode mode) {
         synchronized (LOCK) {
             if (running) return null;
             running = true;
@@ -98,7 +109,6 @@ public final class WebHomeHiddenResolver {
         try {
             Activity activity = usableActivity();
             String siteKey = Json.safeString(payload, "siteKey");
-            // 有站点 key 就用它，没有就退回当前首页源（WebHome 站点）
             Site selected = TextUtils.isEmpty(siteKey) ? VodConfig.get().getHome() : VodConfig.get().getSite(siteKey);
             if (selected == null) selected = VodConfig.get().getHome();
             final Site site = selected;
@@ -113,8 +123,6 @@ public final class WebHomeHiddenResolver {
                 try {
                     WebView webView = new WebView(activity);
                     HomeWebController created = new HomeWebController(activity, webView, waiter);
-                    // 1x1 挂在播放器 Activity 上：太小看不见，但能正常加载和执行脚本；
-                    // 关掉焦点能力，避免抢走播放器遥控器焦点
                     webView.setFocusable(false);
                     webView.setFocusableInTouchMode(false);
                     activity.addContentView(webView, new ViewGroup.LayoutParams(1, 1));
@@ -125,66 +133,77 @@ public final class WebHomeHiddenResolver {
                 }
             });
             controller = setup.get(10, TimeUnit.SECONDS);
-            SpiderDebug.log("webhome-inline", "hidden resolve start site=%s page=%s", site.getKey(), pageUrl);
-            // 等页面就绪（bridge 注入 + 站点脚本执行完），否则页面里的解析器还没定义
+            SpiderDebug.log("webhome-inline", "hidden resolve start mode=%s site=%s page=%s", mode, site.getKey(), pageUrl);
             if (!waiter.await(15, TimeUnit.SECONDS)) {
                 SpiderDebug.log("webhome-inline", "hidden resolve not ready cost=%sms", System.currentTimeMillis() - start);
                 return null;
             }
-            // loadHidden 先加载站点首页再跳到目标页；首页的 onWebReady 可能先到，
-            // 必须确认已经停在目标页，否则解析器会在首页上执行并直接失败。
             awaitTargetPage(controller, pageUrl, site.getHomePage(), 10_000L);
-            // 给站点脚本、扩展和页面内的首屏请求留一点时间。
             Thread.sleep(700L);
             JsonObject result = new JsonObject();
             String current = controller.getCurrentUrl();
-            if (withHtml) {
-                String html = captureHtml(controller);
-                if (!TextUtils.isEmpty(html)) result.addProperty("html", html);
-                result.addProperty("pageUrl", TextUtils.isEmpty(current) ? pageUrl : current);
-                String title = evaluateString(controller, "document.title");
-                if (!TextUtils.isEmpty(title)) result.addProperty("title", title);
-                String cover = evaluateString(controller, PAGE_COVER_SCRIPT);
-                if (!TextUtils.isEmpty(cover)) result.addProperty("cover", cover);
-                JsonArray episodes = evaluateEpisodes(controller);
-                if (episodes != null && episodes.size() > 0) result.add("episodes", episodes);
+            if (TextUtils.isEmpty(current)) current = pageUrl;
+            result.addProperty("pageUrl", current);
+            String title = evaluateString(controller, "document.title");
+            if (!TextUtils.isEmpty(title)) result.addProperty("title", title);
+            String cover = evaluateString(controller, PAGE_COVER_SCRIPT);
+            if (!TextUtils.isEmpty(cover)) result.addProperty("cover", cover);
+
+            if (mode == Mode.EPISODES) {
+                JsonObject pack = evaluatePack(controller, "");
+                applyPack(result, pack, "", false);
+                SpiderDebug.log("webhome-inline", "hidden episodes cost=%sms count=%s",
+                        System.currentTimeMillis() - start, episodesCount(result));
+                return result;
             }
+
+            if (mode == Mode.SNIFF) {
+                // 与 App WebHome 的自动播放同一口径：倒序取当前页最新的一条 m3u8。
+                // 轮询只等待内置脚本 items() 自己产出结果，绝不读取原生命中做兜底。
+                JsonObject item = awaitM3u8Item(controller, current, 12_000L);
+                String media = Json.safeString(item, "url");
+                if (TextUtils.isEmpty(media)) {
+                    SpiderDebug.log("webhome-inline", "hidden sniff no m3u8 cost=%sms", System.currentTimeMillis() - start);
+                    result.addProperty("sniffed", true);
+                    return result;
+                }
+                if (item.has("headers") && item.get("headers").isJsonObject()) {
+                    result.add("headers", item.get("headers"));
+                }
+                result.addProperty("url", media);
+                String itemTitle = Json.safeString(item, "title");
+                if (!TextUtils.isEmpty(itemTitle)) result.addProperty("title", itemTitle);
+                String pic = first(Json.safeString(item, "pic"), Json.safeString(item, "cover"), Json.safeString(item, "image"));
+                if (!TextUtils.isEmpty(pic)) result.addProperty("cover", pic);
+                result.addProperty("sniffed", true);
+                // 嗅到 m3u8 后立即按内置脚本的 packFromPages 打包剧集；
+                // 有当前媒体就把它挂到当前集，其他集只留页面链接。
+                JsonObject pack = evaluatePack(controller, media);
+                applyPack(result, pack, media, true);
+                SpiderDebug.log("webhome-inline", "hidden sniff ok cost=%sms media=%s episodes=%s",
+                        System.currentTimeMillis() - start, media, episodesCount(result));
+                return result;
+            }
+
+            // 只有用户点具体剧集时才走 App 同一条 A/A2 解析；结果同样只认 m3u8。
             try {
                 JsonObject object = controller.resolveEpisode(payload == null ? new JsonObject() : payload.deepCopy());
                 if (object != null) {
                     for (Map.Entry<String, com.google.gson.JsonElement> entry : object.entrySet()) {
-                        if (!result.has(entry.getKey())) result.add(entry.getKey(), entry.getValue());
+                        result.add(entry.getKey(), entry.getValue());
                     }
                 }
-                SpiderDebug.log("webhome-inline", "hidden resolve ok cost=%sms url=%s html=%s",
-                        System.currentTimeMillis() - start, Json.safeString(result, "url"),
-                        result.has("html") ? result.get("html").getAsString().length() : 0);
+                String media = Json.safeString(result, "url");
+                if (!isM3u8Url(media)) {
+                    result.remove("url");
+                    result.remove("headers");
+                    result.remove("format");
+                }
+                SpiderDebug.log("webhome-inline", "hidden episode cost=%sms url=%s",
+                        System.currentTimeMillis() - start, Json.safeString(result, "url"));
             } catch (Throwable e) {
-                // DOM 已经拿到就仍然返回：网页端可以先用它展示多线路，媒体地址交给后续 /episode。
-                SpiderDebug.log("webhome-inline", "hidden resolve episode failed cost=%sms error=%s",
+                SpiderDebug.log("webhome-inline", "hidden episode failed cost=%sms error=%s",
                         System.currentTimeMillis() - start, e.getMessage());
-            }
-            // 扩展的 A/A2 解析依赖 net.request，隐藏页首次加载时远端桥可能还没就绪；
-            // 但原生 shouldInterceptRequest 已经命中过媒体。这里优先把这份命中带出，
-            // 与 App WebHome 播放使用同一份嗅探结果，而不是再让网页端等一次 A1A2。
-            if (!isMediaUrl(Json.safeString(result, "url"))) {
-                applyNativeMedia(controller, result);
-            }
-            // 原生条目里通常还带真实片名和封面；即使已有媒体地址也补一次元信息。
-            applyNativeItems(controller, result);
-            // 没有页面剧集分组时，至少给网页端一条当前线路，避免 /sniff 只有媒体没有选集。
-            if ((!result.has("episodes") || !result.get("episodes").isJsonArray()
-                    || result.getAsJsonArray("episodes").size() == 0)
-                    && isMediaUrl(Json.safeString(result, "url"))) {
-                JsonArray episodes = new JsonArray();
-                JsonObject ep = new JsonObject();
-                String page = first(Json.safeString(result, "pageUrl"), current, pageUrl);
-                ep.addProperty("flag", "线路1");
-                ep.addProperty("name", "当前线路");
-                if (!TextUtils.isEmpty(page)) ep.addProperty("pageUrl", page);
-                ep.addProperty("mediaUrl", Json.safeString(result, "url"));
-                episodes.add(ep);
-                result.add("episodes", episodes);
             }
             return result;
         } catch (Throwable e) {
@@ -196,6 +215,129 @@ public final class WebHomeHiddenResolver {
                 App.post(target::destroyHidden);
             }
             running = false;
+        }
+    }
+
+    /** 等内置脚本 items() 产出当前页的 m3u8；整个等待期间只用同一份 JS 结果。 */
+    private static JsonObject awaitM3u8Item(HomeWebController controller, String page, long timeout) {
+        long deadline = System.currentTimeMillis() + timeout;
+        while (System.currentTimeMillis() < deadline) {
+            JsonArray items = evaluateItems(controller);
+            if (items != null) {
+                // App autoPlayFromList 的顺序：倒序，最新嗅到的优先。
+                JsonObject other = null;
+                for (int i = items.size() - 1; i >= 0; i--) {
+                    if (!items.get(i).isJsonObject()) continue;
+                    JsonObject item = items.get(i).getAsJsonObject();
+                    String url = Json.safeString(item, "url");
+                    if (!isM3u8Url(url)) continue;
+                    String type = Json.safeString(item, "type");
+                    if (!TextUtils.isEmpty(type) && !"video".equals(type) && !"music".equals(type)) continue;
+                    String itemPage = Json.safeString(item, "page");
+                    if (TextUtils.isEmpty(itemPage) || TextUtils.isEmpty(page) || TextUtils.equals(itemPage, page)) return item;
+                    if (other == null) other = item;
+                }
+                // 页面重定向后 currentPage 可能和 location 不一致；兜底用最新一条 m3u8。
+                if (other != null) return other;
+            }
+            try { Thread.sleep(500L); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+        }
+        return null;
+    }
+
+    private static JsonArray evaluateItems(HomeWebController controller) {
+        String raw = evaluateRaw(controller, "(function(){try{var s=window.__fmWebHomeSniffer;"
+                + "if(!s||typeof s.items!=='function')return '[]';"
+                + "var a=s.items();if(!a)return '[]';"
+                + "if(!Array.isArray(a))a=(a.items&&Array.isArray(a.items))?a.items:[a];"
+                + "return JSON.stringify(a);}catch(e){return '[]';}})()");
+        if (TextUtils.isEmpty(raw)) return null;
+        try {
+            JsonElement parsed = JsonParser.parseString(raw);
+            if (parsed.isJsonPrimitive() && parsed.getAsJsonPrimitive().isString()) {
+                parsed = JsonParser.parseString(parsed.getAsString());
+            }
+            return parsed != null && parsed.isJsonArray() ? parsed.getAsJsonArray() : null;
+        } catch (Throwable e) {
+            SpiderDebug.log("webhome-inline", "evaluate items failed: %s", e.getMessage());
+            return null;
+        }
+    }
+
+    /** 内置脚本自己的剧集打包结果；空媒体时传空串。 */
+    private static JsonObject evaluatePack(HomeWebController controller, String mediaUrl) {
+        String arg = new JsonPrimitive(mediaUrl == null ? "" : mediaUrl).toString();
+        String raw = evaluateRaw(controller, "(function(){try{var s=window.__fmWebHomeSniffer;"
+                + "if(!s||typeof s.epPack!=='function')return 'null';"
+                + "var p=s.epPack(" + arg + ");return JSON.stringify(p||null);}catch(e){return 'null';}})()");
+        if (TextUtils.isEmpty(raw) || "null".equals(raw)) return null;
+        try {
+            JsonElement parsed = JsonParser.parseString(raw);
+            if (parsed.isJsonPrimitive() && parsed.getAsJsonPrimitive().isString()) {
+                parsed = JsonParser.parseString(parsed.getAsString());
+            }
+            return parsed != null && parsed.isJsonObject() ? parsed.getAsJsonObject() : null;
+        } catch (Throwable e) {
+            SpiderDebug.log("webhome-inline", "evaluate pack failed: %s", e.getMessage());
+            return null;
+        }
+    }
+
+    private static void applyPack(JsonObject result, JsonObject pack, String media, boolean attachCurrent) {
+        if (pack == null) return;
+        JsonArray episodes = pack.has("episodes") && pack.get("episodes").isJsonArray()
+                ? pack.getAsJsonArray("episodes") : null;
+        if (episodes != null && episodes.size() > 0) {
+            if (attachCurrent && !TextUtils.isEmpty(media)) {
+                for (int i = 0; i < episodes.size(); i++) {
+                    if (!episodes.get(i).isJsonObject()) continue;
+                    JsonObject ep = episodes.get(i).getAsJsonObject();
+                    String pageUrl = Json.safeString(ep, "pageUrl");
+                    String current = Json.safeString(result, "pageUrl");
+                    if (TextUtils.equals(pageUrl, current) || (TextUtils.isEmpty(pageUrl) && i == 0)) {
+                        ep.addProperty("mediaUrl", media);
+                        break;
+                    }
+                }
+            }
+            result.add("episodes", episodes);
+        }
+        if (attachCurrent && (!result.has("episodes") || result.getAsJsonArray("episodes").size() == 0)
+                && !TextUtils.isEmpty(media)) {
+            // 内置脚本分不出剧集时，仅把当前这一条 m3u8 作为当前线路返回。
+            JsonArray one = new JsonArray();
+            JsonObject ep = new JsonObject();
+            ep.addProperty("flag", "线路1");
+            ep.addProperty("name", "当前线路");
+            ep.addProperty("pageUrl", Json.safeString(result, "pageUrl"));
+            ep.addProperty("mediaUrl", media);
+            one.add(ep);
+            result.add("episodes", one);
+        }
+    }
+
+    private static int episodesCount(JsonObject result) {
+        if (result == null || !result.has("episodes") || !result.get("episodes").isJsonArray()) return 0;
+        return result.getAsJsonArray("episodes").size();
+    }
+
+    private static boolean isM3u8Url(String url) {
+        return !TextUtils.isEmpty(url) && url.matches("(?i).*\\.m3u8([?#].*)?$");
+    }
+
+    private static String evaluateRaw(HomeWebController controller, String script) {
+        if (controller == null) return "";
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<String> value = new AtomicReference<>("");
+        controller.evaluate(script, raw -> {
+            try { value.set(raw == null ? "" : raw); } finally { latch.countDown(); }
+        });
+        try {
+            if (!latch.await(3, TimeUnit.SECONDS)) return "";
+            return value.get();
+        } catch (Throwable e) {
+            SpiderDebug.log("webhome-inline", "evaluate raw failed: %s", e.getMessage());
+            return "";
         }
     }
 
@@ -234,93 +376,6 @@ public final class WebHomeHiddenResolver {
         } catch (Throwable e) {
             SpiderDebug.log("webhome-inline", "evaluate string failed: %s", e.getMessage());
             return "";
-        }
-    }
-
-    private static boolean isMediaUrl(String url) {
-        return !TextUtils.isEmpty(url) && Sniffer.isVideoFormat(url);
-    }
-
-    private static void applyNativeMedia(HomeWebController controller, JsonObject result) {
-        HomeWebController.SniffedMedia selected = null;
-        for (HomeWebController.SniffedMedia hit : controller.getSniffedMedia()) {
-            if (hit == null || TextUtils.isEmpty(hit.url) || !Sniffer.isVideoFormat(hit.url)) continue;
-            if (selected == null || (hit.url.contains(".m3u8") && !selected.url.contains(".m3u8"))) selected = hit;
-        }
-        if (selected == null) return;
-        result.addProperty("url", selected.url);
-        JsonObject headers = new JsonObject();
-        for (Map.Entry<String, String> entry : selected.headers.entrySet()) headers.addProperty(entry.getKey(), entry.getValue());
-        if (headers.size() > 0) result.add("headers", headers);
-        SpiderDebug.log("webhome-inline", "hidden native media url=%s headers=%s",
-                selected.url, selected.headers.keySet());
-    }
-
-    private static void applyNativeItems(HomeWebController controller, JsonObject result) {
-        String raw = evaluateString(controller,
-                "(function(){try{var s=window.__fmWebHomeSniffer;"
-                        + "if(!s||typeof s.items!=='function')return '[]';"
-                        + "var a=s.items();if(!a)return '[]';"
-                        + "if(!Array.isArray(a))a=(a.items&&Array.isArray(a.items))?a.items:[a];"
-                        + "return JSON.stringify(a.slice(0,8));}catch(e){return '[]';}})()");
-        if (TextUtils.isEmpty(raw)) return;
-        try {
-            JsonElement parsed = JsonParser.parseString(raw);
-            if (!parsed.isJsonArray()) return;
-            JsonArray items = parsed.getAsJsonArray();
-            for (int i = 0; i < items.size(); i++) {
-                if (!items.get(i).isJsonObject()) continue;
-                JsonObject item = items.get(i).getAsJsonObject();
-                String url = first(Json.safeString(item, "url"), Json.safeString(item, "mediaUrl"));
-                if (TextUtils.isEmpty(url) || !Sniffer.isVideoFormat(url)) continue;
-                if (!result.has("url") || TextUtils.isEmpty(Json.safeString(result, "url"))) result.addProperty("url", url);
-                if (!result.has("headers") && item.has("headers")) result.add("headers", item.get("headers"));
-                // 原生 item 的 title/pic 已经是 App 播放时用的片名和封面，优先覆盖页面标题。
-                if (!TextUtils.isEmpty(Json.safeString(item, "title"))) {
-                    result.addProperty("title", Json.safeString(item, "title"));
-                }
-                String pic = first(Json.safeString(item, "pic"), Json.safeString(item, "cover"), Json.safeString(item, "image"));
-                if (!TextUtils.isEmpty(pic)) result.addProperty("cover", pic);
-                break;
-            }
-        } catch (Throwable e) {
-            SpiderDebug.log("webhome-inline", "native items parse failed: %s", e.getMessage());
-        }
-    }
-
-    /**
-     * 直接取内置嗅探扩展自己分好线路的剧集包。
-     * 网页端 /sniff 以前只拿 outerHTML 再用 Java 正则按 ul 分组，站点用 tab/div
-     * 或 JS 生成线路时只能拿到一条；这里复用扩展的 collectEpisodes/packFromPages，
-     * 拿到的是和 App WebHome 点“打包剧集”同一份 flag 分组结果。
-     */
-    private static JsonArray evaluateEpisodes(HomeWebController controller) {
-        if (controller == null) return null;
-        final CountDownLatch latch = new CountDownLatch(1);
-        final AtomicReference<String> raw = new AtomicReference<>("");
-        controller.evaluate("(function(){try{var s=window.__fmWebHomeSniffer;"
-                + "if(!s||typeof s.epPack!=='function')return 'null';"
-                + "return JSON.stringify(s.epPack(''));}catch(e){return 'null';}})()", value -> {
-            try {
-                raw.set(value == null ? "" : value);
-            } finally {
-                latch.countDown();
-            }
-        });
-        try {
-            if (!latch.await(3, TimeUnit.SECONDS)) return null;
-            String value = raw.get();
-            if (TextUtils.isEmpty(value) || "null".equals(value)) return null;
-            JsonElement parsed = JsonParser.parseString(value);
-            if (!parsed.isJsonPrimitive() || !parsed.getAsJsonPrimitive().isString()) return null;
-            JsonElement pack = JsonParser.parseString(parsed.getAsString());
-            if (pack == null || !pack.isJsonObject()) return null;
-            JsonObject object = pack.getAsJsonObject();
-            if (!object.has("episodes") || !object.get("episodes").isJsonArray()) return null;
-            return object.getAsJsonArray("episodes");
-        } catch (Throwable e) {
-            SpiderDebug.log("webhome-inline", "evaluate episodes failed: %s", e.getMessage());
-            return null;
         }
     }
 

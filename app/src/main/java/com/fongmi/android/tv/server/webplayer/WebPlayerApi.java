@@ -71,8 +71,10 @@ public class WebPlayerApi implements Process {
     private static final String EPISODE = PATH + "/episode";
     /** WebHome 站点：手机端加载并过滤网页，返回临时 HTML 链接。 */
     private static final String HOME = PATH + "/home";
-    /** WebHome 前端按钮：只对用户当前页面做一次嗅探，不再逐页代理。 */
+    /** WebHome 前端按钮：只对用户当前页面做一次内置嗅探，不再逐页代理。 */
     private static final String SNIFF = PATH + "/sniff";
+    /** WebHome 前端“剧集”按钮：只用内置脚本打包剧集，不解析媒体。 */
+    private static final String EPISODES = PATH + "/episodes";
     /** 临时 HTML 页面本身，使用随机 pageId 作为能力凭证，不依赖浏览器 Cookie。 */
     private static final String HOME_VIEW = PATH + "/home/view";
     /** 同源导航代理：用 pageId 做能力凭证，按目标同站 URL 现场抓原始 HTML 再注入桥。 */
@@ -144,6 +146,7 @@ public class WebPlayerApi implements Process {
             if (API.equals(url)) return api(session);
             if (HOME.equals(url)) return home(session);
             if (SNIFF.equals(url)) return sniff(session);
+            if (EPISODES.equals(url)) return episodes(session);
             if (PLAY.equals(url)) return play(session);
             if (EPISODE.equals(url)) return episode(session);
             if (LOG.equals(url)) return clientLog(session);
@@ -218,79 +221,35 @@ public class WebPlayerApi implements Process {
                 String checked = sameSitePage(site, page, site.getHomePage());
                 if (TextUtils.isEmpty(checked)) return jsonError(Response.Status.BAD_REQUEST, "页面地址不属于当前站点");
                 current = checked;
-                // 嗅探只需要页面里的剧集链接和 WebView 实际跑出来的媒体，不要先做整页抓取：
-                // 抓取锁会和并发请求抢，还会白等一次 5~10 秒。原始 HTML 抓不到时仍让
-                // WebPageLiveResolver 直接加载页面，能拿到媒体就不影响起播。
-                filteredHtml = fetchPage(current, site);
+                // 不再先 fetch 整页 HTML：网页端嗅探完全交给隐藏 WebView 里的
+                // 内置脚本 items()/epPack()，与 App WebHome 走同一条链路。
             }
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "sniff capture skipped page=%s error=%s", shortUrl(page), e.toString());
         }
         try {
-            String html = filteredHtml;
-            JsonArray episodes = episodeLinks(html, current);
-            // 前端只能记录到“最后一次点击”的地址：用户在列表页点进详情、再点播放时，
-            // 发过来的是列表页。直接拿列表页起 WebView 只会等满 25 秒，必须先从列表页
-            // 找到详情页，再从详情页找到第一个播放页，把解析对象落到真正的播放页。
-            if (!isEpisodePath(current)) {
-                String play = firstPlayLink(episodes, current);
-                if (TextUtils.isEmpty(play)) {
-                    String detail = firstDetailLink(html, current);
-                    if (!TextUtils.isEmpty(detail)) {
-                        String detailHtml = fetchPage(detail, site);
-                        if (!TextUtils.isEmpty(detailHtml)) {
-                            current = detail;
-                            html = detailHtml;
-                            episodes = episodeLinks(html, current);
-                            play = firstPlayLink(episodes, current);
-                        }
-                    }
-                }
-                if (!TextUtils.isEmpty(play)) {
-                    current = play;
-                    String playHtml = fetchPage(current, site);
-                    if (!TextUtils.isEmpty(playHtml)) html = playHtml;
-                    episodes = episodeLinks(html, current);
-                    SpiderDebug.log(TAG, "sniff follow page site=%s page=%s", siteKey, shortUrl(current));
-                }
-            }
             JsonObject resolved = resolveWithWebHome(siteKey, current, true);
             String resolvedPage = resolved == null ? "" : Json.safeString(resolved, "pageUrl");
             if (!TextUtils.isEmpty(resolvedPage)) current = resolvedPage;
-            String resolvedHtml = resolved == null ? "" : Json.safeString(resolved, "html");
-            if (!TextUtils.isEmpty(resolvedHtml)) {
-                html = resolvedHtml;
-                episodes = episodeLinks(html, current);
-            }
-            // 内置嗅探扩展已经按 page 里的线路 tab/容器分好组；有它就直接用，
-            // 不再用 Java 的 <ul> 正则把多线路压成一条。
+            JsonArray episodes = new JsonArray();
+            boolean sniffed = resolved != null && resolved.has("sniffed") && resolved.get("sniffed").getAsBoolean();
             if (resolved != null && resolved.has("episodes") && resolved.get("episodes").isJsonArray()) {
-                JsonArray grouped = resolved.getAsJsonArray("episodes");
-                // 扩展分组通常比 Java 正则更准；但隐藏解析兜底只补了“当前线路”一条时，
-                // 不能拿它覆盖页面 HTML 已经解析出的多线路。
-                if (grouped.size() > 0 && (grouped.size() > 1 || episodes.size() == 0)) episodes = grouped;
+                episodes = resolved.getAsJsonArray("episodes");
             }
-            Map<String, String> headers = HeaderPolicy.parse(resolved == null ? null : resolved.get("headers"));
+            // 内置嗅探扩展自己分的线路优先；它没分出来时，只保留当前媒体这一条，
+            // 不再用 Java HTML 正则补剧集，也不再逐集调用后端解析。
+            if (sniffed && episodes.size() == 0 && !TextUtils.isEmpty(Json.safeString(resolved, "url"))) {
+                JsonObject ep = new JsonObject();
+                ep.addProperty("flag", "线路1");
+                ep.addProperty("name", "当前线路");
+                ep.addProperty("pageUrl", current);
+                ep.addProperty("mediaUrl", Json.safeString(resolved, "url"));
+                episodes.add(ep);
+            }
             String media = resolved == null ? "" : Json.safeString(resolved, "url");
-            // 当前页没有媒体时，按剧集入口再试两个，避免第一集源失效就整次嗅探失败。
-            if (TextUtils.isEmpty(media) && episodes.size() > 0) {
-                int tried = 0;
-                for (int i = 0; i < episodes.size() && tried < 2; i++) {
-                    JsonObject ep = episodes.get(i).getAsJsonObject();
-                    String candidate = Json.safeString(ep, "pageUrl");
-                    if (TextUtils.isEmpty(candidate) || TextUtils.equals(candidate, current)) continue;
-                    if (!isEpisodePath(candidate)) continue;
-                    tried++;
-                    JsonObject candidateResolved = resolveWithWebHome(siteKey, candidate);
-                    Map<String, String> candidateHeaders = HeaderPolicy.parse(candidateResolved == null ? null : candidateResolved.get("headers"));
-                    String candidateMedia = candidateResolved == null ? "" : Json.safeString(candidateResolved, "url");
-                    if (TextUtils.isEmpty(candidateMedia)) continue;
-                    current = candidate;
-                    headers = candidateHeaders;
-                    media = candidateMedia;
-                    break;
-                }
-            }
+            Map<String, String> headers = HeaderPolicy.parse(resolved == null ? null : resolved.get("headers"));
+            // 后端只对当前页做一次内置嗅探；没嗅到 m3u8 就直接失败，
+            // 不再换剧集页重试，也不再走任何“后端兜底”。
             if (TextUtils.isEmpty(media)) return jsonError(Response.Status.INTERNAL_ERROR, "没有嗅探到媒体地址");
             String mark = currentEpisodeMark(episodes, current);
             for (int i = 0; i < episodes.size(); i++) {
@@ -302,8 +261,8 @@ public class WebPlayerApi implements Process {
             }
             JsonObject payload = new JsonObject();
             String siteName = site == null ? "" : site.getName();
-            String title = firstNonEmpty(Json.safeString(resolved, "title"), htmlTitle(html), siteName);
-            String cover = normalizeCover(firstNonEmpty(Json.safeString(resolved, "cover"), htmlCover(html, current)), current);
+            String title = firstNonEmpty(Json.safeString(resolved, "title"), htmlTitle(filteredHtml), siteName);
+            String cover = normalizeCover(firstNonEmpty(Json.safeString(resolved, "cover"), htmlCover(filteredHtml, current)), current);
             payload.addProperty("vod_name", TextUtils.isEmpty(title) ? "网页播放" : title);
             payload.addProperty("vod_pic", cover == null ? "" : cover);
             payload.addProperty("mark", mark);
@@ -692,6 +651,20 @@ public class WebPlayerApi implements Process {
         return resolveWithWebHome(siteKey, pageUrl, false);
     }
 
+    private JsonObject resolveEpisodesWithWebHome(String siteKey, String pageUrl) {
+        if (TextUtils.isEmpty(pageUrl)) return null;
+        JsonObject payload = new JsonObject();
+        payload.addProperty("siteKey", siteKey == null ? "" : siteKey);
+        payload.addProperty("pageUrl", pageUrl);
+        payload.addProperty("url", pageUrl);
+        payload.addProperty("href", pageUrl);
+        JsonObject resolved = WebHomeHiddenResolver.resolveEpisodes(payload);
+        SpiderDebug.log(TAG, "webhome episodes site=%s page=%s count=%s",
+                siteKey, shortUrl(pageUrl),
+                resolved != null && resolved.has("episodes") ? resolved.getAsJsonArray("episodes").size() : 0);
+        return resolved;
+    }
+
     private JsonObject resolveWithWebHome(String siteKey, String pageUrl, boolean withHtml) {
         if (TextUtils.isEmpty(pageUrl)) return null;
         JsonObject payload = new JsonObject();
@@ -705,6 +678,41 @@ public class WebPlayerApi implements Process {
                 resolved == null ? "" : shortUrl(Json.safeString(resolved, "url")),
                 resolved != null && resolved.has("html") ? resolved.get("html").getAsString().length() : 0);
         return resolved;
+    }
+
+    /**
+     * 网页端“剧集”按钮：只复用内置脚本 collectEpisodes/packFromPages 的打包结果，
+     * 不对当前页做媒体嗅探；点具体某一集时前端再走 /episode。
+     */
+    private Response episodes(IHTTPSession session) {
+        String page = session.getParms().get("u");
+        String siteKey = session.getParms().get("site");
+        if (TextUtils.isEmpty(page) || !(page.startsWith("http://") || page.startsWith("https://"))) {
+            return jsonError(Response.Status.BAD_REQUEST, "页面地址无效");
+        }
+        try {
+            JsonObject resolved = resolveEpisodesWithWebHome(siteKey, page);
+            JsonArray episodes = resolved != null && resolved.has("episodes") && resolved.get("episodes").isJsonArray()
+                    ? resolved.getAsJsonArray("episodes") : new JsonArray();
+            if (episodes.size() == 0) return jsonError(Response.Status.INTERNAL_ERROR, "没有打包到剧集");
+            String title = firstNonEmpty(Json.safeString(resolved, "title"), "网页播放");
+            String cover = normalizeCover(Json.safeString(resolved, "cover"), page);
+            JsonObject payload = new JsonObject();
+            payload.addProperty("vod_name", title);
+            payload.addProperty("vod_pic", cover == null ? "" : cover);
+            payload.addProperty("pageUrl", firstNonEmpty(Json.safeString(resolved, "pageUrl"), page));
+            payload.add("episodes", episodes);
+            JsonObject play = WebPlayerPlayQueue.build(currentToken(), payload);
+            if (play == null) return jsonError(Response.Status.INTERNAL_ERROR, "剧集包生成失败");
+            JsonObject result = new JsonObject();
+            result.add("play", play);
+            result.addProperty("pageUrl", Json.safeString(payload, "pageUrl"));
+            SpiderDebug.log(TAG, "episodes ok site=%s page=%s count=%s", siteKey, shortUrl(page), episodes.size());
+            return json(result.toString());
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "episodes failed page=%s: %s", shortUrl(page), e.getMessage());
+            return jsonError(Response.Status.INTERNAL_ERROR, e.getMessage() == null ? "剧集打包失败" : e.getMessage());
+        }
     }
 
     /**

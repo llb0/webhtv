@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>webhtv网页播放器</title>
-<link rel="stylesheet" href="/webplayer/assets/style.css?v=202612080930">
+<link rel="stylesheet" href="/webplayer/assets/style.css?v=202612081110">
 </head>
 <body>
 <div id="app">
@@ -43,7 +43,8 @@
             <div class="webhome-actions">
                 <button id="webhomeReload" class="ghost" type="button">刷新</button>
                 <button id="webhomeSniff" class="ghost" type="button">嗅探</button>
-                <button id="webhomeOpen" class="ghost" type="button">新窗口预览</button>
+                <button id="webhomeEpisodes" class="ghost" type="button">剧集</button>
+                <button id="webhomeOpen" class="ghost" type="button">新窗</button>
                 <button id="webhomeClose" class="ghost" type="button">关闭</button>
             </div>
         </div>
@@ -115,6 +116,7 @@
             </div>
             <div id="episodeSheet" class="episode-sheet" hidden>
                 <div class="episode-sheet-head"><span id="epSheetTitle">选集</span><button id="epSheetClose" class="ghost" type="button">关闭</button></div>
+                <div id="epSheetLines" class="episode-sheet-lines" hidden></div>
                 <div id="epSheetList" class="episode-sheet-list"></div>
             </div>
             <div id="gestureHud" class="gesture-hud" hidden></div>
@@ -157,6 +159,6 @@
 <script src="/webplayer/assets/hls.min.js"></script>
 <script src="/webplayer/assets/flv.min.js"></script>
 <script src="/webplayer/assets/mpegts.js"></script>
-<script src="/webplayer/assets/app.js?v=202612080930"></script>
+<script src="/webplayer/assets/app.js?v=202612081110"></script>
 </body>
 </html>

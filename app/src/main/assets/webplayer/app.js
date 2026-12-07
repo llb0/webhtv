@@ -10,6 +10,7 @@
     var PLAY = '/webplayer/play';
     var EPISODE = '/webplayer/episode';
     var SNIFF = '/webplayer/sniff';
+    var EPISODES = '/webplayer/episodes';
     /** WebHome 站点：后端加载过滤后的网页并返回临时页面链接。 */
     var HOME = '/webplayer/home';
     var STORE_KEYS = {
@@ -59,6 +60,7 @@
         webhomeFrame: document.getElementById('webhomeFrame'),
         webhomeMsg: document.getElementById('webhomeMsg'),
         webhomeReload: document.getElementById('webhomeReload'),
+        webhomeEpisodes: document.getElementById('webhomeEpisodes'),
         webhomeSniff: document.getElementById('webhomeSniff'),
         webhomeOpen: document.getElementById('webhomeOpen'),
         webhomeClose: document.getElementById('webhomeClose'),
@@ -99,6 +101,7 @@
         btnLink: document.getElementById('btnLink'),
         btnEpisodes: document.getElementById('btnEpisodes'),
         episodeSheet: document.getElementById('episodeSheet'),
+        epSheetLines: document.getElementById('epSheetLines'),
         epSheetList: document.getElementById('epSheetList'),
         epSheetTitle: document.getElementById('epSheetTitle'),
         fallback: document.getElementById('fallback'),
@@ -1293,6 +1296,64 @@
         }).finally(function () { busy(false); });
     }
 
+    /**
+     * “剧集”按钮：只让后端内置脚本按 App WebHome 的 collectEpisodes/packFromPages
+     * 打包当前页剧集，不走媒体嗅探；点某一集时再走 /episode。
+     */
+    function packageWebHomeEpisodes() {
+        if (!state.webhome) return;
+        var url = state.webhome.lastUrl || state.webhome.pageUrl;
+        if (!url || !/^https?:/i.test(url)) {
+            showBanner('还没有可打包的页面，请先在网页里打开剧集页');
+            return;
+        }
+        var siteKey = state.webhome.site;
+        busy(true);
+        showWebHomeMsg('正在按内置剧集规则打包当前页…');
+        var params = { u: url, site: siteKey };
+        if (state.configKey) params.configKey = state.configKey;
+        return request(EPISODES, params, 90000).then(function (data) {
+            var play = data && data.play;
+            if (!play) throw new Error('后端没有返回剧集包');
+            showWebHomeMsg('');
+            showWebHomeEpisodeDetail(play);
+        }).catch(function (e) {
+            var message = e.message || '剧集打包失败';
+            remoteLog('webhome episodes failed url=' + url + ' ' + message);
+            showWebHomeMsg(message);
+            showBanner(message);
+        }).finally(function () { busy(false); });
+    }
+
+    /** 只展示剧集包，不自动起播；具体某一集点下去才让后端解析。 */
+    function showWebHomeEpisodeDetail(play) {
+        var groups = [];
+        (play.flags || []).forEach(function (flag, i) {
+            var episodes = (flag.episodes || []).map(function (ep, j) {
+                return {
+                    name: ep.name || ('第' + (j + 1) + '集'),
+                    url: ep.pageUrl || ep.mediaUrl || '',
+                    pageUrl: ep.pageUrl || '',
+                    mediaUrl: ep.mediaUrl || '',
+                    headerKey: ep.headerKey || ''
+                };
+            }).filter(function (ep) { return ep.url || ep.pageUrl; });
+            if (episodes.length) groups.push({ flag: flag.name || ('线路' + (i + 1)), episodes: episodes, webhome: true });
+        });
+        if (!groups.length) throw new Error('剧集包为空');
+        var item = {
+            vod_name: play.name || 'WebHome',
+            vod_pic: play.pic || '',
+            vod_id: play.id || '',
+            __webhome: true,
+            __webhomeGroups: groups,
+            __pageUrl: play.pageUrl || groups[0].episodes[0].pageUrl || '',
+            __site: state.webhome ? state.webhome.site : state.site
+        };
+        pushView({ view: 'detail', site: state.webhome ? state.webhome.site : state.site, item: item });
+        renderDetail(item);
+    }
+
     /* ---------------- 列表 ---------------- */
 
     function loadList(reset, toTop) {
@@ -1899,6 +1960,7 @@
         var live = !!state.liveCtx;
         var list = live ? liveChannels(state.liveCtx) : (state.group ? state.group.episodes : []);
         if (el.epSheetTitle) el.epSheetTitle.textContent = live ? '选频道' : '选集';
+        renderEpisodeSheetLines(live);
         el.epSheetList.innerHTML = '';
         if (live) renderLiveGroups(el.epSheetList, state.liveCtx);
         list.forEach(function (ep, i) {
@@ -1908,6 +1970,44 @@
             button.onclick = function () { switchEpisode(i); };
             el.epSheetList.appendChild(button);
         });
+    }
+
+    /** 选集弹层也要显示线路，明确当前剧集属于哪条线路。 */
+    function renderEpisodeSheetLines(live) {
+        if (!el.epSheetLines) return;
+        el.epSheetLines.innerHTML = '';
+        var groups = live ? [] : (state.groups || []);
+        if (groups.length < 2) {
+            el.epSheetLines.hidden = true;
+            return;
+        }
+        el.epSheetLines.hidden = false;
+        groups.forEach(function (group, i) {
+            var button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'chip line-chip' + (group === state.group || (group.flag && state.group && group.flag === state.group.flag) ? ' on' : '');
+            button.textContent = group.flag || ('线路' + (i + 1));
+            button.onclick = function () { switchSheetLine(i); };
+            el.epSheetLines.appendChild(button);
+        });
+    }
+
+    /** 选集弹层里切线路：只更新线路和剧集列表，不点具体剧集就不起播。 */
+    function switchSheetLine(lineIndex) {
+        var view = topView();
+        if (!view || view.view !== 'play' || view.liveCtx) return;
+        var group = (state.groups || [])[lineIndex];
+        if (!group || !group.episodes || !group.episodes.length) return;
+        var index = Math.max(0, Math.min(Number(view.index) || 0, group.episodes.length - 1));
+        view.group = group;
+        view.index = index;
+        view.ep = group.episodes[index];
+        state.group = group;
+        state.index = index;
+        state.item = view.item;
+        renderPlayerLines();
+        renderPlayerEpisodes();
+        renderEpisodeSheet();
     }
 
     function switchEpisode(index) {
@@ -3847,6 +3947,7 @@
         if (!state.webhome) return openWebHome(state.site);
         reloadWebHomeCurrent();
     };
+    if (el.webhomeEpisodes) el.webhomeEpisodes.onclick = packageWebHomeEpisodes;
     if (el.webhomeSniff) el.webhomeSniff.onclick = sniffWebHome;
     if (el.webhomeOpen) el.webhomeOpen.onclick = function () {
         var previewUrl = state.webhome && (state.webhome.lastUrl || state.webhome.pageUrl || state.webhome.url);
