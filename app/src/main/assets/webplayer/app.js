@@ -438,7 +438,8 @@
             position: current, duration: isFinite(total) && total > 0 ? total : 0,
             groupFlag: view.group && view.group.flag || '', epIndex: view.index || 0,
             epName: view.ep && view.ep.name || view.title || '',
-            __webhome: view.item.__webhome
+            __webhome: view.item.__webhome,
+            __pageUrl: view.ep && view.ep.pageUrl || view.item.__pageUrl || ''
         });
         if (!record) return;
         var list = libraryItems('history');
@@ -525,7 +526,7 @@
                 // WebHome 历史记录用的是首页源，不能直接拿播放包里的 inline id 起播；
                 // 先回到详情，再由详情里的剧集入口播放，跟 App WebHome 走同一条链路。
                 if (view.kind === 'history' && item.__webhome) {
-                    openDetail(item.vod_id, state.webhome ? state.webhome.site : item.__site, false);
+                    openWebHomeDetail(item);
                     return;
                 }
                 if (view.kind === 'history') resumeHistory(item);
@@ -567,6 +568,59 @@
             play(item, group, index, { seekTo: record.position, forceFullscreen: true });
         }).catch(function (e) {
             showBanner(e.message || '历史续播失败');
+        }).finally(function () { busy(false); });
+    }
+
+    /**
+     * WebHome 历史记录不能用 /api 取详情：WebHome 是网页源，没有 /vod/api 的详情接口。
+     * 记录里保存了最后一次播放页，回到该播放页跑一次 App WebHome 嗅探，用返回的剧集重建详情。
+     */
+    function openWebHomeDetail(record) {
+        if (!record || !record.__pageUrl) {
+            showBanner('这条 WebHome 历史缺少播放页，请在 WebHome 里重新打开该片一次');
+            return;
+        }
+        busy(true);
+        var params = { u: record.__pageUrl, site: record.__site };
+        if (state.configKey) params.configKey = state.configKey;
+        request(SNIFF, params, 90000).then(function (data) {
+            var play = data && data.play;
+            if (!play) throw new Error('没有拿到 WebHome 播放数据');
+            var groups = (play.flags || []).map(function (flag, i) {
+                var episodes = (flag.episodes || []).map(function (ep) {
+                    return {
+                        name: ep.name || ('第' + (i + 1) + '集'),
+                        url: ep.pageUrl || ep.mediaUrl || '',
+                        pageUrl: ep.pageUrl || '',
+                        mediaUrl: ep.mediaUrl || '',
+                        headerKey: ep.headerKey || ''
+                    };
+                }).filter(function (ep) { return ep.pageUrl || ep.mediaUrl; });
+                return episodes.length ? { flag: flag.name || ('线路' + (i + 1)), episodes: episodes, webhome: true } : null;
+            }).filter(Boolean);
+            if (!groups.length) throw new Error('该片没有可播放的剧集地址');
+            var item = {
+                vod_name: play.name || record.vod_name || 'WebHome',
+                vod_pic: play.pic || record.vod_pic || '',
+                vod_id: record.vod_id || '',
+                __webhome: true,
+                __webhomeGroups: groups,
+                __pageUrl: play.pageUrl || record.__pageUrl,
+                __site: record.__site
+            };
+            pushView({ view: 'detail', site: record.__site, item: item });
+            renderDetail(item);
+            var group = groups.filter(function (one) { return one.flag === record.groupFlag; })[0] || groups[0];
+            var index = Number(record.epIndex) || 0;
+            if (!group.episodes[index] || (record.epName && group.episodes[index].name !== record.epName)) {
+                index = 0;
+                for (var i = 0; i < group.episodes.length; i++) {
+                    if (group.episodes[i].name === record.epName) { index = i; break; }
+                }
+            }
+            play(item, group, index, { seekTo: Number(record.position) || 0, forceFullscreen: true });
+        }).catch(function (e) {
+            showBanner(e.message || 'WebHome 历史加载失败');
         }).finally(function () { busy(false); });
     }
 
@@ -767,6 +821,7 @@
             vod_pic: play.pic || '',
             vod_id: play.id || '',
             __webhome: true,
+            __pageUrl: play.pageUrl || group.episodes[index].pageUrl || '',
             __site: state.webhome ? state.webhome.site : state.site
         };
         var ep = group.episodes[index];
@@ -795,7 +850,8 @@
             position: 0, duration: 0,
             groupFlag: view.group && view.group.flag || '',
             epIndex: view.index || 0, epName: view.ep && view.ep.name || '',
-            __webhome: true
+            __webhome: true,
+            __pageUrl: view.ep && view.ep.pageUrl || view.item.__pageUrl || ''
         });
         var top = topView();
         if (top && top.view === 'play') {
@@ -828,7 +884,8 @@
             return;
         }
         busy(true);
-        var params = { u: ep.pageUrl, site: state.webhome ? state.webhome.site : state.site };
+        var siteKey = view.item && view.item.__site || (state.webhome ? state.webhome.site : state.site);
+        var params = { u: ep.pageUrl, site: siteKey };
         if (state.configKey) params.configKey = state.configKey;
         request(EPISODE, params, 90000).then(function (data) {
             if (!data || !data.url) throw new Error('手机端没有返回媒体地址');
@@ -865,7 +922,8 @@
             position: 0, duration: 0,
             groupFlag: view.group && view.group.flag || '',
             epIndex: index, epName: ep.name || '',
-            __webhome: true
+            __webhome: true,
+            __pageUrl: ep.pageUrl || view.item.__pageUrl || ''
         });
         renderPlayerEpisodes();
         renderEpisodeSheet();
@@ -1585,6 +1643,7 @@
     }
 
     function parseEpisodes(item) {
+        if (item && item.__webhomeGroups) return item.__webhomeGroups;
         var from = (item.vod_play_from || '').split('$$$');
         var urls = (item.vod_play_url || '').split('$$$');
         var groups = [];
@@ -1653,6 +1712,31 @@
     function play(item, group, index, opts) {
         opts = opts || {};
         var ep = group.episodes[index];
+        if (item && item.__webhome) {
+            var wo = {
+                view: 'play', webhome: true, pendingOpen: !ep.mediaUrl,
+                item: item, group: group, index: index, ep: ep,
+                target: ep.mediaUrl || '', headerKey: ep.headerKey || '',
+                headers: {}, drm: null,
+                pageUrl: ep.pageUrl || item.__pageUrl || '',
+                title: ep.name || '',
+                fullTitle: (item.vod_name || '') + (ep.name ? ' - ' + ep.name : ''),
+                seekTo: Number(opts.seekTo) || 0
+            };
+            rememberHistory(item, {
+                position: wo.seekTo, duration: 0, groupFlag: group.flag || '',
+                epIndex: index, epName: ep.name || '',
+                __webhome: true, __pageUrl: wo.pageUrl
+            });
+            pushView(wo);
+            if (wo.pendingOpen) {
+                openWebHomeEpisode(wo, index, true);
+            } else {
+                finishPushedPackage(wo);
+            }
+            if (opts.forceFullscreen || (settings && settings.autoFullscreen)) autoFullscreen();
+            return;
+        }
         busy(true);
         api({ key: item.__site || state.site, flag: group.flag, id: ep.url }).then(function (data) {
             hideFallback();

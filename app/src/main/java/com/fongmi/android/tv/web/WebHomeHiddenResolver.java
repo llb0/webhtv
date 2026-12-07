@@ -11,6 +11,8 @@ import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.bean.Site;
 import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.utils.Json;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
@@ -139,6 +141,8 @@ public final class WebHomeHiddenResolver {
                 if (!TextUtils.isEmpty(html)) result.addProperty("html", html);
                 String current = controller.getCurrentUrl();
                 result.addProperty("pageUrl", TextUtils.isEmpty(current) ? pageUrl : current);
+                JsonArray episodes = evaluateEpisodes(controller);
+                if (episodes != null && episodes.size() > 0) result.add("episodes", episodes);
             }
             try {
                 JsonObject object = controller.resolveEpisode(payload == null ? new JsonObject() : payload.deepCopy());
@@ -165,6 +169,42 @@ public final class WebHomeHiddenResolver {
                 App.post(target::destroyHidden);
             }
             running = false;
+        }
+    }
+
+    /**
+     * 直接取内置嗅探扩展自己分好线路的剧集包。
+     * 网页端 /sniff 以前只拿 outerHTML 再用 Java 正则按 ul 分组，站点用 tab/div
+     * 或 JS 生成线路时只能拿到一条；这里复用扩展的 collectEpisodes/packFromPages，
+     * 拿到的是和 App WebHome 点“打包剧集”同一份 flag 分组结果。
+     */
+    private static JsonArray evaluateEpisodes(HomeWebController controller) {
+        if (controller == null) return null;
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<String> raw = new AtomicReference<>("");
+        controller.evaluate("(function(){try{var s=window.__fmWebHomeSniffer;"
+                + "if(!s||typeof s.epPack!=='function')return 'null';"
+                + "return JSON.stringify(s.epPack(''));}catch(e){return 'null';}})()", value -> {
+            try {
+                raw.set(value == null ? "" : value);
+            } finally {
+                latch.countDown();
+            }
+        });
+        try {
+            if (!latch.await(3, TimeUnit.SECONDS)) return null;
+            String value = raw.get();
+            if (TextUtils.isEmpty(value) || "null".equals(value)) return null;
+            JsonElement parsed = JsonParser.parseString(value);
+            if (!parsed.isJsonPrimitive() || !parsed.getAsJsonPrimitive().isString()) return null;
+            JsonElement pack = JsonParser.parseString(parsed.getAsString());
+            if (pack == null || !pack.isJsonObject()) return null;
+            JsonObject object = pack.getAsJsonObject();
+            if (!object.has("episodes") || !object.get("episodes").isJsonArray()) return null;
+            return object.getAsJsonArray("episodes");
+        } catch (Throwable e) {
+            SpiderDebug.log("webhome-inline", "evaluate episodes failed: %s", e.getMessage());
+            return null;
         }
     }
 

@@ -262,6 +262,12 @@ public class WebPlayerApi implements Process {
                 html = resolvedHtml;
                 episodes = episodeLinks(html, current);
             }
+            // 内置嗅探扩展已经按 page 里的线路 tab/容器分好组；有它就直接用，
+            // 不再用 Java 的 <ul> 正则把多线路压成一条。
+            if (resolved != null && resolved.has("episodes") && resolved.get("episodes").isJsonArray()) {
+                JsonArray grouped = resolved.getAsJsonArray("episodes");
+                if (grouped.size() > 0) episodes = grouped;
+            }
             Map<String, String> headers = HeaderPolicy.parse(resolved == null ? null : resolved.get("headers"));
             String media = resolved == null ? "" : Json.safeString(resolved, "url");
             // 当前页没有媒体时，按剧集入口再试两个，避免第一集源失效就整次嗅探失败。
@@ -830,18 +836,27 @@ public class WebPlayerApi implements Process {
                 "function report(level,msg,src,line,col,stack){try{parent.postMessage({__wpHome:1,type:'log',level:level,message:String(msg||''),source:String(src||''),line:line||0,column:col||0,stack:String(stack||'')},'*');}catch(e){}}" +
                 "window.addEventListener('error',function(e){report('error',e.message,e.filename,e.lineno,e.colno,e.error&&e.error.stack);});" +
                 "window.addEventListener('unhandledrejection',function(e){var r=e.reason;report('unhandledrejection',(r&&(r.message||r))||'','',0,0,r&&r.stack);});" +
-                "function current(){try{var u=document.baseURI||location.href;return /^https?:/i.test(u)?u:'';}catch(e){return '';}}" +
-                "function loaded(){var u=current();if(u)try{parent.postMessage({__wpHome:1,type:'loaded',url:u},'*');}catch(e){}}" +
+                "function current(){try{"
+                + "var raw=location.href;if(/\\/webplayer\\/home\\/page/i.test(location.pathname)){"
+                + "var m=/[?&]u=([^&]+)/.exec(location.search);if(m){var d=decodeURIComponent(m[1]);if(/^https?:/i.test(d))return d;}}"
+                + "var u=document.baseURI||raw;return /^https?:/i.test(u)?u:'';}catch(e){return '';}}" +
+                "var lastLoad='';function loaded(){var u=current();if(!u||u===lastLoad)return;lastLoad=u;"
+                + "try{parent.postMessage({__wpHome:1,type:'loaded',url:u},'*');}catch(e){}}" +
+                "function pollUrl(){var u=current();if(u&&u!==lastLoad)loaded();}" +
                 "window.addEventListener('load',loaded);" +
                 "window.addEventListener('pageshow',loaded);" +
                 "window.addEventListener('hashchange',loaded);" +
                 "window.addEventListener('popstate',loaded);" +
+                "window.addEventListener('beforeunload',loaded);" +
+                "window.addEventListener('unload',loaded);" +
+                "setInterval(pollUrl,400);" +
+                "document.addEventListener('submit',function(e){var a=e.target&&e.target.action;if(a)try{parent.postMessage({__wpHome:1,type:'visited',url:String(a)},'*');}catch(x){}},true);" +
                 // window 捕获阶段先于页面内的 clickGuard，避免广告脚本先吃掉点击。
                 "window.addEventListener('click',function(e){"
                 + "if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;"
                 + "var n=e.target;while(n&&n.nodeName!=='A')n=n.parentNode;"
                 + "if(!n||!n.href)return;var u=String(n.href);if(!/^https?:/i.test(u))return;"
-                + "e.preventDefault();e.stopPropagation();"
+                + "e.preventDefault();"
                 + "parent.postMessage({__wpHome:1,type:'visited',url:u},'*');"
                 + "},true);" +
                 "function call(method,args){return new Promise(function(resolve,reject){" +
