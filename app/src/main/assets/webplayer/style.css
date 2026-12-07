@@ -433,6 +433,8 @@ select:focus, input:focus { border-color: var(--accent-on); }
 }
 .webhome-actions { display: flex; gap: 6px; flex: none; }
 .webhome-actions .ghost { padding: 4px 8px; font-size: 12px; white-space: nowrap; }
+.webhome-switch { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; color: #cfd8e3; white-space: nowrap; cursor: pointer; user-select: none; }
+.webhome-switch input { margin: 0; accent-color: #5aa9ff; }
 @media (max-width: 520px) {
     .webhome-head { gap: 6px; padding: 6px 8px; }
     .webhome-actions { gap: 4px; }

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>webhtv网页播放器</title>
-<link rel="stylesheet" href="/webplayer/assets/style.css?v=202612081220">
+<link rel="stylesheet" href="/webplayer/assets/style.css?v=202612081420">
 </head>
 <body>
 <div id="app">
@@ -42,6 +42,7 @@
             <span id="webhomeTitle" class="webhome-title">WebHome</span>
             <div class="webhome-actions">
                 <button id="webhomeReload" class="ghost" type="button">刷新</button>
+                <label class="webhome-switch" title="默认只接受 m3u8；关闭后接受内置嗅探到的 mp4/直链"><input id="webhomeOnlyM3u8" type="checkbox" checked>仅 m3u8</label>
                 <button id="webhomeSniff" class="ghost" type="button">嗅探</button>
                 <button id="webhomeEpisodes" class="ghost" type="button">剧集</button>
                 <button id="webhomeOpen" class="ghost" type="button">新窗</button>
@@ -159,6 +160,6 @@
 <script src="/webplayer/assets/hls.min.js"></script>
 <script src="/webplayer/assets/flv.min.js"></script>
 <script src="/webplayer/assets/mpegts.js"></script>
-<script src="/webplayer/assets/app.js?v=202612081220"></script>
+<script src="/webplayer/assets/app.js?v=202612081420"></script>
 </body>
 </html>

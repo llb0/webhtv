@@ -62,6 +62,7 @@
         webhomeReload: document.getElementById('webhomeReload'),
         webhomeEpisodes: document.getElementById('webhomeEpisodes'),
         webhomeSniff: document.getElementById('webhomeSniff'),
+        webhomeOnlyM3u8: document.getElementById('webhomeOnlyM3u8'),
         webhomeOpen: document.getElementById('webhomeOpen'),
         webhomeClose: document.getElementById('webhomeClose'),
         cats: document.getElementById('cats'),
@@ -180,7 +181,7 @@
 
     function defaultSettings() {
         return {
-            autoFullscreen: true, searchScope: 'current',
+            autoFullscreen: true, searchScope: 'current', webhomeOnlyM3u8: true,
             osd: { res: true, time: true, progress: true },
             playOrder: ['play', 'episodes', 'prev', 'next', 'speed', 'full', 'link', 'rotate'],
             playHidden: [],
@@ -223,7 +224,29 @@
         }
         // 设置永远允许排序但禁止隐藏。
         settings.homeHidden = (settings.homeHidden || []).filter(function (key) { return key !== 'settings'; });
+        if (el.webhomeOnlyM3u8) el.webhomeOnlyM3u8.checked = settings.webhomeOnlyM3u8 !== false;
         applyLayout();
+    }
+
+    function webhomeOnlyM3u8() {
+        return !settings || settings.webhomeOnlyM3u8 !== false;
+    }
+
+    function isM3u8Url(url) {
+        return /\.m3u8([?#].*)?$/i.test(String(url || ''));
+    }
+
+    function packageHasOnlyM3u8(play) {
+        if (play && play.currentUrl && !isM3u8Url(play.currentUrl)) return false;
+        var groups = (play && play.flags) || [];
+        for (var i = 0; i < groups.length; i++) {
+            var eps = groups[i].episodes || [];
+            for (var j = 0; j < eps.length; j++) {
+                var media = eps[j].mediaUrl || '';
+                if (media && !isM3u8Url(media)) return false;
+            }
+        }
+        return true;
     }
 
     function saveSettings() {
@@ -840,6 +863,10 @@
             __site: state.webhome ? state.webhome.site : state.site
         };
         var ep = group.episodes[index];
+        if (webhomeOnlyM3u8() && ep.mediaUrl && !isM3u8Url(ep.mediaUrl)) {
+            ep.mediaUrl = '';
+            ep.url = ep.pageUrl || ep.url;
+        }
         var view = {
             view: 'play', webhome: true, pendingOpen: true,
             item: item, group: group, index: index, ep: ep,
@@ -900,10 +927,13 @@
         }
         busy(true);
         var siteKey = view.item && view.item.__site || (state.webhome ? state.webhome.site : state.site);
-        var params = { u: ep.pageUrl, site: siteKey };
+        var params = { u: ep.pageUrl, site: siteKey, only: webhomeOnlyM3u8() ? '1' : '0' };
         if (state.configKey) params.configKey = state.configKey;
         request(EPISODE, params, 90000).then(function (data) {
             if (!data || !data.url) throw new Error('手机端没有返回媒体地址');
+            if (webhomeOnlyM3u8() && !isM3u8Url(data.url)) {
+                throw new Error('当前只接受 m3u8，这一集没有 m3u8；可关闭“仅 m3u8”后重试');
+            }
             ep.mediaUrl = data.url;
             if (data.headerKey) ep.headerKey = data.headerKey;
             setWebHomeEpisode(view, index, data.url, ep.headerKey || '');
@@ -1308,10 +1338,13 @@
         var siteKey = state.webhome.site;
         busy(true);
         showWebHomeMsg('正在让手机端嗅探当前页面…');
-        var params = { u: url, site: siteKey };
+        var params = { u: url, site: siteKey, only: webhomeOnlyM3u8() ? '1' : '0' };
         if (state.configKey) params.configKey = state.configKey;
         return request(SNIFF, params, 90000).then(function (data) {
             if (!data || !data.play) throw new Error('后端没有返回播放包');
+            if (webhomeOnlyM3u8() && !packageHasOnlyM3u8(data.play)) {
+                throw new Error('当前只接受 m3u8，未嗅到 m3u8；可关闭“仅 m3u8”后重试');
+            }
             showWebHomeMsg('');
             applyPlayPackage(data.play);
         }).catch(function (e) {
@@ -3977,6 +4010,14 @@
         if (!state.webhome) return openWebHome(state.site);
         reloadWebHomeCurrent();
     };
+    if (el.webhomeOnlyM3u8) {
+        el.webhomeOnlyM3u8.checked = webhomeOnlyM3u8();
+        el.webhomeOnlyM3u8.onchange = function () {
+            settings.webhomeOnlyM3u8 = !!el.webhomeOnlyM3u8.checked;
+            saveSettings();
+            showBanner(settings.webhomeOnlyM3u8 ? '嗅探只接受 m3u8' : '嗅探接受 m3u8、mp4 和直链');
+        };
+    }
     if (el.webhomeEpisodes) el.webhomeEpisodes.onclick = packageWebHomeEpisodes;
     if (el.webhomeSniff) el.webhomeSniff.onclick = sniffWebHome;
     if (el.webhomeOpen) el.webhomeOpen.onclick = function () {
