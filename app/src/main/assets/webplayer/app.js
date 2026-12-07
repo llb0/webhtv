@@ -147,7 +147,7 @@
         var view = topView() || { view: 'list', tid: '', mode: 'list', page: 1 };
         // WebHome 是覆盖在列表上的整页 iframe；进入历史/直播/文件等其它视图时必须先让出界面，
         // 否则它一直盖在 main 上面，用户点历史只会看到空网格或原网页。
-        if (state.mode === 'webhome' && state.webhome && view.view !== 'list') hideWebHomeOverlay();
+        if (state.webhome && view.view !== 'list') hideWebHomeOverlay();
         if (view.view === 'list') {
             closePlayer();
             showList(view);
@@ -3593,7 +3593,21 @@
         el.siteFilter.value = '';
         updateSourceLabel();
         renderSiteList('');
+        // 站点多时当前站点可能在列表底部；打开面板先把它滚到可视区域中间，
+        // 用户一眼能看到当前位置，不用自己往下翻。
+        requestAnimationFrame(centerCurrentSite);
         el.siteFilter.focus();
+    }
+
+    function centerCurrentSite() {
+        var list = el.siteList;
+        var current = list && list.querySelector('.site-item.current');
+        if (!list || !current) return;
+        var listRect = list.getBoundingClientRect();
+        var rowRect = current.getBoundingClientRect();
+        var target = list.scrollTop + rowRect.top - listRect.top
+                - (list.clientHeight - rowRect.height) / 2;
+        list.scrollTop = Math.max(0, target);
     }
 
     function closeSitePanel() {
@@ -3711,12 +3725,15 @@
 
     el.searchForm.onsubmit = function (event) {
         event.preventDefault();
-        if (state.mode === 'webhome') {
-            showBanner('WebHome 站点请使用页面内搜索');
+        var scope = (settings && settings.searchScope) || 'current';
+        // 只有“当前源”才必须用 WebHome 页面内搜索；选择全部/标签时应继续走站源搜索。
+        if (state.mode === 'webhome' && scope === 'current') {
+            showBanner('当前源是 WebHome 站点，请使用页面内搜索；也可以把搜索范围切到全部/标签');
             return;
         }
         var word = el.searchInput.value.trim();
         if (!word) { state.mode = 'list'; return loadList(true); }
+        if (state.webhome) hideWebHomeOverlay();
         state.mode = 'search';
         state.keyword = word;
         state.folderName = '';
@@ -3782,17 +3799,23 @@
         hideBanner();
         var scope = (settings && settings.searchScope) || 'current';
         var sites;
+        var webHomeCurrent = isWebHomeSite(siteOf(state.site));
+        function serverSites(list) {
+            return list.filter(function (site) { return !isWebHomeSite(site); });
+        }
         if (scope === 'current') {
             sites = [state.site];
         } else if (scope.indexOf('tag:') === 0) {
             var tag = scope.substring(4);
-            sites = searchableSites().filter(function (site) { return siteGroups(site).indexOf(tag) >= 0; }).map(function (site) { return site.key; });
+            sites = serverSites(searchableSites().filter(function (site) { return siteGroups(site).indexOf(tag) >= 0; })).map(function (site) { return site.key; });
             if (!sites.length) { busy(false); showBanner('没有站点属于这个标签'); return Promise.resolve(); }
         } else {
-            sites = searchableSites().map(function (site) { return site.key; });
-            sites = sites.filter(function (key, index) { return index === 0 || key !== state.site; });
-            if (sites.indexOf(state.site) >= 0) sites.splice(sites.indexOf(state.site), 1);
-            sites.unshift(state.site);
+            sites = serverSites(searchableSites()).map(function (site) { return site.key; });
+            if (!webHomeCurrent && sites.indexOf(state.site) >= 0) {
+                sites.splice(sites.indexOf(state.site), 1);
+                sites.unshift(state.site);
+            }
+            if (!sites.length) { busy(false); showBanner('没有可搜索的站点'); return Promise.resolve(); }
         }
         showBanner(scope === 'current' ? '正在搜索当前源…' : '正在按所选范围搜索…', true);
         var merged = [];
