@@ -597,8 +597,8 @@ public class HomeWebController {
         String pending = pendingHiddenUrl;
         if (TextUtils.isEmpty(pending) || TextUtils.equals(currentUrl, pending)) return;
         pendingHiddenUrl = null;
-        SpiderDebug.log("webhome-page", "pending target load from=%s to=%s",
-                safeLogUrl(currentUrl), safeLogUrl(pending));
+        SpiderDebug.log("webhome-page", "pending target load from=%s to=%s view=%dx%d shown=%s",
+                safeLogUrl(currentUrl), safeLogUrl(pending), view.getWidth(), view.getHeight(), view.isShown());
         view.post(() -> loadUrl(pending));
     }
 

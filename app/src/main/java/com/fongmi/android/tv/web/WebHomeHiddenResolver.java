@@ -647,9 +647,21 @@ public final class WebHomeHiddenResolver {
         int width = Math.max(720, dm.widthPixels > 0 ? dm.widthPixels : 720);
         int height = Math.max(960, dm.heightPixels > 0 ? dm.heightPixels : 960);
         activity.addContentView(webView, new ViewGroup.LayoutParams(width, height));
+        // addContentView 之后父容器不一定马上 measure；部分播放器在 document-start
+        // 就读取 window.innerWidth/Height，父容器延迟布局会让它先看到 0x0。
+        // 这里显式给 WebView 一次真实尺寸的 measure/layout，再移出屏幕。
+        try {
+            int wSpec = android.view.View.MeasureSpec.makeMeasureSpec(width, android.view.View.MeasureSpec.EXACTLY);
+            int hSpec = android.view.View.MeasureSpec.makeMeasureSpec(height, android.view.View.MeasureSpec.EXACTLY);
+            webView.measure(wSpec, hSpec);
+            webView.layout(0, 0, width, height);
+        } catch (Throwable e) {
+            SpiderDebug.log("webhome-inline", "hidden viewport layout failed: %s", e.getMessage());
+        }
+        // 不用 alpha 隐藏：透明度变化会让部分 WebView 合成器/播放器判定为不可见。
+        // 整块移到屏幕外，父容器默认 clipChildren 已经足够遮住。
         webView.setTranslationX(-(width + 200f));
         webView.setTranslationY(-(height + 200f));
-        webView.setAlpha(0.01f);
     }
 
     private static String first(String... values) {
