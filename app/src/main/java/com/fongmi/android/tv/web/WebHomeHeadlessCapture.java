@@ -48,6 +48,8 @@ public final class WebHomeHeadlessCapture {
     private static final long SCROLL_IDLE_MS = 1_200L;
     private static final int VIRTUAL_WIDTH = 1080;
     private static final int VIRTUAL_HEIGHT = 1920;
+    /** 部分站点广告请求永不结束，onPageFinished 一直不来；到点先抓一次可用 DOM。 */
+    private static final long FALLBACK_CAPTURE_MS = 8_000L;
 
     private WebHomeHeadlessCapture() {
     }
@@ -221,6 +223,16 @@ public final class WebHomeHeadlessCapture {
             }
         });
 
+        // 不依赖 onPageFinished：广告站会一直有请求，页面可能永远不“加载完成”。
+        // 先给页面 8 秒，有 DOM 就按当前版本抓，之后 onPageFinished 再抓到完整页也不会丢。
+        handler.postDelayed(() -> {
+            if (done.getCount() > 0) {
+                int version = pageVersion.get();
+                SpiderDebug.log(TAG, "fallback capture site=%s version=%s url=%s",
+                        site.getKey(), version, safeUrl(webView == null ? pageUrl : webView.getUrl()));
+                injectExtensions(webView, site, handler, done, destroyed, result, pageVersion, version);
+            }
+        }, FALLBACK_CAPTURE_MS);
         handler.postDelayed(() -> {
             if (done.getCount() > 0) {
                 SpiderDebug.log(TAG, "hard timeout site=%s settled=%s url=%s",

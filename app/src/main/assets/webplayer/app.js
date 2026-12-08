@@ -511,6 +511,16 @@
         view.item.__outroSeconds = Number(record.outroSeconds) || 0;
         saveLibrary('history', list);
         showBanner(kind === 'intro' ? ('片头已设为 ' + fmt(value)) : ('片尾已设为最后 ' + fmt(value)));
+        updateTimingButtons();
+    }
+
+    /** 按钮直接显示本剧已设置的时间，点过之后不用再打开设置确认。 */
+    function updateTimingButtons() {
+        var view = topView();
+        var intro = view && view.view === 'play' ? Number(view.introSeconds) || 0 : 0;
+        var outro = view && view.view === 'play' ? Number(view.outroSeconds) || 0 : 0;
+        if (el.btnIntro) el.btnIntro.textContent = intro > 0 ? ('片头 ' + fmt(intro)) : '片头';
+        if (el.btnOutro) el.btnOutro.textContent = outro > 0 ? ('片尾 ' + fmt(outro)) : '片尾';
     }
 
     /** 播放中把进度写回同一条历史，不改变历史排序，也不刷整页。 */
@@ -958,6 +968,7 @@
         var timing = seriesTiming(view.item);
         if (!view.introSeconds) view.introSeconds = timing.intro;
         if (!view.outroSeconds) view.outroSeconds = timing.outro;
+        updateTimingButtons();
         // WebHome 播放包不会经过普通 play() 的 history 写入，必须在这里补一条，
         // 否则历史页只有站源播放，网页 WebHome 播放完全不可见。
         rememberHistory(view.item, {
@@ -1208,7 +1219,7 @@
      */
     function setWebHomeFrame(url) {
         if (!el.webhomeFrame) return;
-        el.webhomeFrame.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox');
+        el.webhomeFrame.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-same-origin');
         el.webhomeFrame.src = url;
     }
 
@@ -1311,6 +1322,23 @@
     }
 
     /** 与后端 sameHost 同一口径：同域或当前站域名的子域才允许在 WebHome 里导航。 */
+    /** iframe 里经常混入广告跳转；只把真正的播放页/详情页收作 frameUrl，避免广告地址覆盖当前页。 */
+    /** 广告 iframe/跳转页常见于 /HereByAD*、/ad*、magsrv 等，不能当成当前页。 */
+    function webHomeAdPage(url) {
+        return /(?:HereByAD|magsrv|doubleclick|\/ads?\b|\/ad[-_/])/i.test(String(url || ''));
+    }
+
+    function webHomePlayPage(url) {
+        try {
+            var path = new URL(url).pathname || '';
+            return /\/(?:play|vodplay|player|episode)\//i.test(path) ||
+                /\/index\.php\/vod\/play\//i.test(path) ||
+                /-\d+-\d+\.html?$/i.test(path);
+        } catch (e) {
+            return false;
+        }
+    }
+
     function webHomeSameSite(url) {
         try {
             var base = new URL(state.webhome.homePage || state.webhome.pageUrl || '');
@@ -1336,7 +1364,7 @@
             // 页面自己用 form / location 跳转时没有可拦截的点击；代理页加载完成后
             // 会把 document.baseURI 报上来，父页面只更新当前地址，不再重新设 src。
             var loaded = String(data.url || '');
-            if (!/^https?:/i.test(loaded)) return;
+            if (!/^https?:/i.test(loaded) || webHomeAdPage(loaded)) return;
             // 外层页面可能是首页，详情在它内嵌的 iframe 里；已有内嵌页地址时
             // 不能被“外层首页”覆盖；但外层真的跳到了详情页，仍要更新。
             if (state.webhome.frameUrl && loaded === state.webhome.homePage) return;
@@ -1350,7 +1378,7 @@
             // 每次点击都由桥交出来：前端记录真实地址后，把 iframe 切到同源代理 URL。
             // 跨域链接不跳转，否则 iframe 会落到后端 400 提示页，用户还得返回一次。
             var visited = String(data.url || '');
-            if (!/^https?:/i.test(visited)) return;
+            if (!/^https?:/i.test(visited) || webHomeAdPage(visited)) return;
             if (!webHomeSameSite(visited)) {
                 showBanner('该链接指向站外，已拦截');
                 return;
@@ -1366,7 +1394,7 @@
             // 内嵌 iframe 的真实播放页：只记录地址，不替换外层页面，
             // 嗅探/剧集按钮优先使用它。
             var frame = String(data.url || '');
-            if (/^https?:/i.test(frame) && webHomeSameSite(frame)) {
+            if (/^https?:/i.test(frame) && webHomeSameSite(frame) && webHomePlayPage(frame)) {
                 state.webhome.frameUrl = frame;
                 state.webhome.lastUrl = frame;
                 state.webhome.pageUrl = frame;
@@ -2013,6 +2041,7 @@
         state.pendingSeek = Number(view.seekTo) || 0;
         state.introSeconds = Number(view.introSeconds) || 0;
         state.outroSeconds = Number(view.outroSeconds) || 0;
+        updateTimingButtons();
         applyOsdItems();
         renderPlayerEpisodes();
         startVideo(view);
