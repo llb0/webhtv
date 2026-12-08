@@ -1,6 +1,8 @@
 package com.fongmi.android.tv.server.webplayer;
 
 import android.content.Context;
+import android.graphics.PixelFormat;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.webkit.CookieManager;
@@ -9,6 +11,10 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.provider.Settings;
+import android.view.Gravity;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
 
 import com.github.catvod.crawler.SpiderDebug;
 
@@ -54,16 +60,36 @@ final class WebPageLiveResolver {
 
     /** 网页端 /sniff：只做原生请求拦截，不依赖任何注入脚本。 */
     static Map<String, String> resolve(Context context, String target, long timeoutMs, String siteKey) throws Exception {
+        return resolve(context, target, timeoutMs, siteKey, false);
+    }
+
+    /** onlyM3u8=true 时只截 m3u8，后台 /sniff 不被广告 mp4 抢先。 */
+    static Map<String, String> resolve(Context context, String target, long timeoutMs, String siteKey, boolean onlyM3u8) throws Exception {
+        return resolve(context, target, timeoutMs, siteKey, onlyM3u8, false);
+    }
+
+    /**
+     * useOverlay=true：App 在后台时把无窗口 WebView 挂到 1px 悬浮窗里。
+     * 窗口本身 VISIBLE，播放器才会初始化；页面 viewport 仍按真实尺寸 layout。
+     */
+    static Map<String, String> resolve(Context context, String target, long timeoutMs, String siteKey,
+            boolean onlyM3u8, boolean useOverlay) throws Exception {
+        if (useOverlay && !hasOverlayPermission(context)) throw new IllegalStateException("OVERLAY_PERMISSION_REQUIRED");
         String page = pageUrl(target);
         if (!page.startsWith("http")) throw new IllegalArgumentException("webview 频道地址无效");
         CountDownLatch latch = new CountDownLatch(1);
         AtomicReference<String> media = new AtomicReference<>();
         AtomicReference<WebView> viewRef = new AtomicReference<>();
+        AtomicReference<OverlayHost> overlayRef = new AtomicReference<>();
         Handler main = new Handler(Looper.getMainLooper());
         main.post(() -> {
             try {
                 WebView view = new WebView(context.getApplicationContext());
                 viewRef.set(view);
+                if (useOverlay) {
+                    OverlayHost host = OverlayHost.attach(context, view);
+                    overlayRef.set(host);
+                }
                 WebSettings settings = view.getSettings();
                 settings.setJavaScriptEnabled(true);
                 settings.setDomStorageEnabled(true);
@@ -76,6 +102,7 @@ final class WebPageLiveResolver {
                     public WebResourceResponse shouldInterceptRequest(WebView webView, WebResourceRequest request) {
                         String url = request == null || request.getUrl() == null ? "" : request.getUrl().toString();
                         String candidate = mediaCandidate(url);
+                        if (onlyM3u8 && !isM3u8(candidate)) candidate = "";
                         if (!candidate.isEmpty() && media.compareAndSet(null, candidate)) {
                             url = candidate;
                             SpiderDebug.log(TAG, "captured %s", shorten(url));
@@ -94,7 +121,7 @@ final class WebPageLiveResolver {
                         webView.evaluateJavascript(
                                 "(function(){var r=performance.getEntriesByType('resource')||[];"
                                         + "var u=r.map(function(e){return e.name}).filter(function(n){"
-                                        + "return /\\.(m3u8|flv|mp4|ts)(\\?|$)/i.test(n)});"
+                                        + "return " + (onlyM3u8 ? "/\\.m3u8(\\?|$)/i" : "/\\.(m3u8|flv|mp4|ts)(\\?|$)/i") + ".test(n)});"
                                         + "return u.length?u[0]:''})()",
                                 value -> {
                                     String found = unquote(value);
@@ -114,10 +141,14 @@ final class WebPageLiveResolver {
         boolean done = latch.await(timeoutMs, TimeUnit.MILLISECONDS);
         String mediaUrl = media.get();
         WebView view = viewRef.get();
-        if (view != null) {
+        if (view != null || overlayRef.get() != null) {
             main.post(() -> {
-                try { view.stopLoading(); } catch (Throwable ignored) { }
-                try { view.destroy(); } catch (Throwable ignored) { }
+                OverlayHost host = overlayRef.getAndSet(null);
+                try { if (host != null) host.detach(); } catch (Throwable ignored) { }
+                if (view != null) {
+                    try { view.stopLoading(); } catch (Throwable ignored) { }
+                    try { view.destroy(); } catch (Throwable ignored) { }
+                }
             });
         }
         if (mediaUrl == null || mediaUrl.isEmpty()) {
@@ -159,6 +190,16 @@ final class WebPageLiveResolver {
      * 媒体地址是参数值而不是请求路径，整串匹配会把统计接口当成直播源截走。
      * 这里只看路径后缀；路径不是媒体时，再从查询参数里的 streamUrl 取真实地址。
      */
+    private static boolean isM3u8(String url) {
+        if (url == null || url.isEmpty()) return false;
+        try {
+            String path = android.net.Uri.parse(url).getPath();
+            return path != null && path.toLowerCase(Locale.ROOT).endsWith(".m3u8");
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static String mediaCandidate(String url) {
         if (url == null || url.isEmpty()) return "";
         try {
@@ -205,5 +246,56 @@ final class WebPageLiveResolver {
 
     private static String shorten(String url) {
         return url.length() <= 80 ? url : url.substring(0, 80) + "…";
+    }
+
+    static boolean hasOverlayPermission(Context context) {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context);
+    }
+
+    /** 1px 可见的悬浮窗宿主；WebView 内部仍按真实屏幕尺寸 layout。 */
+    private static final class OverlayHost {
+        private final WindowManager manager;
+        private final FrameLayout root;
+
+        private OverlayHost(WindowManager manager, FrameLayout root) {
+            this.manager = manager;
+            this.root = root;
+        }
+
+        static OverlayHost attach(Context context, WebView view) {
+            Context app = context.getApplicationContext();
+            android.util.DisplayMetrics dm = app.getResources().getDisplayMetrics();
+            int width = Math.max(720, dm.widthPixels > 0 ? dm.widthPixels : 720);
+            int height = Math.max(960, dm.heightPixels > 0 ? dm.heightPixels : 960);
+            FrameLayout root = new FrameLayout(app);
+            root.addView(view, new FrameLayout.LayoutParams(width, height));
+            WindowManager manager = (WindowManager) app.getSystemService(Context.WINDOW_SERVICE);
+            if (manager == null) throw new IllegalStateException("OVERLAY_WINDOW_MANAGER_MISSING");
+            WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                    1, 1,
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                            ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                            : WindowManager.LayoutParams.TYPE_PHONE,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    PixelFormat.TRANSLUCENT);
+            params.gravity = Gravity.TOP | Gravity.START;
+            params.x = 0;
+            params.y = 0;
+            manager.addView(root, params);
+            try {
+                int wSpec = android.view.View.MeasureSpec.makeMeasureSpec(width, android.view.View.MeasureSpec.EXACTLY);
+                int hSpec = android.view.View.MeasureSpec.makeMeasureSpec(height, android.view.View.MeasureSpec.EXACTLY);
+                view.measure(wSpec, hSpec);
+                view.layout(0, 0, width, height);
+            } catch (Throwable ignored) {
+            }
+            return new OverlayHost(manager, root);
+        }
+
+        void detach() {
+            try { manager.removeView(root); } catch (Throwable ignored) { }
+        }
     }
 }

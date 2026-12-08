@@ -233,7 +233,32 @@ public class WebPlayerApi implements Process {
             SpiderDebug.log(TAG, "sniff capture skipped page=%s error=%s", shortUrl(page), e.toString());
         }
         try {
-            JsonObject resolved = resolveWithWebHome(siteKey, current, true, onlyM3u8);
+            JsonObject resolved = null;
+            // App 在前台时继续走可见的隐藏 WebHome；App 退到后台时 Activity 窗口不可见，
+            // WebView 里的播放器不会初始化。先用 Application Context 的无窗口 WebView
+            // 做一次纯请求拦截，截不到再回退原链路。
+            if (App.activity() == null) {
+                // 后台优先用 1px 悬浮窗：窗口真正可见，播放器才会初始化。
+                // 没授权时先退回无窗口 WebView；两者都不行才提示开权限。
+                boolean overlay = WebPageLiveResolver.hasOverlayPermission(App.get());
+                if (overlay) {
+                    resolved = sniffWithApplicationContext(current, onlyM3u8, true);
+                    if (resolved != null) {
+                        SpiderDebug.log(TAG, "sniff background overlay ok page=%s", shortUrl(current));
+                    }
+                }
+                if (resolved == null) resolved = sniffWithApplicationContext(current, onlyM3u8, false);
+                if (resolved == null && overlay) {
+                    SpiderDebug.log(TAG, "sniff background overlay/app-context failed, retry hidden webhome page=%s", shortUrl(current));
+                    resolved = resolveWithWebHome(siteKey, current, true, onlyM3u8);
+                }
+                if (resolved == null && !overlay) {
+                    return jsonError(Response.Status.INTERNAL_ERROR,
+                            "App 在后台无法嗅探：请给 WebHTV 开启“显示在其他应用上层”权限后重试");
+                }
+            } else {
+                resolved = resolveWithWebHome(siteKey, current, true, onlyM3u8);
+            }
             String resolvedPage = resolved == null ? "" : Json.safeString(resolved, "pageUrl");
             if (!TextUtils.isEmpty(resolvedPage)) current = resolvedPage;
             JsonArray episodes = new JsonArray();
@@ -704,6 +729,37 @@ public class WebPlayerApi implements Process {
         if (value == null) return "";
         return value.replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'")
                 .replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ");
+    }
+
+    /**
+     * App 在后台时的 /sniff 备用路径：用 Application Context 的 WebView 拦截页面自己的
+     * 媒体请求。useOverlay=true 时挂 1px 悬浮窗，窗口可见后播放器才会初始化。
+     */
+    private JsonObject sniffWithApplicationContext(String pageUrl, boolean onlyM3u8, boolean useOverlay) {
+        long start = System.currentTimeMillis();
+        try {
+            Map<String, String> resolved = WebPageLiveResolver.resolve(
+                    App.get(), "webview://" + pageUrl, 20_000L, "", onlyM3u8, useOverlay);
+            String media = resolved.remove("__media");
+            if (TextUtils.isEmpty(media)) return null;
+            JsonObject result = new JsonObject();
+            result.addProperty("pageUrl", pageUrl);
+            result.addProperty("url", media);
+            result.addProperty("sniffed", true);
+            JsonObject headers = new JsonObject();
+            for (Map.Entry<String, String> entry : resolved.entrySet()) {
+                if (entry.getKey() == null || entry.getValue() == null) continue;
+                headers.addProperty(entry.getKey(), entry.getValue());
+            }
+            result.add("headers", headers);
+            SpiderDebug.log(TAG, "sniff app-context ok overlay=%s page=%s media=%s cost=%sms",
+                    useOverlay, shortUrl(pageUrl), shortUrl(media), System.currentTimeMillis() - start);
+            return result;
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "sniff app-context failed overlay=%s page=%s cost=%sms error=%s",
+                    useOverlay, shortUrl(pageUrl), System.currentTimeMillis() - start, e.getMessage());
+            return null;
+        }
     }
 
     /**
