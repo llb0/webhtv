@@ -659,9 +659,10 @@ public final class WebHomeHiddenResolver {
             SpiderDebug.log("webhome-inline", "hidden viewport layout failed: %s", e.getMessage());
         }
         // 不用 alpha 隐藏：透明度变化会让部分 WebView 合成器/播放器判定为不可见。
-        // 整块移到屏幕外，父容器默认 clipChildren 已经足够遮住。
-        webView.setTranslationX(-(width + 200f));
-        webView.setTranslationY(-(height + 200f));
+        // 也不要完全移出屏幕：部分 WebView 会按全局可见区域节流合成器。
+        // 在右侧只留 1px 可见，页面自身 viewport 仍是完整 width×height。
+        webView.setTranslationX(-(width - 1f));
+        webView.setTranslationY(0f);
     }
 
     private static String first(String... values) {
