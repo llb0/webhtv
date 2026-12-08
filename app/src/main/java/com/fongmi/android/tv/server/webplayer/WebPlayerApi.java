@@ -397,7 +397,7 @@ public class WebPlayerApi implements Process {
             java.util.regex.Matcher anchors = java.util.regex.Pattern.compile(
                     "(?is)<a\\s+[^>]*href\\s*=\\s*([\"'])(.*?)\\1[^>]*>(.*?)</a>").matcher(inner);
             String baseHost = hostOf(pageUrl);
-            while (anchors.find() && episodes.size() < 300) {
+            while (anchors.find() && episodes.size() < 10000) {
                 String href = htmlDecode(anchors.group(2));
                 String tag = anchors.group(0);
                 String title = attr(tag, "title");
@@ -966,9 +966,36 @@ public class WebPlayerApi implements Process {
                 "setInterval(frameReport,700);" +
                 "window.addEventListener('load',frameReport);" +
                 "function hostOf(u){try{var a=document.createElement('a');a.href=u;return (a.hostname||'').toLowerCase();}catch(e){return '';}}" +
-                "function proxyFrames(){try{if(!PID)return;var base=hostOf(current());if(!base)return;var fs=document.querySelectorAll('iframe');for(var i=0;i<fs.length;i++){var f=fs[i];if(f.getAttribute('data-wp-proxied'))continue;var u=unwrap(f.src||f.getAttribute('src')||'');if(!u||!/^https?:/i.test(u)||/\\/webplayer\\/home\\/page/i.test(u)||hostOf(u)!==base)continue;f.setAttribute('data-wp-proxied','1');f.src='/webplayer/home/page?p='+encodeURIComponent(PID)+'&u='+encodeURIComponent(u);}}catch(e){}}" +
+                "function grantFrameFullscreen(f){try{if(!f.getAttribute('allowfullscreen'))f.setAttribute('allowfullscreen','');if(!f.getAttribute('allow'))f.setAttribute('allow','fullscreen; autoplay; encrypted-media; picture-in-picture');}catch(e){}}" +
+                // 有些站点播放器只给速度/音量/进度，不给全屏按钮。
+                // 双击视频优先走浏览器全屏；API 不可用时退化为 CSS 铺满，双击再退出。
+                "function pseudoFullscreen(v){try{if(v.__wpPseudo){var o=v.__wpPseudo;for(var k in o)v.style[k]=o[k];v.__wpPseudo=null;document.body.style.overflow='';return;}" +
+                "v.__wpPseudo={position:v.style.position,left:v.style.left,top:v.style.top,width:v.style.width,height:v.style.height,zIndex:v.style.zIndex,background:v.style.background,objectFit:v.style.objectFit};" +
+                "v.style.position='fixed';v.style.left='0';v.style.top='0';v.style.width='100vw';v.style.height='100vh';v.style.zIndex='99999';v.style.background='#000';v.style.objectFit='contain';v.controls=true;document.body.style.overflow='hidden';}catch(e){}}" +
+                "function forceFullscreen(v){try{if(document.fullscreenElement===v||document.webkitFullscreenElement===v){if(document.exitFullscreen)document.exitFullscreen();else if(document.webkitExitFullscreen)document.webkitExitFullscreen();return;}" +
+                "var fn=v.requestFullscreen||v.webkitRequestFullscreen||v.webkitEnterFullscreen;" +
+                "if(fn){var r=fn.call(v);if(r&&r.catch)r.catch(function(){pseudoFullscreen(v);});return;}pseudoFullscreen(v);}catch(e){pseudoFullscreen(v);}}" +
+                "function hookVideoFullscreen(){try{var vs=document.querySelectorAll('video');for(var i=0;i<vs.length;i++){var v=vs[i];if(v.__wpFsHook)continue;v.__wpFsHook=1;" +
+                "v.addEventListener('dblclick',function(e){e.preventDefault();e.stopPropagation();forceFullscreen(this);},true);" +
+                "v.addEventListener('webkitendfullscreen',function(){},true);}}catch(e){}}" +
+                "setInterval(hookVideoFullscreen,800);window.addEventListener('load',hookVideoFullscreen);" +
+                "document.addEventListener('keydown',function(e){if(e.key==='Escape'){var vs=document.querySelectorAll('video');for(var i=0;i<vs.length;i++)if(vs[i].__wpPseudo){pseudoFullscreen(vs[i]);break;}}},true);" +
+                "function proxyFrames(){try{if(!PID)return;var base=hostOf(current());if(!base)return;var fs=document.querySelectorAll('iframe');for(var i=0;i<fs.length;i++){var f=fs[i];grantFrameFullscreen(f);if(f.getAttribute('data-wp-proxied'))continue;var u=unwrap(f.src||f.getAttribute('src')||'');if(!u||!/^https?:/i.test(u)||/\\/webplayer\\/home\\/page/i.test(u)||hostOf(u)!==base)continue;f.setAttribute('data-wp-proxied','1');f.src='/webplayer/home/page?p='+encodeURIComponent(PID)+'&u='+encodeURIComponent(u);}}catch(e){}}" +
                 "setInterval(proxyFrames,700);" +
                 "window.addEventListener('load',proxyFrames);" +
+                // 落地页“继续访问 / Continue / 続行 / 进入主页”不自动点，父页面永远停在入口页；
+                // 只在这种网关页自动点一次，普通列表/详情页不碰。
+                "var autoEnterDone=false;function autoEnter(){try{if(autoEnterDone)return;" +
+                "var txt=String((document.body&&document.body.innerText)||'');" +
+                "if(!(/\\/enter/i.test(location.pathname))&&!/(继续访问|进入主页|Continue to enter|Please click|続行)/i.test(txt))return;" +
+                "var es=document.querySelectorAll('a,button');" +
+                "for(var i=0;i<es.length;i++){var el=es[i];var t=String(el.innerText||el.textContent||'').replace(/\\s+/g,'');" +
+                "if(!/(继续访问|Continue|続行|进入主页)/i.test(t))continue;" +
+                "autoEnterDone=true;" +
+                "if(el.tagName==='A'&&/^https?:/i.test(el.href)){parent.postMessage({__wpHome:1,type:'visited',url:el.href},'*');}" +
+                "else{try{el.click();}catch(e){}setTimeout(function(){try{parent.postMessage({__wpHome:1,type:'visited',url:current()},'*');}catch(e){}},400);}" +
+                "return;}}catch(e){}}" +
+                "setTimeout(autoEnter,900);setTimeout(autoEnter,2200);" +
                 "document.addEventListener('submit',function(e){var a=e.target&&e.target.action;if(a)try{parent.postMessage({__wpHome:1,type:'visited',url:String(a)},'*');}catch(x){}},true);" +
                 // window 捕获阶段先于页面内的 clickGuard，避免广告脚本先吃掉点击。
                 "window.addEventListener('click',function(e){"

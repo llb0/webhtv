@@ -30,8 +30,8 @@ public final class WebPlayerPlayQueue {
 
     private static final String TAG = "webplayer-queue";
     private static final long TTL_MS = 10 * 60 * 1000L;
-    private static final int MAX_EPISODES = 300;
-    private static final int MAX_FLAGS = 8;
+    private static final int MAX_EPISODES = 10000;
+    private static final int MAX_FLAGS = 16;
 
     private static final Map<String, Snapshot> LATEST = new ConcurrentHashMap<>();
     private static final AtomicLong LAST_REV = new AtomicLong();

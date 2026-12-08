@@ -34,6 +34,10 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class WebHomeHiddenResolver {
 
     private static final Object LOCK = new Object();
+    // 不同剧集页却嗅到同一个地址时，说明拿到的是入口/广告/上一页残留；
+    // 此时回退 App 原有的 A/A2 解析做一次纠偏。
+    private static volatile String lastEarlyMedia = "";
+    private static volatile String lastEarlyPage = "";
     // 只在冷启动链路用，同一时间只允许一个隐藏实例，避免多个 WebView 抢音频焦点
     private static volatile boolean running;
 
@@ -147,17 +151,40 @@ public final class WebHomeHiddenResolver {
                     || payload.get("onlyM3u8").getAsBoolean();
             if (onlyM3u8 && (mode == Mode.SNIFF || mode == Mode.CLICK)) {
                 JsonObject early = new JsonObject();
+                // 隐藏实例先加载站点入口/首页，再跳到目标页；必须先等目标页接管，
+                // 否则轮询会拿到首页里那条公共 m3u8，所有剧集都变成同一个地址。
+                awaitTargetPage(controller, pageUrl, site.getHomePage(), 8_000L);
                 String earlyPage = controller.getCurrentUrl();
                 if (TextUtils.isEmpty(earlyPage)) earlyPage = pageUrl;
                 early.addProperty("pageUrl", earlyPage);
                 JsonObject item = awaitMediaItem(controller, earlyPage, 12_000L);
                 String media = Json.safeString(item, "url");
+                if (!TextUtils.isEmpty(media) && media.equals(lastEarlyMedia) && !TextUtils.equals(pageUrl, lastEarlyPage)) {
+                    try {
+                        JsonObject corrected = controller.resolveEpisode(payload == null ? new JsonObject() : payload.deepCopy());
+                        String correctedUrl = corrected == null ? "" : Json.safeString(corrected, "url");
+                        if (!TextUtils.isEmpty(correctedUrl) && isM3u8Url(correctedUrl)) {
+                            SpiderDebug.log("webhome-inline", "hidden early duplicate media -> A/A2 page=%s old=%s new=%s",
+                                    shortUrl(pageUrl), shortUrl(media), shortUrl(correctedUrl));
+                            item = corrected;
+                            media = correctedUrl;
+                        }
+                    } catch (Throwable e) {
+                        SpiderDebug.log("webhome-inline", "hidden early duplicate fallback failed: %s", e.getMessage());
+                    }
+                }
+                if (!TextUtils.isEmpty(media) && isM3u8Url(media)) {
+                    lastEarlyMedia = media;
+                    lastEarlyPage = pageUrl;
+                }
                 if (!TextUtils.isEmpty(media) && isM3u8Url(media)) {
                     if (item.has("headers") && item.get("headers").isJsonObject()) early.add("headers", item.get("headers"));
                     early.addProperty("url", media);
                     String itemTitle = Json.safeString(item, "title");
                     if (!TextUtils.isEmpty(itemTitle)) early.addProperty("title", itemTitle);
                 }
+                SpiderDebug.log("webhome-inline", "hidden early item page=%s url=%s earlyPage=%s",
+                        Json.safeString(item, "page"), shortUrl(media), shortUrl(earlyPage));
                 if (mode == Mode.SNIFF) early.addProperty("sniffed", true);
                 SpiderDebug.log("webhome-inline", "hidden early cost=%sms onlyM3u8=1 media=%s",
                         System.currentTimeMillis() - start, Json.safeString(early, "url"));
@@ -282,10 +309,10 @@ public final class WebHomeHiddenResolver {
                     String type = Json.safeString(item, "type");
                     if (!TextUtils.isEmpty(type) && !"video".equals(type) && !"music".equals(type)) continue;
                     String itemPage = Json.safeString(item, "page");
-                    if (!TextUtils.isEmpty(page) && !TextUtils.isEmpty(itemPage) && !TextUtils.equals(itemPage, page)) {
-                        if (direct == null) direct = item;
-                        continue;
-                    }
+                    // 有明确 page 时只接受同一页或未标 page 的条目；不能把入口页/首页
+                    // 已经嗅到的 m3u8 当成目标剧集的媒体，否则每一集都会拿到同一个地址。
+                    if (!TextUtils.isEmpty(page) && !TextUtils.isEmpty(itemPage) && !TextUtils.equals(itemPage, page)) continue;
+                    if (!TextUtils.isEmpty(page) && TextUtils.isEmpty(itemPage)) continue;
                     if (isM3u8Url(url)) return item;
                     if (direct == null) direct = item;
                 }
@@ -602,6 +629,11 @@ public final class WebHomeHiddenResolver {
         }
         SpiderDebug.log("webhome-page", "target page wait timeout target=%s current=%s",
                 target, controller.getCurrentUrl());
+    }
+
+    private static String shortUrl(String url) {
+        if (TextUtils.isEmpty(url)) return "";
+        return url.length() > 120 ? url.substring(0, 120) + "…" : url;
     }
 
     private static String first(String... values) {

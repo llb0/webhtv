@@ -1693,6 +1693,11 @@ public class HomeWebController {
                 bridgeReady = false;
                 sdkReady = false;
                 resetSniffedMedia();
+                if (hiddenInstance) {
+                    // 隐藏实例共用同一 WebView 存储；不清掉全局列表，内置 items() 会把
+                    // 很久以前播放过的直链恢复回来，导致所有剧集都命中同一个旧地址。
+                    view.evaluateJavascript("try{window.__fmHiddenNoRestore=true;}catch(e){}", null);
+                }
                 int generation;
                 synchronized (themeStateLock) {
                     generation = themeSession.invalidate();
