@@ -46,6 +46,11 @@ public final class WebHomeLanding {
             }
         }
 
+        // 正常内容页的页脚也会挂“最新地址/入口”广告链接。旧逻辑只要看到这些
+        // 文案就把整页当发布页，结果把首页跳到另一个域名。只对小型网关/发布页
+        // 做链接解析；几百 KB 的正常首页不跟随它自己的页脚广告。
+        if (html.length() > 60_000 && !html.contains("continueBtn")) return "";
+
         // 这类“继续访问”不是 <a>，而是按钮脚本里 location.href='/enter'；
         // 只认带 continueBtn/继续访问标记的页面，避免误抓普通页面里的跳转脚本。
         String text = plain(html);
