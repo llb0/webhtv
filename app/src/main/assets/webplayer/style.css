@@ -433,8 +433,8 @@ select:focus, input:focus { border-color: var(--accent-on); }
 }
 .webhome-actions { display: flex; gap: 6px; flex: none; }
 .webhome-actions .ghost { padding: 4px 8px; font-size: 12px; white-space: nowrap; }
-.webhome-switch { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; color: #cfd8e3; white-space: nowrap; cursor: pointer; user-select: none; }
-.webhome-switch input { margin: 0; accent-color: #5aa9ff; }
+.webhome-filter { width: 96px; height: 24px; padding: 2px 6px; border: 1px solid rgba(255,255,255,.22); border-radius: 5px; background: rgba(255,255,255,.06); color: #e6edf5; font-size: 12px; outline: none; }
+.webhome-filter:focus { border-color: #5aa9ff; background: rgba(255,255,255,.1); }
 @media (max-width: 520px) {
     .webhome-head { gap: 6px; padding: 6px 8px; }
     .webhome-actions { gap: 4px; }

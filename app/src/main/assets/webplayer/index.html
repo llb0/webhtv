@@ -42,7 +42,7 @@
             <span id="webhomeTitle" class="webhome-title">WebHome</span>
             <div class="webhome-actions">
                 <button id="webhomeReload" class="ghost" type="button">刷新</button>
-                <label class="webhome-switch" title="默认只接受 m3u8；关闭后接受内置嗅探到的 mp4/直链"><input id="webhomeOnlyM3u8" type="checkbox" checked>仅 m3u8</label>
+                <input id="webhomeMediaFilter" class="webhome-filter" type="text" value="m3u8" autocomplete="off" spellcheck="false" title="媒体关键词：空值不限制，# 分隔多个关键词，任一命中即成功，! 开头为排除词">
                 <button id="webhomeSniff" class="ghost" type="button">嗅探</button>
                 <button id="webhomeEpisodes" class="ghost" type="button">剧集</button>
                 <button id="webhomeOpen" class="ghost" type="button">新窗</button>

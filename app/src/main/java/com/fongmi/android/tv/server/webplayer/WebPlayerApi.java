@@ -13,6 +13,7 @@ import com.fongmi.android.tv.smb.SmbClient;
 import com.fongmi.android.tv.smb.SmbCredentialStore;
 import com.fongmi.android.tv.server.impl.Process;
 import com.fongmi.android.tv.web.HeaderPolicy;
+import com.fongmi.android.tv.web.MediaKeywordFilter;
 import com.fongmi.android.tv.web.WebHomeHiddenResolver;
 import com.fongmi.android.tv.web.WebHomeLanding;
 import com.github.catvod.crawler.SpiderDebug;
@@ -208,11 +209,11 @@ public class WebPlayerApi implements Process {
         String page = session.getParms().get("u");
         String siteKey = session.getParms().get("site");
         String configKey = session.getParms().get("configKey");
-        boolean onlyM3u8 = !"0".equals(session.getParms().get("only"));
+        String mediaFilter = parseMediaFilter(session);
         if (TextUtils.isEmpty(page) || !(page.startsWith("http://") || page.startsWith("https://"))) {
             return jsonError(Response.Status.BAD_REQUEST, "页面地址无效");
         }
-        SpiderDebug.log(TAG, "sniff request site=%s page=%s", siteKey, shortUrl(page));
+        SpiderDebug.log(TAG, "sniff request site=%s filter=%s page=%s", siteKey, mediaFilter, shortUrl(page));
         String current = page;
         String filteredHtml = "";
         Site site = null;
@@ -242,22 +243,22 @@ public class WebPlayerApi implements Process {
                 // 没授权时先退回无窗口 WebView；两者都不行才提示开权限。
                 boolean overlay = WebPageLiveResolver.hasOverlayPermission(App.get());
                 if (overlay) {
-                    resolved = sniffWithApplicationContext(current, onlyM3u8, true);
+                    resolved = sniffWithApplicationContext(current, mediaFilter, true);
                     if (resolved != null) {
                         SpiderDebug.log(TAG, "sniff background overlay ok page=%s", shortUrl(current));
                     }
                 }
-                if (resolved == null) resolved = sniffWithApplicationContext(current, onlyM3u8, false);
+                if (resolved == null) resolved = sniffWithApplicationContext(current, mediaFilter, false);
                 if (resolved == null && overlay) {
                     SpiderDebug.log(TAG, "sniff background overlay/app-context failed, retry hidden webhome page=%s", shortUrl(current));
-                    resolved = resolveWithWebHome(siteKey, current, true, onlyM3u8);
+                    resolved = resolveWithWebHome(siteKey, current, true, mediaFilter);
                 }
                 if (resolved == null && !overlay) {
                     return jsonError(Response.Status.INTERNAL_ERROR,
                             "App 在后台无法嗅探：请给 WebHTV 开启“显示在其他应用上层”权限后重试");
                 }
             } else {
-                resolved = resolveWithWebHome(siteKey, current, true, onlyM3u8);
+                resolved = resolveWithWebHome(siteKey, current, true, mediaFilter);
             }
             String resolvedPage = resolved == null ? "" : Json.safeString(resolved, "pageUrl");
             if (!TextUtils.isEmpty(resolvedPage)) current = resolvedPage;
@@ -303,11 +304,17 @@ public class WebPlayerApi implements Process {
             payload.add("headers", map);
             JsonObject play = WebPlayerPlayQueue.build(currentToken(), payload);
             if (play == null) return jsonError(Response.Status.INTERNAL_ERROR, "播放包生成失败");
+            if (resolved != null && resolved.has("mediaList") && resolved.get("mediaList").isJsonArray()) {
+                play.add("mediaList", resolved.getAsJsonArray("mediaList"));
+            }
             // 请求头已经放进 payload.headers，由 build 统一写入 header store。
             JsonObject result = new JsonObject();
             result.add("play", play);
             result.addProperty("pageUrl", current);
             result.addProperty("media", media);
+            if (resolved != null && resolved.has("mediaList") && resolved.get("mediaList").isJsonArray()) {
+                result.add("mediaList", resolved.getAsJsonArray("mediaList"));
+            }
             SpiderDebug.log(TAG, "sniff ok site=%s page=%s media=%s episodes=%s",
                     siteKey, shortUrl(current), shortUrl(media), episodes.size());
             return json(result.toString());
@@ -731,15 +738,22 @@ public class WebPlayerApi implements Process {
                 .replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ");
     }
 
+    /** 兼容旧 only 参数：filter 优先；没有 filter 时，only=0 表示不限制，其余按默认 m3u8。 */
+    private String parseMediaFilter(IHTTPSession session) {
+        String filter = session == null ? null : session.getParms().get("filter");
+        if (filter == null) filter = "0".equals(session.getParms().get("only")) ? "" : "m3u8";
+        return MediaKeywordFilter.normalize(filter);
+    }
+
     /**
      * App 在后台时的 /sniff 备用路径：用 Application Context 的 WebView 拦截页面自己的
      * 媒体请求。useOverlay=true 时挂 1px 悬浮窗，窗口可见后播放器才会初始化。
      */
-    private JsonObject sniffWithApplicationContext(String pageUrl, boolean onlyM3u8, boolean useOverlay) {
+    private JsonObject sniffWithApplicationContext(String pageUrl, String mediaFilter, boolean useOverlay) {
         long start = System.currentTimeMillis();
         try {
             Map<String, String> resolved = WebPageLiveResolver.resolve(
-                    App.get(), "webview://" + pageUrl, 20_000L, "", onlyM3u8, useOverlay);
+                    App.get(), "webview://" + pageUrl, 20_000L, "", mediaFilter, useOverlay);
             String media = resolved.remove("__media");
             if (TextUtils.isEmpty(media)) return null;
             JsonObject result = new JsonObject();
@@ -752,6 +766,12 @@ public class WebPlayerApi implements Process {
                 headers.addProperty(entry.getKey(), entry.getValue());
             }
             result.add("headers", headers);
+            JsonArray mediaList = new JsonArray();
+            JsonObject item = new JsonObject();
+            item.addProperty("url", media);
+            item.add("headers", headers);
+            mediaList.add(item);
+            result.add("mediaList", mediaList);
             SpiderDebug.log(TAG, "sniff app-context ok overlay=%s page=%s media=%s cost=%sms",
                     useOverlay, shortUrl(pageUrl), shortUrl(media), System.currentTimeMillis() - start);
             return result;
@@ -767,11 +787,11 @@ public class WebPlayerApi implements Process {
      * 同一套站点脚本、广告过滤和 JS 解析规则，不在 webplayer 里另造一套。
      */
     private JsonObject resolveWithWebHome(String siteKey, String pageUrl) {
-        return resolveWithWebHome(siteKey, pageUrl, false, true);
+        return resolveWithWebHome(siteKey, pageUrl, false, "m3u8");
     }
 
     private JsonObject resolveWithWebHome(String siteKey, String pageUrl, boolean withHtml) {
-        return resolveWithWebHome(siteKey, pageUrl, withHtml, true);
+        return resolveWithWebHome(siteKey, pageUrl, withHtml, "m3u8");
     }
 
     /** 代理页抓取失败时，用隐藏 WebHome 的渲染结果取页面 HTML。 */
@@ -794,10 +814,10 @@ public class WebPlayerApi implements Process {
         }
     }
 
-    private JsonObject resolveWithWebHome(String siteKey, String pageUrl, boolean withHtml, boolean onlyM3u8) {
+    private JsonObject resolveWithWebHome(String siteKey, String pageUrl, boolean withHtml, String mediaFilter) {
         if (TextUtils.isEmpty(pageUrl)) return null;
         JsonObject payload = new JsonObject();
-        payload.addProperty("onlyM3u8", onlyM3u8);
+        payload.addProperty("mediaFilter", MediaKeywordFilter.normalize(mediaFilter));
         payload.addProperty("siteKey", siteKey == null ? "" : siteKey);
         payload.addProperty("pageUrl", pageUrl);
         payload.addProperty("url", pageUrl);
@@ -867,8 +887,8 @@ public class WebPlayerApi implements Process {
         }
         try {
             String siteKey = session.getParms().get("site");
-            boolean onlyM3u8 = !"0".equals(session.getParms().get("only"));
-            JsonObject resolved = resolveWithWebHome(siteKey, page, false, onlyM3u8);
+            String mediaFilter = parseMediaFilter(session);
+            JsonObject resolved = resolveWithWebHome(siteKey, page, false, mediaFilter);
             String media = resolved == null ? "" : Json.safeString(resolved, "url");
             if (TextUtils.isEmpty(media)) {
                 return Nano.error(Response.Status.INTERNAL_ERROR, "没有解析到媒体地址");

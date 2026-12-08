@@ -18,7 +18,9 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
 
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -35,10 +37,6 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class WebHomeHiddenResolver {
 
     private static final Object LOCK = new Object();
-    // 不同剧集页却嗅到同一个地址时，说明拿到的是入口/广告/上一页残留；
-    // 此时回退 App 原有的 A/A2 解析做一次纠偏。
-    private static volatile String lastEarlyMedia = "";
-    private static volatile String lastEarlyPage = "";
     // 只在冷启动链路用，同一时间只允许一个隐藏实例，避免多个 WebView 抢音频焦点
     private static volatile boolean running;
 
@@ -129,8 +127,7 @@ public final class WebHomeHiddenResolver {
                 SpiderDebug.log("webhome-inline", "hidden resolve skip activity=%s site=%s page=%s", activity != null, site == null ? "" : site.getKey(), pageUrl);
                 return null;
             }
-            final boolean onlyM3u8 = payload == null || !payload.has("onlyM3u8")
-                    || payload.get("onlyM3u8").getAsBoolean();
+            final String mediaFilter = payloadMediaFilter(payload);
             final Waiter waiter = new Waiter();
             CompletableFuture<HomeWebController> setup = new CompletableFuture<>();
             App.post(() -> {
@@ -140,7 +137,7 @@ public final class WebHomeHiddenResolver {
                     webView.setFocusable(false);
                     webView.setFocusableInTouchMode(false);
                     addHiddenWebView(activity, webView);
-                    if (!created.loadHidden(site, pageUrl, onlyM3u8)) throw new IllegalStateException("hidden load rejected");
+                    if (!created.loadHidden(site, pageUrl)) throw new IllegalStateException("hidden load rejected");
                     setup.complete(created);
                 } catch (Throwable e) {
                     setup.completeExceptionally(e);
@@ -148,62 +145,52 @@ public final class WebHomeHiddenResolver {
             });
             controller = setup.get(10, TimeUnit.SECONDS);
             SpiderDebug.log("webhome-inline", "hidden resolve start mode=%s site=%s page=%s", mode, site.getKey(), pageUrl);
-            // 只限 m3u8 时不等页面 render 完成：WebView 一开始加载就轮询内置 items()，
-            // 嗅到 m3u8 立即返回，网页端不用再等整套 DOM/封面/剧集打包。
-            if (onlyM3u8 && (mode == Mode.SNIFF || mode == Mode.CLICK)) {
-                JsonObject early = new JsonObject();
-                // 隐藏实例先加载站点入口/首页，再跳到目标页；必须先等目标页接管，
-                // 否则轮询会拿到首页里那条公共 m3u8，所有剧集都变成同一个地址。
-                awaitTargetPage(controller, pageUrl, site.getHomePage(), 8_000L);
-                String earlyPage = controller.getCurrentUrl();
-                if (TextUtils.isEmpty(earlyPage)) earlyPage = pageUrl;
-                early.addProperty("pageUrl", earlyPage);
-                JsonObject item = awaitMediaItem(controller, earlyPage, 12_000L);
-                String media = Json.safeString(item, "url");
-                if (!TextUtils.isEmpty(media) && media.equals(lastEarlyMedia) && !TextUtils.equals(pageUrl, lastEarlyPage)) {
-                    try {
-                        JsonObject corrected = controller.resolveEpisode(payload == null ? new JsonObject() : payload.deepCopy());
-                        String correctedUrl = corrected == null ? "" : Json.safeString(corrected, "url");
-                        if (!TextUtils.isEmpty(correctedUrl) && isM3u8Url(correctedUrl)) {
-                            SpiderDebug.log("webhome-inline", "hidden early duplicate media -> A/A2 page=%s old=%s new=%s",
-                                    shortUrl(pageUrl), shortUrl(media), shortUrl(correctedUrl));
-                            item = corrected;
-                            media = correctedUrl;
-                        }
-                    } catch (Throwable e) {
-                        SpiderDebug.log("webhome-inline", "hidden early duplicate fallback failed: %s", e.getMessage());
-                    }
-                }
-                if (!TextUtils.isEmpty(media) && isM3u8Url(media)) {
-                    lastEarlyMedia = media;
-                    lastEarlyPage = pageUrl;
-                }
-                if (!TextUtils.isEmpty(media) && isM3u8Url(media)) {
-                    if (item.has("headers") && item.get("headers").isJsonObject()) early.add("headers", item.get("headers"));
-                    early.addProperty("url", media);
-                    String itemTitle = Json.safeString(item, "title");
-                    if (!TextUtils.isEmpty(itemTitle)) early.addProperty("title", itemTitle);
-                }
-                SpiderDebug.log("webhome-inline", "hidden early item page=%s url=%s earlyPage=%s",
-                        Json.safeString(item, "page"), shortUrl(media), shortUrl(earlyPage));
-                if (mode == Mode.SNIFF) early.addProperty("sniffed", true);
-                SpiderDebug.log("webhome-inline", "hidden early cost=%sms onlyM3u8=1 media=%s",
-                        System.currentTimeMillis() - start, Json.safeString(early, "url"));
-                return early;
+            // onPageFinished 可能被广告请求拖住；嗅探不依赖它，直接开始等待目标页/轮询命中。
+            // 非嗅探模式仍按原来的 15 秒等首屏，避免误判页面还没起来。
+            boolean fastSniff = (mode == Mode.SNIFF || mode == Mode.CLICK);
+            final HomeWebController metaController = controller;
+            // 标题/封面和媒体并行取，目标页一到位就开始，不等嗅探成功。
+            CompletableFuture<PageMeta> pageMeta = fastSniff
+                    ? CompletableFuture.supplyAsync(() -> readPageMeta(metaController, pageUrl, site.getHomePage()))
+                    : null;
+            if (!fastSniff && !waiter.await(15, TimeUnit.SECONDS)) {
+                SpiderDebug.log("webhome-inline", "hidden resolve not ready, continue cost=%sms", System.currentTimeMillis() - start);
             }
-            if (!waiter.await(15, TimeUnit.SECONDS)) {
-                SpiderDebug.log("webhome-inline", "hidden resolve not ready cost=%sms", System.currentTimeMillis() - start);
-                return null;
+            boolean earlyMatch = fastSniff && !TextUtils.isEmpty(mediaFilter);
+            JsonObject earlyItem = null;
+            if (earlyMatch) {
+                // 关键词不为空：目标页一出现就轮询，任意 URL 命中关键词立即返回，不等页面渲染完成。
+                earlyItem = awaitFirstMatchedMedia(controller, pageUrl, site.getHomePage(), mediaFilter, 15_000L);
+                if (earlyItem != null) {
+                    SpiderDebug.log("webhome-inline", "hidden early match cost=%sms media=%s filter=%s",
+                            System.currentTimeMillis() - start, Json.safeString(earlyItem, "url"), mediaFilter);
+                } else {
+                    awaitTargetPage(controller, pageUrl, site.getHomePage(), 3_000L);
+                }
+            } else if (fastSniff) {
+                // 关键词为空：不限制媒体，等目标页 onPageFinished 后再把当前页全部结果交给前端。
+                if (!awaitTargetPageFinished(controller, pageUrl, site.getHomePage(), 15_000L)) {
+                    SpiderDebug.log("webhome-inline", "hidden page not finished, collect current cost=%sms", System.currentTimeMillis() - start);
+                }
+                Thread.sleep(700L);
+            } else {
+                awaitTargetPage(controller, pageUrl, site.getHomePage(), 12_000L);
+                Thread.sleep(700L);
             }
-            awaitTargetPage(controller, pageUrl, site.getHomePage(), 10_000L);
-            Thread.sleep(700L);
             JsonObject result = new JsonObject();
             String current = controller.getCurrentUrl();
             if (TextUtils.isEmpty(current)) current = pageUrl;
             result.addProperty("pageUrl", current);
-            String title = evaluateString(controller, "document.title");
+            // 标题/封面和媒体并行取；命中后如果元数据还没回，最多再等 3 秒。
+            PageMeta meta = awaitPageMeta(pageMeta);
+            String title = meta == null ? "" : meta.title;
+            String cover = meta == null ? "" : meta.cover;
+            if (meta == null) {
+                // 非嗅探模式或并行读取失败时，退回同步读取。
+                title = evaluateString(controller, "document.title");
+                cover = evaluateString(controller, PAGE_COVER_SCRIPT);
+            }
             if (!TextUtils.isEmpty(title)) result.addProperty("title", title);
-            String cover = evaluateString(controller, PAGE_COVER_SCRIPT);
             if (!TextUtils.isEmpty(cover)) result.addProperty("cover", cover);
 
             if (mode == Mode.PAGE) {
@@ -215,12 +202,14 @@ public final class WebHomeHiddenResolver {
             }
 
             if (mode == Mode.SNIFF) {
-                // 与 App WebHome 的自动播放同一口径：倒序取当前页最新的一条媒体（优先 m3u8）。
-                // 轮询只等待内置脚本 items() 自己产出结果，绝不读取原生命中做兜底。
-                JsonObject item = awaitMediaItem(controller, current, 12_000L);
-                String media = Json.safeString(item, "url");
+                // 关键词不为空时用早停的第一条；空关键词等渲染完成后收集当前页全部命中项。
+                JsonArray mediaList = resultMediaItems(controller, current, mediaFilter, earlyItem);
+                result.add("mediaList", mediaList);
+                JsonObject item = mediaList.size() == 0 ? null : mediaList.get(0).getAsJsonObject();
+                String media = item == null ? "" : Json.safeString(item, "url");
                 if (TextUtils.isEmpty(media)) {
-                    SpiderDebug.log("webhome-inline", "hidden sniff no media cost=%sms", System.currentTimeMillis() - start);
+                    SpiderDebug.log("webhome-inline", "hidden sniff no media cost=%sms filter=%s",
+                            System.currentTimeMillis() - start, mediaFilter);
                     result.addProperty("sniffed", true);
                     return result;
                 }
@@ -233,12 +222,12 @@ public final class WebHomeHiddenResolver {
                 String pic = first(Json.safeString(item, "pic"), Json.safeString(item, "cover"), Json.safeString(item, "image"));
                 if (!TextUtils.isEmpty(pic)) result.addProperty("cover", pic);
                 result.addProperty("sniffed", true);
-                // 嗅到媒体后立即按内置脚本的 packFromPages 打包剧集；
-                // 有当前媒体就把它挂到当前集，其他集只留页面链接。
-                JsonObject pack = evaluatePack(controller, media);
+                // 当前媒体挂到当前集，其他集只留页面链接；完整命中列表在 mediaList。
+                // 早停时页面还没渲染完，剧集列表不可信，直接只返回当前这一条，避免混入预取/广告媒体。
+                JsonObject pack = earlyItem == null ? evaluatePack(controller, media) : null;
                 applyPack(result, pack, media, true);
-                SpiderDebug.log("webhome-inline", "hidden sniff ok cost=%sms media=%s episodes=%s",
-                        System.currentTimeMillis() - start, media, episodesCount(result));
+                SpiderDebug.log("webhome-inline", "hidden sniff ok cost=%sms media=%s count=%s episodes=%s filter=%s",
+                        System.currentTimeMillis() - start, media, mediaList.size(), episodesCount(result), mediaFilter);
                 return result;
             }
 
@@ -252,7 +241,7 @@ public final class WebHomeHiddenResolver {
                         }
                     }
                     String media = Json.safeString(result, "url");
-                    if (!isM3u8Url(media)) {
+                    if (!MediaKeywordFilter.matches(media, mediaFilter)) {
                         result.remove("url");
                         result.remove("headers");
                         result.remove("format");
@@ -266,18 +255,20 @@ public final class WebHomeHiddenResolver {
                 return result;
             }
 
-            // 网页端点具体剧集：和 /sniff 一样加载该集播放页，
-            // 取内置 scripts items() 里的媒体（优先 m3u8），不再等 A/A2。
-            JsonObject item = awaitMediaItem(controller, current, 12_000L);
-            String media = Json.safeString(item, "url");
+            // 网页端点具体剧集：和 /sniff 一样加载该集播放页；关键词不为空时首条命中即返回，
+            // 空关键词等页面完成后取当前页全部媒体。
+            JsonArray mediaList = resultMediaItems(controller, current, mediaFilter, earlyItem);
+            result.add("mediaList", mediaList);
+            JsonObject item = mediaList.size() == 0 ? null : mediaList.get(0).getAsJsonObject();
+            String media = item == null ? "" : Json.safeString(item, "url");
             if (!TextUtils.isEmpty(media)) {
                 if (item.has("headers") && item.get("headers").isJsonObject()) result.add("headers", item.get("headers"));
                 result.addProperty("url", media);
                 String itemTitle = Json.safeString(item, "title");
                 if (!TextUtils.isEmpty(itemTitle)) result.addProperty("title", itemTitle);
             }
-            SpiderDebug.log("webhome-inline", "hidden click cost=%sms url=%s",
-                    System.currentTimeMillis() - start, Json.safeString(result, "url"));
+            SpiderDebug.log("webhome-inline", "hidden click cost=%sms url=%s count=%s",
+                    System.currentTimeMillis() - start, Json.safeString(result, "url"), mediaList.size());
             return result;
         } catch (Throwable e) {
             SpiderDebug.log("webhome-inline", "hidden resolve failed cost=%sms error=%s", System.currentTimeMillis() - start, e.getMessage());
@@ -291,37 +282,198 @@ public final class WebHomeHiddenResolver {
         }
     }
 
-    /**
-     * 内置 items() 里取最新的一条媒体。优先最新 m3u8；页面只有直链/MP4 时也返回，
-     * 是否只限 m3u8 由网页端开关决定，后端不再把非 m3u8 直接丢掉。
-     */
-    private static JsonObject awaitMediaItem(HomeWebController controller, String page, long timeout) {
-        long deadline = System.currentTimeMillis() + timeout;
-        while (System.currentTimeMillis() < deadline) {
-            JsonArray items = evaluateItems(controller);
-            if (items != null) {
-                JsonObject direct = null;
-                // App autoPlayFromList 的顺序：倒序，最新嗅到的优先；m3u8 优先。
-                for (int i = items.size() - 1; i >= 0; i--) {
-                    if (!items.get(i).isJsonObject()) continue;
-                    JsonObject item = items.get(i).getAsJsonObject();
-                    String url = Json.safeString(item, "url");
-                    if (TextUtils.isEmpty(url) || !(url.startsWith("http://") || url.startsWith("https://"))) continue;
-                    String type = Json.safeString(item, "type");
-                    if (!TextUtils.isEmpty(type) && !"video".equals(type) && !"music".equals(type)) continue;
-                    String itemPage = Json.safeString(item, "page");
-                    // 有明确 page 时只接受同一页或未标 page 的条目；不能把入口页/首页
-                    // 已经嗅到的 m3u8 当成目标剧集的媒体，否则每一集都会拿到同一个地址。
-                    if (!TextUtils.isEmpty(page) && !TextUtils.isEmpty(itemPage) && !TextUtils.equals(itemPage, page)) continue;
-                    if (!TextUtils.isEmpty(page) && TextUtils.isEmpty(itemPage)) continue;
-                    if (isM3u8Url(url)) return item;
-                    if (direct == null) direct = item;
-                }
-                if (direct != null) return direct;
+    /** 兼容旧 onlyM3u8 字段：有 mediaFilter 时优先；没有时默认 m3u8。 */
+    private static String payloadMediaFilter(JsonObject payload) {
+        if (payload != null && payload.has("mediaFilter")) {
+            return MediaKeywordFilter.normalize(Json.safeString(payload, "mediaFilter"));
+        }
+        if (payload != null && payload.has("onlyM3u8")) {
+            try {
+                return payload.get("onlyM3u8").getAsBoolean() ? "m3u8" : "";
+            } catch (Throwable ignored) {
             }
-            try { Thread.sleep(500L); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+        }
+        return "m3u8";
+    }
+
+    /** 目标页一出现就读取标题/封面，和媒体嗅探并行；不再等嗅探成功后才开始。 */
+    private static PageMeta readPageMeta(HomeWebController controller, String target, String siteHome) {
+        awaitTargetPage(controller, target, siteHome, 12_000L);
+        String title = evaluateString(controller, "document.title");
+        String cover = evaluateString(controller, PAGE_COVER_SCRIPT);
+        return new PageMeta(title, cover);
+    }
+
+    private static PageMeta awaitPageMeta(CompletableFuture<PageMeta> future) {
+        if (future == null) return null;
+        try {
+            return future.get(3, TimeUnit.SECONDS);
+        } catch (Throwable e) {
+            SpiderDebug.log("webhome-inline", "page meta wait failed: %s", e.getMessage());
+            return null;
+        }
+    }
+
+    private static final class PageMeta {
+        final String title;
+        final String cover;
+
+        PageMeta(String title, String cover) {
+            this.title = title == null ? "" : title;
+            this.cover = cover == null ? "" : cover;
+        }
+    }
+
+    /** 关键词不为空时只回早停命中的那一条；空关键词回当前页全量结果。 */
+    private static JsonArray resultMediaItems(HomeWebController controller, String page, String mediaFilter, JsonObject earlyItem) {
+        JsonArray result = new JsonArray();
+        if (earlyItem != null) {
+            result.add(earlyItem);
+            return result;
+        }
+        return collectMediaItems(controller, page, mediaFilter);
+    }
+
+    /**
+     * 关键词不为空时的早停轮询：目标页出现后，原生拦截队列或内置 items() 里
+     * 任意 URL 命中关键词就立即返回，不等待页面 onPageFinished。
+     */
+    private static JsonObject awaitFirstMatchedMedia(HomeWebController controller, String target, String siteHome, String mediaFilter, long timeoutMs) {
+        long end = System.currentTimeMillis() + timeoutMs;
+        boolean pollItems = false;
+        while (System.currentTimeMillis() < end) {
+            String current = controller == null ? "" : controller.getCurrentUrl();
+            if (!TextUtils.isEmpty(current) && isTargetPage(current, target, siteHome)) {
+                JsonObject nativeItem = firstNativeMedia(controller, mediaFilter);
+                if (nativeItem != null) return nativeItem;
+                // items() 要走一次 JS；不必每 120ms 都执行，原生队列仍每轮检查。
+                if (pollItems) {
+                    JsonObject item = firstItemMedia(controller, current, mediaFilter);
+                    if (item != null) return item;
+                }
+                pollItems = !pollItems;
+            }
+            try {
+                Thread.sleep(120L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
         }
         return null;
+    }
+
+    /** 原生拦截队列里最新一条命中关键词的媒体。 */
+    private static JsonObject firstNativeMedia(HomeWebController controller, String mediaFilter) {
+        if (controller == null) return null;
+        java.util.List<HomeWebController.SniffedMedia> items = controller.getSniffedMedia();
+        for (int i = items.size() - 1; i >= 0; i--) {
+            HomeWebController.SniffedMedia media = items.get(i);
+            if (media == null || TextUtils.isEmpty(media.url)) continue;
+            if (!MediaKeywordFilter.matches(media.url, mediaFilter)) continue;
+            JsonObject entry = new JsonObject();
+            entry.addProperty("url", media.url);
+            if (!TextUtils.isEmpty(media.method)) entry.addProperty("method", media.method);
+            JsonObject headers = new JsonObject();
+            if (media.headers != null) {
+                for (Map.Entry<String, String> header : media.headers.entrySet()) {
+                    if (header.getKey() != null && header.getValue() != null) {
+                        headers.addProperty(header.getKey(), header.getValue());
+                    }
+                }
+            }
+            if (headers.size() > 0) entry.add("headers", headers);
+            return entry;
+        }
+        return null;
+    }
+
+    /** 内置 items() 里最新一条属于当前页且命中关键词的媒体。 */
+    private static JsonObject firstItemMedia(HomeWebController controller, String page, String mediaFilter) {
+        JsonArray items = evaluateItems(controller);
+        if (items == null) return null;
+        for (int i = items.size() - 1; i >= 0; i--) {
+            if (!items.get(i).isJsonObject()) continue;
+            JsonObject item = items.get(i).getAsJsonObject();
+            String url = Json.safeString(item, "url");
+            if (TextUtils.isEmpty(url) || !(url.startsWith("http://") || url.startsWith("https://"))) continue;
+            String type = Json.safeString(item, "type");
+            if (!TextUtils.isEmpty(type) && !"video".equals(type) && !"music".equals(type)) continue;
+            String itemPage = Json.safeString(item, "page");
+            if (!TextUtils.isEmpty(page) && (!TextUtils.equals(itemPage, page) || TextUtils.isEmpty(itemPage))) continue;
+            if (!MediaKeywordFilter.matches(url, mediaFilter)) continue;
+            JsonObject entry = new JsonObject();
+            entry.addProperty("url", url);
+            entry.addProperty("page", itemPage);
+            if (!TextUtils.isEmpty(type)) entry.addProperty("type", type);
+            for (String key : new String[]{"title", "pic", "cover", "image"}) {
+                String value = Json.safeString(item, key);
+                if (!TextUtils.isEmpty(value)) entry.addProperty(key, value);
+            }
+            if (item.has("headers") && item.get("headers").isJsonObject()) {
+                entry.add("headers", item.get("headers"));
+            }
+            return entry;
+        }
+        return null;
+    }
+
+    /** 当前页所有命中关键词的媒体；先取内置 items()，再用原生队列补漏，按 URL 去重。 */
+    private static JsonArray collectMediaItems(HomeWebController controller, String page, String mediaFilter) {
+        JsonArray result = new JsonArray();
+        Set<String> seen = new HashSet<>();
+        JsonArray items = evaluateItems(controller);
+        if (items != null) {
+            for (int i = items.size() - 1; i >= 0; i--) {
+                if (!items.get(i).isJsonObject()) continue;
+                JsonObject item = items.get(i).getAsJsonObject();
+                String url = Json.safeString(item, "url");
+                if (TextUtils.isEmpty(url) || !(url.startsWith("http://") || url.startsWith("https://"))) continue;
+                String type = Json.safeString(item, "type");
+                if (!TextUtils.isEmpty(type) && !"video".equals(type) && !"music".equals(type)) continue;
+                String itemPage = Json.safeString(item, "page");
+                if (!TextUtils.isEmpty(page)
+                        && (!TextUtils.equals(itemPage, page) || TextUtils.isEmpty(itemPage))) continue;
+                if (!MediaKeywordFilter.matches(url, mediaFilter)) continue;
+                if (!seen.add(url)) continue;
+                JsonObject entry = new JsonObject();
+                entry.addProperty("url", url);
+                entry.addProperty("page", itemPage);
+                if (!TextUtils.isEmpty(type)) entry.addProperty("type", type);
+                for (String key : new String[]{"title", "pic", "cover", "image"}) {
+                    String value = Json.safeString(item, key);
+                    if (!TextUtils.isEmpty(value)) entry.addProperty(key, value);
+                }
+                if (item.has("headers") && item.get("headers").isJsonObject()) {
+                    entry.add("headers", item.get("headers"));
+                }
+                result.add(entry);
+            }
+        }
+        // items() 是页面脚本自己归好页的队列；只有它完全为空时才用原生队列兜底，
+        // 避免把当前页预取/广告请求混进点击某一集的结果。
+        java.util.List<HomeWebController.SniffedMedia> nativeItems = result.size() == 0
+                ? controller.getSniffedMedia() : new java.util.ArrayList<>();
+        for (int i = nativeItems.size() - 1; i >= 0; i--) {
+            HomeWebController.SniffedMedia media = nativeItems.get(i);
+            if (media == null || TextUtils.isEmpty(media.url)) continue;
+            if (!MediaKeywordFilter.matches(media.url, mediaFilter)) continue;
+            if (!seen.add(media.url)) continue;
+            JsonObject entry = new JsonObject();
+            entry.addProperty("url", media.url);
+            if (!TextUtils.isEmpty(media.method)) entry.addProperty("method", media.method);
+            JsonObject headers = new JsonObject();
+            if (media.headers != null) {
+                for (Map.Entry<String, String> header : media.headers.entrySet()) {
+                    if (header.getKey() != null && header.getValue() != null) {
+                        headers.addProperty(header.getKey(), header.getValue());
+                    }
+                }
+            }
+            if (headers.size() > 0) entry.add("headers", headers);
+            result.add(entry);
+        }
+        return result;
     }
 
     private static JsonArray evaluateItems(HomeWebController controller) {
@@ -398,10 +550,6 @@ public final class WebHomeHiddenResolver {
     private static int episodesCount(JsonObject result) {
         if (result == null || !result.has("episodes") || !result.get("episodes").isJsonArray()) return 0;
         return result.getAsJsonArray("episodes").size();
-    }
-
-    private static boolean isM3u8Url(String url) {
-        return !TextUtils.isEmpty(url) && url.matches("(?i).*\\.m3u8([?#].*)?$");
     }
 
     private static String evaluateRaw(HomeWebController controller, String script) {
@@ -529,7 +677,7 @@ public final class WebHomeHiddenResolver {
                     webView.setFocusable(false);
                     webView.setFocusableInTouchMode(false);
                     addHiddenWebView(activity, webView);
-                    if (!created.loadHidden(site, pageUrl, false)) throw new IllegalStateException("hidden load rejected");
+                    if (!created.loadHidden(site, pageUrl)) throw new IllegalStateException("hidden load rejected");
                     setup.complete(created);
                 } catch (Throwable e) {
                     setup.completeExceptionally(e);
@@ -603,24 +751,9 @@ public final class WebHomeHiddenResolver {
     /** 隐藏实例会先加载站点首页再跳目标页；onWebReady 可能来自首页，抓取前确认 WebView 已停在目标页。 */
     private static void awaitTargetPage(HomeWebController controller, String target, String siteHome, long timeoutMs) {
         if (controller == null || TextUtils.isEmpty(target)) return;
-        android.net.Uri home = android.net.Uri.parse(target);
-        String targetPath = home.getPath() == null ? "" : home.getPath();
-        String homePath = "";
-        try {
-            android.net.Uri site = android.net.Uri.parse(siteHome);
-            homePath = site.getPath() == null ? "" : site.getPath();
-        } catch (Throwable ignored) {
-        }
         long end = System.currentTimeMillis() + timeoutMs;
         while (System.currentTimeMillis() < end) {
-            try {
-                android.net.Uri current = android.net.Uri.parse(controller.getCurrentUrl());
-                String path = current.getPath() == null ? "" : current.getPath();
-                if (!TextUtils.isEmpty(path) && path.equals(targetPath)) return;
-                // 目标是站点首页时，302 可能落到 /index.html 等不同路径；只要离开原首页路径就认为已到目标。
-                if (targetPath.equals(homePath) && !TextUtils.isEmpty(path) && !path.equals(homePath)) return;
-            } catch (Throwable ignored) {
-            }
+            if (isTargetPage(controller.getCurrentUrl(), target, siteHome)) return;
             try {
                 Thread.sleep(200L);
             } catch (InterruptedException e) {
@@ -630,6 +763,44 @@ public final class WebHomeHiddenResolver {
         }
         SpiderDebug.log("webhome-page", "target page wait timeout target=%s current=%s",
                 target, controller.getCurrentUrl());
+    }
+
+    /** 空关键词模式：等到目标页自身 onPageFinished，保证全量结果来自渲染完成的页面。 */
+    private static boolean awaitTargetPageFinished(HomeWebController controller, String target, String siteHome, long timeoutMs) {
+        if (controller == null || TextUtils.isEmpty(target)) return false;
+        long end = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < end) {
+            String current = controller.getCurrentUrl();
+            if (isTargetPage(current, target, siteHome) && controller.isPageFinished(current)) return true;
+            try {
+                Thread.sleep(200L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isTargetPage(String currentUrl, String target, String siteHome) {
+        if (TextUtils.isEmpty(currentUrl) || TextUtils.isEmpty(target)) return false;
+        try {
+            android.net.Uri targetUri = android.net.Uri.parse(target);
+            String targetPath = targetUri.getPath() == null ? "" : targetUri.getPath();
+            String homePath = "";
+            try {
+                android.net.Uri site = android.net.Uri.parse(siteHome);
+                homePath = site.getPath() == null ? "" : site.getPath();
+            } catch (Throwable ignored) {
+            }
+            android.net.Uri current = android.net.Uri.parse(currentUrl);
+            String path = current.getPath() == null ? "" : current.getPath();
+            if (!TextUtils.isEmpty(path) && path.equals(targetPath)) return true;
+            // 目标是站点首页时，302 可能落到 /index.html 等不同路径；只要离开原首页路径就认为已到目标。
+            return targetPath.equals(homePath) && !TextUtils.isEmpty(path) && !path.equals(homePath);
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static String shortUrl(String url) {

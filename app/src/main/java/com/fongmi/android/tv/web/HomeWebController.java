@@ -136,11 +136,11 @@ public class HomeWebController {
     private String documentStartKey;
     private String defaultUserAgent;
     private volatile boolean hiddenInstance;
-    private volatile boolean hiddenOnlyM3u8;
     private volatile String pendingHiddenUrl;
     private String homePage;
     private String homeIdentity;
     private volatile String lastPageUrl;
+    private volatile String finishedPageUrl;
     private final Set<String> sniffedUrls = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final java.util.List<SniffedMedia> sniffedMedia = new java.util.concurrent.CopyOnWriteArrayList<>();
     private WebHomeRawAdapter rawAdapter;
@@ -570,13 +570,8 @@ public class HomeWebController {
      * 进程重启后网页里的脚本解析器没了，靠这个实例把同一套解析链路重新跑起来。
      */
     public boolean loadHidden(Site site, String url) {
-        return loadHidden(site, url, false);
-    }
-
-    public boolean loadHidden(Site site, String url, boolean onlyM3u8) {
         if (site == null || !site.hasHomePage() || TextUtils.isEmpty(url)) return false;
         hiddenInstance = true;
-        hiddenOnlyM3u8 = onlyM3u8;
         WebHomeTarget target = WebHomeTarget.resolve(site);
         if (target == null) return false;
         if (!loadResolved(site, target, WebThemeRoute.EMPTY, true)) return false;
@@ -976,6 +971,11 @@ public class HomeWebController {
 
     public void evaluate(String script, ValueCallback<String> callback) {
         webView.post(() -> webView.evaluateJavascript(script, callback));
+    }
+
+    /** 当前这个地址的页面加载是否已经触发 onPageFinished。 */
+    public boolean isPageFinished(String url) {
+        return !TextUtils.isEmpty(url) && TextUtils.equals(url, finishedPageUrl);
     }
 
     /** 当前 WebView 实际停留的地址；隐藏实例抓页面时用它补 &lt;base&gt;。 */
@@ -1730,6 +1730,7 @@ public class HomeWebController {
                         currentTarget, url, WebThemeRuntimeDiagnostics.Reason.NONE, 0);
                 listener.onWebRequest("PAGE", safeLogUrl(url), true);
                 lastPageUrl = url;
+                finishedPageUrl = null;
                 lastViewportKey = "";
                 injectedExtensions.clear();
                 markDocumentStartInjected();
@@ -1763,6 +1764,7 @@ public class HomeWebController {
                 }
                 loadTimeoutRecoveries = 0;
                 lastPageUrl = url;
+                finishedPageUrl = url;
                 if (hiddenInstance) loadPendingHiddenNow(view, url);
                 injectSdk();
                 focusWebView("page-finished");
@@ -2030,8 +2032,7 @@ public class HomeWebController {
     private void pushSniffedMedia(String url, String method, Map<String, String> requestHeaders) {
         if (!Setting.isWebHomeSniffer()) return;
         if (TextUtils.isEmpty(url) || !Sniffer.isVideoFormat(url)) return;
-        // 隐藏嗅探本来就只认 m3u8 时，广告页/入口页的 mp4 不进队列，避免列表被广告污染。
-        if (hiddenInstance && hiddenOnlyM3u8 && !url.matches("(?i).*\\.m3u8([?#].*)?$")) return;
+        // 先按请求排队，关键词命中在读取队列时判断；避免在拦截阶段漏掉随后才能判断的媒体。
         if (!sniffedUrls.add(url)) return;
         Map<String, String> storedHeaders = new HashMap<>();
         if (requestHeaders != null) {

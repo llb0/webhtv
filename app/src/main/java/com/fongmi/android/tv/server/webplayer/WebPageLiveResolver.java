@@ -16,6 +16,7 @@ import android.view.Gravity;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 
+import com.fongmi.android.tv.web.MediaKeywordFilter;
 import com.github.catvod.crawler.SpiderDebug;
 
 import java.io.ByteArrayInputStream;
@@ -63,17 +64,14 @@ final class WebPageLiveResolver {
         return resolve(context, target, timeoutMs, siteKey, false);
     }
 
-    /** onlyM3u8=true 时只截 m3u8，后台 /sniff 不被广告 mp4 抢先。 */
+    /** 旧布尔入口：true 等价于 m3u8 关键词。 */
     static Map<String, String> resolve(Context context, String target, long timeoutMs, String siteKey, boolean onlyM3u8) throws Exception {
-        return resolve(context, target, timeoutMs, siteKey, onlyM3u8, false);
+        return resolve(context, target, timeoutMs, siteKey, onlyM3u8 ? "m3u8" : "", false);
     }
 
-    /**
-     * useOverlay=true：App 在后台时把无窗口 WebView 挂到 1px 悬浮窗里。
-     * 窗口本身 VISIBLE，播放器才会初始化；页面 viewport 仍按真实尺寸 layout。
-     */
+    /** 关键词过滤：空值不限制，# 分隔多个关键词，! 开头为排除项，先排除再匹配。 */
     static Map<String, String> resolve(Context context, String target, long timeoutMs, String siteKey,
-            boolean onlyM3u8, boolean useOverlay) throws Exception {
+            String mediaFilter, boolean useOverlay) throws Exception {
         if (useOverlay && !hasOverlayPermission(context)) throw new IllegalStateException("OVERLAY_PERMISSION_REQUIRED");
         String page = pageUrl(target);
         if (!page.startsWith("http")) throw new IllegalArgumentException("webview 频道地址无效");
@@ -102,7 +100,7 @@ final class WebPageLiveResolver {
                     public WebResourceResponse shouldInterceptRequest(WebView webView, WebResourceRequest request) {
                         String url = request == null || request.getUrl() == null ? "" : request.getUrl().toString();
                         String candidate = mediaCandidate(url);
-                        if (onlyM3u8 && !isM3u8(candidate)) candidate = "";
+                        if (!MediaKeywordFilter.matches(candidate, mediaFilter)) candidate = "";
                         if (!candidate.isEmpty() && media.compareAndSet(null, candidate)) {
                             url = candidate;
                             SpiderDebug.log(TAG, "captured %s", shorten(url));
@@ -118,12 +116,7 @@ final class WebPageLiveResolver {
                     public void onPageFinished(WebView webView, String url) {
                         // 有些页面把播放地址放在脚本变量里、或用 fetch 拉 JSON，请求拦截不一定命中，
                         // 页面加载完再从资源时间线里捞一遍。
-                        webView.evaluateJavascript(
-                                "(function(){var r=performance.getEntriesByType('resource')||[];"
-                                        + "var u=r.map(function(e){return e.name}).filter(function(n){"
-                                        + "return " + (onlyM3u8 ? "/\\.m3u8(\\?|$)/i" : "/\\.(m3u8|flv|mp4|ts)(\\?|$)/i") + ".test(n)});"
-                                        + "return u.length?u[0]:''})()",
-                                value -> {
+                        webView.evaluateJavascript(timelineScript(mediaFilter), value -> {
                                     String found = unquote(value);
                                     if (!found.isEmpty() && media.compareAndSet(null, found)) {
                                         SpiderDebug.log(TAG, "found in timeline %s", shorten(found));
@@ -182,24 +175,6 @@ final class WebPageLiveResolver {
         return headers;
     }
 
-    /**
-     * 从一次页面请求里取真正的媒体地址。
-     *
-     * <p>不能只看整条 URL 里有没有 .m3u8：CCTV 会先发一条播放统计
-     * {@code p.data.cctv.com/play.1.3?...gokey=...streamUrl%3D...index.m3u8...}，
-     * 媒体地址是参数值而不是请求路径，整串匹配会把统计接口当成直播源截走。
-     * 这里只看路径后缀；路径不是媒体时，再从查询参数里的 streamUrl 取真实地址。
-     */
-    private static boolean isM3u8(String url) {
-        if (url == null || url.isEmpty()) return false;
-        try {
-            String path = android.net.Uri.parse(url).getPath();
-            return path != null && path.toLowerCase(Locale.ROOT).endsWith(".m3u8");
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
     private static String mediaCandidate(String url) {
         if (url == null || url.isEmpty()) return "";
         try {
@@ -246,6 +221,18 @@ final class WebPageLiveResolver {
 
     private static String shorten(String url) {
         return url.length() <= 80 ? url : url.substring(0, 80) + "…";
+    }
+
+    private static String timelineScript(String mediaFilter) {
+        String filter = new com.google.gson.JsonPrimitive(MediaKeywordFilter.normalize(mediaFilter)).toString();
+        return "(function(){var r=performance.getEntriesByType('resource')||[];var f=" + filter + ";"
+                + "var parts=f?f.split('#').map(function(x){return x.trim().toLowerCase()}).filter(Boolean):[];"
+                + "var u=r.map(function(e){return e.name}).filter(function(n){"
+                + "if(!/\\.(m3u8|flv|mp4|ts)(\\?|$)/i.test(n))return false;"
+                + "if(!parts.length)return true;var l=n.toLowerCase(),i,p,x,has=false;"
+                + "for(i=0;i<parts.length;i++){p=parts[i];if(p.charAt(0)==='!'){x=p.slice(1).trim();if(x&&l.indexOf(x)>=0)return false;}}"
+                + "for(i=0;i<parts.length;i++){p=parts[i];if(p.charAt(0)==='!')continue;has=true;if(l.indexOf(p)>=0)return true;}"
+                + "return !has;});return u.length?u[0]:''})()";
     }
 
     static boolean hasOverlayPermission(Context context) {
