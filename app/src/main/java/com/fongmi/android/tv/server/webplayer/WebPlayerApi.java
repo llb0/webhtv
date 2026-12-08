@@ -1153,7 +1153,7 @@ public class WebPlayerApi implements Process {
                 + "return null;}"
                 // 只上报不阻断时，站点自己的 click/pointerdown 处理器仍会执行 location.href 或 window.open；
                 // 这里必须在 window 捕获阶段同时阻断默认行为和事件传播，广告才真正拦得住。
-                "function blockNav(e){try{e.preventDefault();}catch(x){}try{e.stopPropagation();}catch(x){}try{if(e.stopImmediatePropagation)e.stopImmediatePropagation();}catch(x){}}"
+                + "function blockNav(e){try{e.preventDefault();}catch(x){}try{e.stopPropagation();}catch(x){}try{if(e.stopImmediatePropagation)e.stopImmediatePropagation();}catch(x){}}"
                 + "function navEvent(e){if(e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;var u=linkOf(e);if(!u)return;reportVisit(u);blockNav(e);}"
                 + "window.addEventListener('pointerdown',navEvent,true);"
                 + "window.addEventListener('mousedown',navEvent,true);"
