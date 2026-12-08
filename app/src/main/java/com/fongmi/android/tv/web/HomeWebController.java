@@ -577,7 +577,23 @@ public class HomeWebController {
         // 等站点首页/入口页加载完成后再跳目标页：两个 load 同时下发会让部分站点
         // 在入口页还没种下 Cookie 时直接返回 500。
         pendingHiddenUrl = url;
+        // 这个站点的 /enter 经常因为广告请求一直不触发 onPageFinished；
+        // 不能只靠页面回调，入口页拉起后固定再补一次目标页导航。
+        webView.postDelayed(() -> loadPendingHiddenNow(webView, webView.getUrl()), 1_800L);
         return true;
+    }
+
+    /** 隐藏实例：入口页已经可见/完成/超时前，把等待的目标页真正加载进去。 */
+    private void loadPendingHiddenNow(WebView view, String currentUrl) {
+        if (!hiddenInstance || view == null || view != webView) return;
+        if (TextUtils.isEmpty(currentUrl)) return;
+        if (!currentUrl.startsWith("http://") && !currentUrl.startsWith("https://")) return;
+        String pending = pendingHiddenUrl;
+        if (TextUtils.isEmpty(pending) || TextUtils.equals(currentUrl, pending)) return;
+        pendingHiddenUrl = null;
+        SpiderDebug.log("webhome-page", "pending target load from=%s to=%s",
+                safeLogUrl(currentUrl), safeLogUrl(pending));
+        view.post(() -> loadUrl(pending));
     }
 
     /** 隐藏实例只做抓页/解析，页面里的播放和导航不能把 App 拉起。 */
@@ -1745,18 +1761,6 @@ public class HomeWebController {
                 injectSdk();
                 focusWebView("page-finished");
                 listener.onWebReady();
-            }
-
-            /** 隐藏实例：入口页已经可见/完成时，把等待的目标页真正加载进去；不能用 onPageFinished 单点触发。 */
-            private void loadPendingHiddenNow(WebView view, String currentUrl) {
-                if (!hiddenInstance || view == null || view != webView) return;
-                if (!currentUrl.startsWith("http://") && !currentUrl.startsWith("https://")) return;
-                String pending = pendingHiddenUrl;
-                if (TextUtils.isEmpty(pending) || TextUtils.equals(currentUrl, pending)) return;
-                pendingHiddenUrl = null;
-                SpiderDebug.log("webhome-page", "pending target load from=%s to=%s",
-                        safeLogUrl(currentUrl), safeLogUrl(pending));
-                view.post(() -> loadUrl(pending));
             }
 
             @Override

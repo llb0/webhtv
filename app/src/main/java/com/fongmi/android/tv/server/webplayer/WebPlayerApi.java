@@ -1154,11 +1154,23 @@ public class WebPlayerApi implements Process {
                 // 只上报不阻断时，站点自己的 click/pointerdown 处理器仍会执行 location.href 或 window.open；
                 // 这里必须在 window 捕获阶段同时阻断默认行为和事件传播，广告才真正拦得住。
                 + "function blockNav(e){try{e.preventDefault();}catch(x){}try{e.stopPropagation();}catch(x){}try{if(e.stopImmediatePropagation)e.stopImmediatePropagation();}catch(x){}}"
-                + "function navEvent(e){if(e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;var u=linkOf(e);if(!u)return;reportVisit(u);blockNav(e);}"
-                + "window.addEventListener('pointerdown',navEvent,true);"
-                + "window.addEventListener('mousedown',navEvent,true);"
-                + "window.addEventListener('mouseup',navEvent,true);"
-                + "window.addEventListener('click',navEvent,true);" +
+                // 不能一按下就上报：手机上手指按到链接后滑动列表，父容器会立刻当单击切页。
+                // 先记录候选链接，移动超过 8px 或超过 800ms 就取消；短按松手才上报并阻断。
+                + "var navDown=null,lastNavAt=0,lastNavMoved=false;"
+                + "function navStart(e){if(e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;var u=linkOf(e);if(!u)return;lastNavMoved=false;navDown={u:u,x:e.clientX,y:e.clientY,t:Date.now(),id:e.pointerId};}"
+                + "function navMove(e){if(!navDown)return;if(navDown.id!==undefined&&e.pointerId!==undefined&&navDown.id!==e.pointerId)return;"
+                + "if(Math.abs(e.clientX-navDown.x)>8||Math.abs(e.clientY-navDown.y)>8){navDown.moved=true;lastNavMoved=true;}}"
+                + "function navEnd(e){if(!navDown)return;var d=navDown;navDown=null;"
+                + "if(d.moved||Date.now()-d.t>800){lastNavMoved=true;return;}lastNavAt=Date.now();lastNavMoved=false;reportVisit(d.u);blockNav(e);}"
+                + "function navCancel(){if(navDown)lastNavMoved=true;navDown=null;}"
+                + "function navClick(e){if(e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;"
+                + "if(Date.now()-lastNavAt<500){blockNav(e);return;}if(lastNavMoved){lastNavMoved=false;blockNav(e);return;}"
+                + "var u=linkOf(e);if(!u)return;reportVisit(u);blockNav(e);}"
+                + "window.addEventListener('pointerdown',navStart,true);"
+                + "window.addEventListener('pointermove',navMove,true);"
+                + "window.addEventListener('pointerup',navEnd,true);"
+                + "window.addEventListener('pointercancel',navCancel,true);"
+                + "window.addEventListener('click',navClick,true);" +
                 // 站点脚本不经过点击事件、直接 window.open 外站时，事件捕获也拦不到；
                 // 这里在页面脚本执行前替换 window.open，跨域目标只上报并返回 null。
                 "function sameHost(u){var b=hostOf(current()),t=hostOf(u);return !b||!t||t===b||t.slice(-(b.length+1))==='.'+b;}"

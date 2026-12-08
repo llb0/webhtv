@@ -1367,6 +1367,10 @@
             // 会把 document.baseURI 报上来，父页面只更新当前地址，不再重新设 src。
             var loaded = String(data.url || '');
             if (!/^https?:/i.test(loaded) || webHomeAdPage(loaded)) return;
+            // 入口页 /enter 的 loaded 消息可能晚于真实播放页到达；此时不能把
+            // 已经跳到的播放页再覆盖回入口页，否则刷新会退回上一页。
+            if (state.webhome.homePage && loaded === state.webhome.homePage
+                && state.webhome.pageUrl && state.webhome.pageUrl !== state.webhome.homePage) return;
             // 外层页面可能是首页，详情在它内嵌的 iframe 里；已有内嵌页地址时
             // 不能被“外层首页”覆盖；但外层真的跳到了详情页，仍要更新。
             if (state.webhome.frameUrl && loaded === state.webhome.homePage) return;
