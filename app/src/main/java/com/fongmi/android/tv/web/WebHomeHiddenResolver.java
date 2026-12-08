@@ -520,8 +520,6 @@ public final class WebHomeHiddenResolver {
                 SpiderDebug.log("webhome-page", "no activity, use headless site=%s page=%s", site.getKey(), pageUrl);
                 return WebHomeHeadlessCapture.capture(site, pageUrl);
             }
-            final boolean onlyM3u8 = payload == null || !payload.has("onlyM3u8")
-                    || payload.get("onlyM3u8").getAsBoolean();
             final Waiter waiter = new Waiter();
             CompletableFuture<HomeWebController> setup = new CompletableFuture<>();
             App.post(() -> {
