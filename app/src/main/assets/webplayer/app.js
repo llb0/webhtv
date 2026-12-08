@@ -23,6 +23,7 @@
         engine: null, group: null, groups: null, index: 0, item: null, liveCtx: null, autoMuted: false,
         unmuteTried: false, bannerKind: '', progressTimer: null, progressMark: null,
         pendingSeek: 0, wantFullscreen: false, titleLines: 0, handoff: 'ask', lastProbe: null, fallbackView: null, hlsNativeTried: false,
+        introApplied: false, outroHandled: false, introSeconds: 0, outroSeconds: 0,
         webPageProbe: null,
         configKey: localStorage.getItem('webplayer.configKey') || '',
         configName: localStorage.getItem('webplayer.configName') || '',
@@ -101,6 +102,8 @@
         btnRotate: document.getElementById('btnRotate'),
         btnLink: document.getElementById('btnLink'),
         btnEpisodes: document.getElementById('btnEpisodes'),
+        btnIntro: document.getElementById('btnIntro'),
+        btnOutro: document.getElementById('btnOutro'),
         episodeSheet: document.getElementById('episodeSheet'),
         epSheetLines: document.getElementById('epSheetLines'),
         epSheetList: document.getElementById('epSheetList'),
@@ -183,7 +186,7 @@
         return {
             autoFullscreen: true, searchScope: 'current', webhomeOnlyM3u8: true,
             osd: { res: true, time: true, progress: true },
-            playOrder: ['play', 'episodes', 'prev', 'next', 'speed', 'full', 'link', 'rotate'],
+            playOrder: ['play', 'episodes', 'prev', 'next', 'speed', 'full', 'link', 'rotate', 'intro', 'outro'],
             playHidden: [],
             homeOrder: ['site', 'search', 'home', 'live', 'file', 'smb', 'history', 'favorites', 'settings'],
             homeHidden: [],
@@ -204,6 +207,7 @@
             });
         }
         if (!settings.playOrder || !settings.playOrder.length) settings.playOrder = defaultSettings().playOrder;
+        ['intro', 'outro'].forEach(function (key) { if (settings.playOrder.indexOf(key) < 0) settings.playOrder.push(key); });
         settings.playOrder = settings.playOrder.filter(function (key) { return key !== 'osd'; });
         settings.playHidden = (settings.playHidden || []).filter(function (key) { return key !== 'osd'; });
         if (!settings.homeOrder || !settings.homeOrder.length) settings.homeOrder = defaultSettings().homeOrder;
@@ -256,7 +260,7 @@
     }
 
     var HOME_BUTTONS = { home: 'btnHome', search: 'searchForm', live: 'btnLive', file: 'btnFile', smb: 'btnSmb', history: 'btnHistory', favorites: 'btnFavorites', site: 'sitePick', settings: 'btnSettings' };
-    var PLAY_BUTTONS = { play: 'btnPlay', episodes: 'btnEpisodes', prev: 'btnPrev', next: 'btnNext', speed: 'speedSelect', full: 'btnFull', link: 'btnLink', rotate: 'btnRotate' };
+    var PLAY_BUTTONS = { play: 'btnPlay', episodes: 'btnEpisodes', prev: 'btnPrev', next: 'btnNext', speed: 'speedSelect', full: 'btnFull', link: 'btnLink', rotate: 'btnRotate', intro: 'btnIntro', outro: 'btnOutro' };
 
     function applyLayout() {
         var i, key, node;
@@ -319,7 +323,7 @@
         document.getElementById('setOsdTime').checked = !!settings.osd.time;
         document.getElementById('setOsdProgress').checked = !!settings.osd.progress;
         fillSearchScopes();
-        var playLabels = { play: '播放/暂停', episodes: '选集', prev: '上一集', next: '下一集', speed: '倍速', full: '全屏', link: '链接', rotate: '旋转' };
+        var playLabels = { play: '播放/暂停', episodes: '选集', prev: '上一集', next: '下一集', speed: '倍速', full: '全屏', link: '链接', rotate: '旋转', intro: '设片头', outro: '设片尾' };
         var homeLabels = { home: '首页', search: '搜索框', live: '直播', file: '本地', smb: 'SMB', history: '历史', favorites: '收藏', site: '站点', settings: '设置' };
         var rebuild = function () {
             settingsList(document.getElementById('setPlayButtons'), playLabels, settings.playOrder, settings.playHidden, function () { saveSettings(); rebuild(); });
@@ -442,12 +446,71 @@
         return record;
     }
 
+    /** 每部剧自己的片头/片尾，存在历史记录里；换剧就换一组，不跟设置走。 */
+    function historyRecordOf(item) {
+        if (!item || !item.vod_id) return null;
+        var site = item.__site || state.site;
+        var list = libraryItems('history');
+        for (var i = 0; i < list.length; i++) {
+            if (list[i].vod_id === item.vod_id && list[i].__site === site) return list[i];
+        }
+        return null;
+    }
+
+    function seriesTiming(item) {
+        var record = historyRecordOf(item);
+        var intro = record ? Number(record.introSeconds) : NaN;
+        var outro = record ? Number(record.outroSeconds) : NaN;
+        if (!isFinite(intro)) intro = Number(item && item.__introSeconds) || 0;
+        if (!isFinite(outro)) outro = Number(item && item.__outroSeconds) || 0;
+        return { intro: Math.max(0, intro), outro: Math.max(0, outro) };
+    }
+
     function rememberHistory(item, extra) {
         var record = itemRecord(item, extra);
         if (!record) return;
-        var list = libraryItems('history').filter(function (one) { return !(one.vod_id === record.vod_id && one.__site === record.__site); });
+        var list = libraryItems('history');
+        for (var i = 0; i < list.length; i++) {
+            if (list[i].vod_id === record.vod_id && list[i].__site === record.__site) {
+                // 更新进度/切集时不能把已设的片头片尾冲掉。
+                if (record.introSeconds === undefined && list[i].introSeconds !== undefined) record.introSeconds = list[i].introSeconds;
+                if (record.outroSeconds === undefined && list[i].outroSeconds !== undefined) record.outroSeconds = list[i].outroSeconds;
+                list.splice(i, 1);
+                break;
+            }
+        }
         list.unshift(record);
         saveLibrary('history', list.slice(0, 200));
+    }
+
+    function saveSeriesTiming(kind) {
+        var view = topView();
+        if (!view || view.view !== 'play' || view.liveCtx || !view.item) return;
+        var current = el.video.currentTime || 0;
+        var total = el.video.duration;
+        var list = libraryItems('history');
+        var record = historyRecordOf(view.item);
+        if (!record) {
+            record = itemRecord(view.item, { position: current, duration: isFinite(total) && total > 0 ? total : 0 });
+            if (!record) return;
+            list.unshift(record);
+        }
+        var value = 0;
+        if (kind === 'intro') {
+            value = Math.round(current);
+            record.introSeconds = value;
+            view.introSeconds = value;
+            state.introSeconds = value;
+        } else {
+            value = isFinite(total) && total > 0 ? Math.round(Math.max(0, total - current)) : 0;
+            record.outroSeconds = value;
+            view.outroSeconds = value;
+            state.outroSeconds = value;
+        }
+        view.item.__introSeconds = Number(record.introSeconds) || 0;
+        view.item.__outroSeconds = Number(record.outroSeconds) || 0;
+        saveLibrary('history', list);
+        showBanner(kind === 'intro' ? ('片头已设为 ' + fmt(value)) : ('片尾已设为最后 ' + fmt(value)));
     }
 
     /** 播放中把进度写回同一条历史，不改变历史排序，也不刷整页。 */
@@ -582,6 +645,8 @@
             var item = (data.list || [])[0];
             if (!item) throw new Error('详情为空');
             item.__site = record.__site;
+            item.__introSeconds = Number(record.introSeconds) || 0;
+            item.__outroSeconds = Number(record.outroSeconds) || 0;
             var groups = parseEpisodes(item);
             if (!groups.length) throw new Error('该片没有可播放的剧集地址');
             var group = groups.filter(function (one) { return one.flag === record.groupFlag; })[0] || groups[0];
@@ -610,10 +675,12 @@
         busy(true);
         var params = { u: record.__pageUrl, site: record.__site };
         if (state.configKey) params.configKey = state.configKey;
-        request(SNIFF, params, 90000).then(function (data) {
-            var play = data && data.play;
-            if (!play) throw new Error('没有拿到 WebHome 播放数据');
-            var groups = (play.flags || []).map(function (flag, i) {
+        // 历史续播必须用“剧集”按钮的 HTML 提取，不能再用 /sniff：
+        // /sniff 只返回当前播放页的一集，历史里的多集线路会被压成单集。
+        request(EPISODES, params, 90000).then(function (data) {
+            var payload = data && data.play;
+            if (!payload) throw new Error('没有拿到 WebHome 剧集数据');
+            var groups = (payload.flags || []).map(function (flag, i) {
                 var episodes = (flag.episodes || []).map(function (ep) {
                     return {
                         name: ep.name || ('第' + (i + 1) + '集'),
@@ -627,12 +694,14 @@
             }).filter(Boolean);
             if (!groups.length) throw new Error('该片没有可播放的剧集地址');
             var item = {
-                vod_name: play.name || record.vod_name || 'WebHome',
-                vod_pic: play.pic || record.vod_pic || '',
+                vod_name: payload.name || record.vod_name || 'WebHome',
+                __introSeconds: Number(record.introSeconds) || 0,
+                __outroSeconds: Number(record.outroSeconds) || 0,
+                vod_pic: payload.pic || record.vod_pic || '',
                 vod_id: record.vod_id || '',
                 __webhome: true,
                 __webhomeGroups: groups,
-                __pageUrl: play.pageUrl || record.__pageUrl,
+                __pageUrl: payload.pageUrl || record.__pageUrl,
                 __site: record.__site
             };
             pushView({ view: 'detail', site: record.__site, item: item });
@@ -886,6 +955,9 @@
 
     /** 推送的播放页替换当前播放页，不继续压栈，避免返回键要按很多次。 */
     function finishPushedPackage(view) {
+        var timing = seriesTiming(view.item);
+        if (!view.introSeconds) view.introSeconds = timing.intro;
+        if (!view.outroSeconds) view.outroSeconds = timing.outro;
         // WebHome 播放包不会经过普通 play() 的 history 写入，必须在这里补一条，
         // 否则历史页只有站源播放，网页 WebHome 播放完全不可见。
         rememberHistory(view.item, {
@@ -1843,7 +1915,8 @@
                 pageUrl: ep.pageUrl || item.__pageUrl || '',
                 title: ep.name || '',
                 fullTitle: (item.vod_name || '') + (ep.name ? ' - ' + ep.name : ''),
-                seekTo: Number(opts.seekTo) || 0
+                seekTo: Number(opts.seekTo) || 0,
+                introSeconds: seriesTiming(item).intro, outroSeconds: seriesTiming(item).outro
             };
             rememberHistory(item, {
                 position: wo.seekTo, duration: 0, groupFlag: group.flag || '',
@@ -1887,7 +1960,8 @@
                 view: 'play', item: item, group: group, index: index, ep: ep,
                 target: target, headers: pickHeaders(data.header || data.headers), drm: data.drm || null,
                 title: ep.name || '', fullTitle: (item.vod_name || '') + (ep.name ? ' - ' + ep.name : ''),
-                seekTo: Number(opts.seekTo) || 0
+                seekTo: Number(opts.seekTo) || 0,
+                introSeconds: seriesTiming(item).intro, outroSeconds: seriesTiming(item).outro
             };
             rememberHistory(item, {
                 position: view.seekTo, duration: 0, groupFlag: group.flag || '',
@@ -1937,6 +2011,8 @@
         state.item = view.item;
         state.liveCtx = view.liveCtx || null;
         state.pendingSeek = Number(view.seekTo) || 0;
+        state.introSeconds = Number(view.introSeconds) || 0;
+        state.outroSeconds = Number(view.outroSeconds) || 0;
         applyOsdItems();
         renderPlayerEpisodes();
         startVideo(view);
@@ -2758,6 +2834,8 @@
 
     function startVideo(view) {
         destroyEngine();
+        state.introApplied = false;
+        state.outroHandled = false;
         updateOsdProgress();
         hideFallback();
         state.fallbackView = view;
@@ -3298,7 +3376,30 @@
             try { el.video.currentTime = Math.min(state.pendingSeek, Math.max(0, el.video.duration - 1)); } catch (e) { }
             state.pendingSeek = 0;
         }
+        // 片头：只在起播时跳一次；续播进度已经超过片头时不动用户位置。
+        if (!state.introApplied && Number(state.introSeconds) > 0
+                && isFinite(el.video.duration) && el.video.duration > Number(state.introSeconds) + 1
+                && el.video.currentTime > 0.1 && el.video.currentTime < Number(state.introSeconds)) {
+            state.introApplied = true;
+            try { el.video.currentTime = Number(state.introSeconds); } catch (e) { }
+        }
+        // 片尾：到达本剧设定点直接切下一集（没有下一集则允许正常播完）。
+        if (Number(state.outroSeconds) > 0 && !state.outroHandled
+                && isFinite(el.video.duration) && el.video.duration > Number(state.outroSeconds) + 1
+                && el.video.currentTime >= el.video.duration - Number(state.outroSeconds)) {
+            state.outroHandled = true;
+            var next = state.index + 1;
+            var list = state.liveCtx ? [] : (state.group ? state.group.episodes : []);
+            if (next < list.length) switchEpisode(next);
+        }
         updateHistoryProgress();
+    });
+    // 播完自动下一集；片尾已提前切集时 outroHandled 会拦住重复触发。
+    el.video.addEventListener('ended', function () {
+        var view = topView();
+        if (!view || view.view !== 'play' || view.liveCtx) return;
+        var list = view.group && view.group.episodes ? view.group.episodes : [];
+        if (view.index + 1 < list.length) switchEpisode(view.index + 1);
     });
     function handlePlaying() {
         markStarted();
@@ -4064,6 +4165,8 @@
         el.episodeSheet.hidden = !el.episodeSheet.hidden;
         renderEpisodeSheet();
     };
+    el.btnIntro.onclick = function () { saveSeriesTiming('intro'); };
+    el.btnOutro.onclick = function () { saveSeriesTiming('outro'); };
     document.getElementById('epSheetClose').onclick = function () { el.episodeSheet.hidden = true; };
 
     state.speed = Number(localStorage.getItem('webplayer.speed')) || 1;

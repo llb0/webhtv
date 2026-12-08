@@ -14,6 +14,7 @@ import com.fongmi.android.tv.smb.SmbCredentialStore;
 import com.fongmi.android.tv.server.impl.Process;
 import com.fongmi.android.tv.web.HeaderPolicy;
 import com.fongmi.android.tv.web.WebHomeHiddenResolver;
+import com.fongmi.android.tv.web.WebHomeLanding;
 import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.net.OkHttp;
 import com.github.catvod.utils.Asset;
@@ -74,6 +75,9 @@ public class WebPlayerApi implements Process {
     /** WebHome 前端按钮：只对用户当前页面做一次内置嗅探，不再逐页代理。 */
     private static final String SNIFF = PATH + "/sniff";
     /** WebHome 前端“剧集”按钮：只用上一版 HTML 剧集提取，不解析媒体。 */
+    /** 同一站点只探一次网关 cookie，避免每个页面都去抓根路径。 */
+    private static final java.util.Set<String> GATEWAY_SEEDED = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     private static final String EPISODES = PATH + "/episodes";
     /** 临时 HTML 页面本身，使用随机 pageId 作为能力凭证，不依赖浏览器 Cookie。 */
     private static final String HOME_VIEW = PATH + "/home/view";
@@ -424,6 +428,49 @@ public class WebPlayerApi implements Process {
                 groups.put(flag, episodes);
             }
         }
+        // 有些站点的选集不是 <ul>，而是 div/a 平铺，或者链接由脚本拼出来。
+        // 这里补一次“同片 ID + 播放页路径”的锚点提取；仍然按线路分组，
+        // 只收同一部片的集号，避免把推荐位/上一集/下一集当剧集。
+        if (groups.isEmpty()) {
+            String pageKey = pageKey(pageUrl);
+            java.util.regex.Matcher anchors = java.util.regex.Pattern.compile(
+                    "(?is)<a\\s+[^>]*href\\s*=\\s*([\"'])(.*?)\\1[^>]*>(.*?)</a>").matcher(html);
+            int anchorIndex = 0;
+            String baseHost = hostOf(pageUrl);
+            while (anchors.find() && anchorIndex < 10000) {
+                anchorIndex++;
+                String href = htmlDecode(anchors.group(2));
+                String tag = anchors.group(0);
+                String title = attr(tag, "title");
+                String name = cleanEpisodeName(TextUtils.isEmpty(title)
+                        ? htmlDecode(anchors.group(3).replaceAll("(?is)<[^>]+>", " ")).replaceAll("\\s+", " ").trim()
+                        : title);
+                if (TextUtils.isEmpty(href) || TextUtils.isEmpty(name) || badEpisodeName(name)) continue;
+                String absolute;
+                try {
+                    absolute = new java.net.URL(new java.net.URL(pageUrl), href).toString();
+                } catch (Throwable e) {
+                    continue;
+                }
+                if (!absolute.startsWith("http") || !sameHostText(baseHost, hostOf(absolute))) continue;
+                if (!isEpisodePath(absolute)) continue;
+                if (!TextUtils.isEmpty(pageKey) && !absolute.contains(pageKey)) continue;
+                String flag = groupName(html, anchors.start(), tabNames, 0);
+                JsonArray episodes = groups.get(flag);
+                if (episodes == null) {
+                    episodes = new JsonArray();
+                    groups.put(flag, episodes);
+                }
+                boolean duplicate = false;
+                for (int i = 0; i < episodes.size(); i++) {
+                    if (TextUtils.equals(Json.safeString(episodes.get(i).getAsJsonObject(), "pageUrl"), absolute)) {
+                        duplicate = true;
+                        break;
+                    }
+                }
+                if (!duplicate) episodes.add(episode(absolute, name, false, flag));
+            }
+        }
         if (groups.isEmpty()) {
             addEpisode(result, pageUrl, "当前页", true, "WebHome");
             return result;
@@ -572,6 +619,17 @@ public class WebPlayerApi implements Process {
         return !TextUtils.isEmpty(a) && a.equalsIgnoreCase(b);
     }
 
+    /** 详情页/播放页链接里用来识别同一部片的数字 ID，例如 /view/50774.html。 */
+    private String pageKey(String url) {
+        try {
+            String path = android.net.Uri.parse(url).getPath();
+            java.util.regex.Matcher matcher = java.util.regex.Pattern.compile("(\\d{3,})").matcher(path == null ? "" : path);
+            return matcher.find() ? matcher.group(1) : "";
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
     private String hostOf(String url) {
         try {
             String host = android.net.Uri.parse(url).getHost();
@@ -709,6 +767,7 @@ public class WebPlayerApi implements Process {
         }
         try {
             Site site = TextUtils.isEmpty(siteKey) ? VodConfig.get().getHome() : VodConfig.get().getSite(siteKey);
+            seedGatewayCookie(page, site);
             String html = fetchPage(page, site);
             if (TextUtils.isEmpty(html) && site != null) {
                 // 播放页同样可能校验 Referer；用站点首页再取一次。
@@ -810,6 +869,7 @@ public class WebPlayerApi implements Process {
                     return jsonError(Response.Status.BAD_REQUEST, "页面地址不属于当前站点或当前页面");
                 }
             }
+            seedGatewayCookie(TextUtils.isEmpty(pageUrl) ? site.getHomePage() : pageUrl, site);
             WebHomeHiddenResolver.Page page = WebHomeHiddenResolver.capture(site, pageUrl);
             if (page == null || TextUtils.isEmpty(page.html)) {
                 SpiderDebug.log(TAG, "webhome capture empty site=%s", site.getKey());
@@ -837,6 +897,61 @@ public class WebPlayerApi implements Process {
     }
 
     /**
+     * 站点会把“继续访问”网关页用 HTTP 500 返回；内容本身是有效入口，
+     * 不能按普通错误丢掉，否则网页端刷新只会看到“页面抓取失败”。
+     */
+    private String fetchPageAllowError(String url, Site site, String referer) {
+        Request.Builder builder = new Request.Builder().url(url).get()
+                .header("User-Agent", MOBILE_UA)
+                .header("Accept-Language", "zh-CN,zh;q=0.9");
+        if (!TextUtils.isEmpty(referer)) builder.header("Referer", referer);
+        try {
+            if (site != null && site.getHeader() != null) {
+                for (Map.Entry<String, String> entry : site.getHeader().entrySet()) {
+                    if (entry.getKey() != null && entry.getValue() != null) builder.header(entry.getKey(), entry.getValue());
+                }
+            }
+            String cookie = android.webkit.CookieManager.getInstance().getCookie(url);
+            if (!TextUtils.isEmpty(cookie)) builder.header("Cookie", cookie);
+            try (okhttp3.Response upstream = OkHttp.client(15000).newCall(builder.build()).execute()) {
+                ResponseBody body = upstream.body();
+                if (body == null) return "";
+                String text = body.string();
+                SpiderDebug.log(TAG, "fetch page code=%s %s bytes=%s", upstream.code(), shortUrl(url), text.length());
+                return text;
+            }
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "fetch page allow-error failed %s: %s", shortUrl(url), e.getMessage());
+            return "";
+        }
+    }
+
+    /**
+     * 某些站的根路径 500 网关会种一个 cookie（如 x-index-auth），播放页没有它会一直 500。
+     * 这里用允许错误码的抓页读一次根路径，把网关脚本里的 cookie 写进 WebView 的 CookieManager，
+     * 后续代理页、/episodes、隐藏 WebHome 都复用这个 cookie。
+     */
+    private void seedGatewayCookie(String pageUrl, Site site) {
+        try {
+            android.net.Uri uri = android.net.Uri.parse(pageUrl);
+            String host = uri.getHost();
+            if (TextUtils.isEmpty(host) || !GATEWAY_SEEDED.add(host)) return;
+            String origin = (uri.getScheme() == null ? "https" : uri.getScheme()) + "://" + host + "/";
+            String gateway = fetchPageAllowError(origin, site, pageUrl);
+            String cookie = WebHomeLanding.gatewayCookie(gateway);
+            if (TextUtils.isEmpty(cookie)) {
+                GATEWAY_SEEDED.remove(host);
+                return;
+            }
+            android.webkit.CookieManager.getInstance().setCookie(origin, cookie);
+            android.webkit.CookieManager.getInstance().flush();
+            SpiderDebug.log(TAG, "gateway cookie seeded host=%s cookie=%s", host, cookie);
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "gateway cookie failed url=%s: %s", shortUrl(pageUrl), e.getMessage());
+        }
+    }
+
+    /**
      * 同源导航代理。iframe 不直接加载远程站点，而是每次加载本站这个地址：
      * /webplayer/home/page?p=<pageId>&u=<目标URL>
      * 这样父页面始终知道当前页是哪一个 URL，刷新和嗅探都不会退回上一次点击；
@@ -858,12 +973,28 @@ public class WebPlayerApi implements Process {
         }
         Site site = VodConfig.get().getSite(siteKey);
         SpiderDebug.log(TAG, "home proxy request site=%s page=%s", siteKey, shortUrl(target));
+        seedGatewayCookie(target, site);
         String html = fetchPage(target, site);
         if (TextUtils.isEmpty(html)) {
             // 播放页在部分站点会校验来源；失败时用站点首页作 Referer 再取一次。
             html = fetchPage(target, site, homeUrl);
             SpiderDebug.log(TAG, "home proxy retry referer site=%s page=%s ok=%s",
                     siteKey, shortUrl(target), !TextUtils.isEmpty(html));
+        }
+        if (TextUtils.isEmpty(html)) {
+            // 有的站把“继续访问”网关页用 HTTP 500 返回，先拿到 500 页面里的真实入口，
+            // 例如 location.href='/enter'，再抓这个 200 的页面。
+            String errorPage = fetchPageAllowError(target, site, homeUrl);
+            String next = WebHomeLanding.nextPage(errorPage, target);
+            if (!TextUtils.isEmpty(next)) {
+                String real = fetchPage(next, site);
+                if (TextUtils.isEmpty(real)) real = fetchPageAllowError(next, site, homeUrl);
+                if (!TextUtils.isEmpty(real)) {
+                    html = real;
+                    target = next;
+                    SpiderDebug.log(TAG, "home proxy gateway site=%s from=%s to=%s", siteKey, shortUrl(homeUrl), shortUrl(next));
+                }
+            }
         }
         if (TextUtils.isEmpty(html)) html = fetchPageViaWebHome(siteKey, target);
         if (TextUtils.isEmpty(html)) {
@@ -985,7 +1116,14 @@ public class WebPlayerApi implements Process {
                 "window.addEventListener('load',proxyFrames);" +
                 // 落地页“继续访问 / Continue / 続行 / 进入主页”不自动点，父页面永远停在入口页；
                 // 只在这种网关页自动点一次，普通列表/详情页不碰。
-                "var autoEnterDone=false;function autoEnter(){try{if(autoEnterDone)return;" +
+                // 网关页的“继续访问”是 <button name=continueBtn>，页面脚本自己写 location.href='/enter'；
+                // 在代理域里这段脚本只会跳到本站的 /enter 并把 cookie 写错域。捕获阶段拦住它，
+                // 直接把目标换算成站点真实的 /enter 地址交给父页面重新代理。
+                "document.addEventListener('click',function(e){try{var n=e.target;while(n&&n.nodeName!=='BUTTON')n=n.parentNode;" +
+                "if(!n||String(n.name||'')!=='continueBtn')return;e.preventDefault();e.stopPropagation();" +
+                "var base=current();if(!/^https?:/i.test(base))return;var u=new URL('/enter',base).href;" +
+                "parent.postMessage({__wpHome:1,type:'visited',url:u},'*');}catch(x){}},true);" +
+                                "var autoEnterDone=false;function autoEnter(){try{if(autoEnterDone)return;" +
                 "var txt=String((document.body&&document.body.innerText)||'');" +
                 "if(!(/\\/enter/i.test(location.pathname))&&!/(继续访问|进入主页|Continue to enter|Please click|続行)/i.test(txt))return;" +
                 "var es=document.querySelectorAll('a,button');" +
@@ -993,7 +1131,7 @@ public class WebPlayerApi implements Process {
                 "if(!/(继续访问|Continue|続行|进入主页)/i.test(t))continue;" +
                 "autoEnterDone=true;" +
                 "if(el.tagName==='A'&&/^https?:/i.test(el.href)){parent.postMessage({__wpHome:1,type:'visited',url:el.href},'*');}" +
-                "else{try{el.click();}catch(e){}setTimeout(function(){try{parent.postMessage({__wpHome:1,type:'visited',url:current()},'*');}catch(e){}},400);}" +
+                "else{try{el.click();}catch(e){}}" +
                 "return;}}catch(e){}}" +
                 "setTimeout(autoEnter,900);setTimeout(autoEnter,2200);" +
                 "document.addEventListener('submit',function(e){var a=e.target&&e.target.action;if(a)try{parent.postMessage({__wpHome:1,type:'visited',url:String(a)},'*');}catch(x){}},true);" +

@@ -8,10 +8,16 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** 识别"发布页/永久地址页"并取出真正的首页入口。 */
-final class WebHomeLanding {
+public final class WebHomeLanding {
 
     private static final Pattern META = Pattern.compile(
             "<meta[^>]+http-equiv\\s*=\\s*[\"']?refresh[\"']?[^>]+content\\s*=\\s*[\"']([^\"']+)[\"']",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern LOCATION = Pattern.compile(
+            "location\\.href\\s*=\\s*[\"']([^\"']+)[\"']",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern GATEWAY_COOKIE = Pattern.compile(
+            "document\\.cookie\\s*=\\s*[\"']([^\"']+)[\"']",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern ANCHOR = Pattern.compile(
             "<a\\b[^>]*href\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>(.*?)</a>",
@@ -27,7 +33,7 @@ final class WebHomeLanding {
     private WebHomeLanding() {
     }
 
-    static String nextPage(String html, String pageUrl) {
+    public static String nextPage(String html, String pageUrl) {
         if (TextUtils.isEmpty(html) || TextUtils.isEmpty(pageUrl)) return "";
 
         Matcher meta = META.matcher(html);
@@ -40,7 +46,16 @@ final class WebHomeLanding {
             }
         }
 
+        // 这类“继续访问”不是 <a>，而是按钮脚本里 location.href='/enter'；
+        // 只认带 continueBtn/继续访问标记的页面，避免误抓普通页面里的跳转脚本。
         String text = plain(html);
+        if (html.contains("continueBtn") || MARKER.matcher(text).find()) {
+            Matcher location = LOCATION.matcher(html);
+            if (location.find()) {
+                String target = resolve(pageUrl, decode(location.group(1)));
+                if (!TextUtils.isEmpty(target) && !samePage(target, pageUrl)) return target;
+            }
+        }
         if (!MARKER.matcher(text).find()) return "";
         Matcher anchor = ANCHOR.matcher(html);
         while (anchor.find()) {
@@ -51,6 +66,13 @@ final class WebHomeLanding {
             if (!TextUtils.isEmpty(target) && !samePage(target, pageUrl)) return target;
         }
         return "";
+    }
+
+    /** 网关页 <script> 里种下的 cookie，例如 x-index-auth=authed; path=/。 */
+    public static String gatewayCookie(String html) {
+        if (TextUtils.isEmpty(html)) return "";
+        Matcher matcher = GATEWAY_COOKIE.matcher(html);
+        return matcher.find() ? matcher.group(1).trim() : "";
     }
 
     private static String resolve(String base, String href) {
