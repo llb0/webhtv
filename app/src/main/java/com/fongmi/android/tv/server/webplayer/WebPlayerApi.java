@@ -94,6 +94,8 @@ public class WebPlayerApi implements Process {
     private static final String LIVE = PATH + "/live";
     /** 直播通路选择：后端探测后直接告诉前端该用直通代理还是转封装。 */
     private static final String LIVELINK = PATH + "/livelink";
+    /** webview:// 直播页：抓原始 HTML 后走临时页/同源代理，并注入 App 端直播脚本。 */
+    private static final String LIVEPAGE = PATH + "/livepage";
     /** 前端诊断日志：浏览器控制台用户看不到，转发到 App 日志里才拿得到。 */
     private static final String LOG = PATH + "/log";
     /** 网页端历史/收藏：存手机端，按令牌隔离，换浏览器或换访问 IP 不会丢。 */
@@ -166,6 +168,7 @@ public class WebPlayerApi implements Process {
             if (FILE.equals(url) || url.startsWith(FILE + "/")) return file(session);
             if (SMBFILE.equals(url) || url.startsWith(SMBFILE + "/")) return smbFile(session);
             if (LIVELINK.equals(url)) return liveLink(session);
+            if (LIVEPAGE.equals(url)) return livePage(session);
             if (LIVE.equals(url)) return live(session);
             SpiderDebug.log(TAG, "not found: %s", url);
             return Nano.error(Response.Status.NOT_FOUND, "Not found");
@@ -374,8 +377,12 @@ public class WebPlayerApi implements Process {
     }
 
     private String fetchPage(String url, Site site, String referer) {
+        return fetchPage(url, site, referer, MOBILE_UA);
+    }
+
+    private String fetchPage(String url, Site site, String referer, String userAgent) {
         Request.Builder builder = new Request.Builder().url(url).get()
-                .header("User-Agent", MOBILE_UA)
+                .header("User-Agent", TextUtils.isEmpty(userAgent) ? MOBILE_UA : userAgent)
                 .header("Accept-Language", "zh-CN,zh;q=0.9");
         if (!TextUtils.isEmpty(referer)) builder.header("Referer", referer);
         try {
@@ -1047,37 +1054,47 @@ public class WebPlayerApi implements Process {
         if (!sameHost(hostOf(target), homeUrl)) {
             return Nano.error(Response.Status.BAD_REQUEST, "目标页面不属于当前站点");
         }
-        Site site = VodConfig.get().getSite(siteKey);
-        SpiderDebug.log(TAG, "home proxy request site=%s page=%s", siteKey, shortUrl(target));
-        seedGatewayCookie(target, site);
-        String html = fetchPage(target, site);
-        if (TextUtils.isEmpty(html)) {
-            // 播放页在部分站点会校验来源；失败时用站点首页作 Referer 再取一次。
-            html = fetchPage(target, site, homeUrl);
-            SpiderDebug.log(TAG, "home proxy retry referer site=%s page=%s ok=%s",
-                    siteKey, shortUrl(target), !TextUtils.isEmpty(html));
-        }
-        if (TextUtils.isEmpty(html)) {
-            // 有的站把“继续访问”网关页用 HTTP 500 返回，先拿到 500 页面里的真实入口，
-            // 例如 location.href='/enter'，再抓这个 200 的页面。
-            String errorPage = fetchPageAllowError(target, site, homeUrl);
-            String next = WebHomeLanding.nextPage(errorPage, target);
-            if (!TextUtils.isEmpty(next)) {
-                String real = fetchPage(next, site);
-                if (TextUtils.isEmpty(real)) real = fetchPageAllowError(next, site, homeUrl);
-                if (!TextUtils.isEmpty(real)) {
-                    html = real;
-                    target = next;
-                    SpiderDebug.log(TAG, "home proxy gateway site=%s from=%s to=%s", siteKey, shortUrl(homeUrl), shortUrl(next));
+        boolean live = "live".equals(siteKey);
+        Site site = live ? null : VodConfig.get().getSite(siteKey);
+        SpiderDebug.log(TAG, "home proxy request site=%s page=%s live=%s", siteKey, shortUrl(target), live);
+        String html;
+        if (live) {
+            // 网页直播页只代理 HTML 并注入 App 端 WebViewPlayer 的直播脚本，不做任何媒体嗅探。
+            String ua = com.fongmi.android.tv.ui.custom.WebViewPlayer.desktopUserAgent();
+            html = fetchPage(target, null, "", ua);
+            if (TextUtils.isEmpty(html)) html = fetchPageAllowError(target, null, homeUrl);
+        } else {
+            seedGatewayCookie(target, site);
+            html = fetchPage(target, site);
+            if (TextUtils.isEmpty(html)) {
+                // 播放页在部分站点会校验来源；失败时用站点首页作 Referer 再取一次。
+                html = fetchPage(target, site, homeUrl);
+                SpiderDebug.log(TAG, "home proxy retry referer site=%s page=%s ok=%s",
+                        siteKey, shortUrl(target), !TextUtils.isEmpty(html));
+            }
+            if (TextUtils.isEmpty(html)) {
+                // 有的站把“继续访问”网关页用 HTTP 500 返回，先拿到 500 页面里的真实入口，
+                // 例如 location.href='/enter'，再抓这个 200 的页面。
+                String errorPage = fetchPageAllowError(target, site, homeUrl);
+                String next = WebHomeLanding.nextPage(errorPage, target);
+                if (!TextUtils.isEmpty(next)) {
+                    String real = fetchPage(next, site);
+                    if (TextUtils.isEmpty(real)) real = fetchPageAllowError(next, site, homeUrl);
+                    if (!TextUtils.isEmpty(real)) {
+                        html = real;
+                        target = next;
+                        SpiderDebug.log(TAG, "home proxy gateway site=%s from=%s to=%s", siteKey, shortUrl(homeUrl), shortUrl(next));
+                    }
                 }
             }
+            if (TextUtils.isEmpty(html)) html = fetchPageViaWebHome(siteKey, target);
         }
-        if (TextUtils.isEmpty(html)) html = fetchPageViaWebHome(siteKey, target);
         if (TextUtils.isEmpty(html)) {
             SpiderDebug.log(TAG, "home proxy failed site=%s page=%s", siteKey, shortUrl(target));
             return Nano.error(Response.Status.INTERNAL_ERROR, "页面抓取失败");
         }
-        String prepared = injectBeforeBodyEnd(prepareHomeHtml(html, target, siteKey, id), homeImageMaterializeScript());
+        String prepared = live ? prepareLiveHtml(html, target)
+                : injectBeforeBodyEnd(prepareHomeHtml(html, target, siteKey, id), homeImageMaterializeScript());
         SpiderDebug.log(TAG, "home proxy site=%s page=%s bytes=%s", siteKey, shortUrl(target), prepared.length());
         Response response = NanoHTTPD.newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", prepared);
         response.addHeader("Cache-Control", "no-store");
@@ -1114,6 +1131,32 @@ public class WebPlayerApi implements Process {
         response.addHeader("X-Frame-Options", "SAMEORIGIN");
         response.addHeader("Referrer-Policy", "no-referrer");
         return response;
+    }
+
+    /**
+     * 网页直播临时页：只做 base/CSP 清理，再原样注入 App 端 WebViewPlayer 的两段脚本。
+     * 页面自己的播放器负责取流/解密，iframe 只负责把视频铺满画面区。
+     */
+    private String prepareLiveHtml(String html, String baseUrl) {
+        String clean = html == null ? "" : html;
+        clean = clean.replaceAll("(?is)<base\\b[^>]*>", "");
+        clean = clean.replaceAll("(?is)<meta[^>]+http-equiv\\s*=\\s*[\"']?content-security-policy[\"']?[^>]*>", "");
+        String base = TextUtils.isEmpty(baseUrl) ? "" : "<base href=\"" + htmlAttr(baseUrl) + "\">";
+        String script = "<script>" + com.fongmi.android.tv.ui.custom.WebViewPlayer.fastLoadingScript()
+                + "</script><script>" + com.fongmi.android.tv.ui.custom.WebViewPlayer.unmuteVideoScript() + "</script>";
+        String injection = base + script;
+        String lower = clean.toLowerCase(Locale.ROOT);
+        int head = lower.indexOf("<head");
+        int insert;
+        if (head >= 0) {
+            int close = clean.indexOf('>', head);
+            insert = close >= 0 ? close + 1 : head;
+        } else {
+            int body = lower.indexOf("<body");
+            insert = body >= 0 ? body : 0;
+        }
+        if (insert <= 0) return injection + clean;
+        return clean.substring(0, insert) + injection + clean.substring(insert);
     }
 
     /**
@@ -2304,6 +2347,40 @@ public class WebPlayerApi implements Process {
         String target = session.getParms().get("u");
         if (TextUtils.isEmpty(target)) return Nano.error(Response.Status.BAD_REQUEST, "Missing url");
         return json(liveLinkJson(target.split("\\$")[0], headerParam(session)));
+    }
+
+    private Response livePage(IHTTPSession session) {
+        String target = session.getParms().get("u");
+        if (TextUtils.isEmpty(target) || !target.startsWith("http")) {
+            return Nano.error(Response.Status.BAD_REQUEST, "Missing url");
+        }
+        try {
+            String ua = com.fongmi.android.tv.ui.custom.WebViewPlayer.desktopUserAgent();
+            String html = fetchPage(target, null, "", ua);
+            if (TextUtils.isEmpty(html)) {
+                // 与 WebHome 同源代理一致：有些站把“继续访问”网关页用 500 返回，
+                // 先从错误页里拿到真实入口，再抓 200 页面。
+                String errorPage = fetchPageAllowError(target, null, target);
+                String next = WebHomeLanding.nextPage(errorPage, target);
+                if (!TextUtils.isEmpty(next)) {
+                    html = fetchPage(next, null, "", ua);
+                    if (!TextUtils.isEmpty(html)) target = next;
+                }
+            }
+            if (TextUtils.isEmpty(html)) return jsonError(Response.Status.INTERNAL_ERROR, "网页直播页加载失败");
+            String prepared = prepareLiveHtml(html, target);
+            String id = WebPlayerHomeStore.put(currentToken(), "live", prepared, target);
+            if (TextUtils.isEmpty(id)) return jsonError(Response.Status.INTERNAL_ERROR, "页面太大，无法生成临时页面");
+            com.google.gson.JsonObject result = new com.google.gson.JsonObject();
+            result.addProperty("pageId", id);
+            result.addProperty("pageUrl", target);
+            result.addProperty("url", HOME_VIEW + "?p=" + id);
+            SpiderDebug.log(TAG, "live page id=%s bytes=%s url=%s", id, prepared.length(), shortUrl(target));
+            return json(result.toString());
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "live page failed %s: %s", shortUrl(target), e.toString());
+            return jsonError(Response.Status.INTERNAL_ERROR, e.getMessage() == null ? "网页直播页加载失败" : e.getMessage());
+        }
     }
 
     private String liveLinkJson(String target, String headers) {

@@ -167,6 +167,20 @@ public class WebViewPlayer {
             })();
             """;
 
+    /** 网页直播页注入脚本：与 App 内 WebViewPlayer 播放 webview:// 频道时完全同一份。 */
+    public static String fastLoadingScript() {
+        return FAST_LOADING_JS;
+    }
+
+    public static String unmuteVideoScript() {
+        return UNMUTE_VIDEO_JS;
+    }
+
+    /** 与 App 内 WebViewPlayer 加载网页直播时一致的桌面 UA。 */
+    public static String desktopUserAgent() {
+        return DESKTOP_UA;
+    }
+
     private WebView activeWebView;
 
     private ViewGroup container;

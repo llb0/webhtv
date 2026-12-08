@@ -13,6 +13,8 @@
     var EPISODES = '/webplayer/episodes';
     /** WebHome 站点：后端加载过滤后的网页并返回临时页面链接。 */
     var HOME = '/webplayer/home';
+    /** webview:// 直播页：后端只抓 HTML 并注入 App 端 WebViewPlayer 的直播脚本。 */
+    var LIVEPAGE = '/webplayer/livepage';
     var STORE_KEYS = {
         settings: 'webplayer.settings', site: 'webplayer.site', speed: 'webplayer.speed',
         handoff: 'webplayer.handoff', configKey: 'webplayer.configKey', configName: 'webplayer.configName'
@@ -25,6 +27,7 @@
         pendingSeek: 0, wantFullscreen: false, titleLines: 0, handoff: 'ask', lastProbe: null, fallbackView: null, hlsNativeTried: false,
         introApplied: false, outroHandled: false, introSeconds: 0, outroSeconds: 0,
         webPageProbe: null,
+        webLive: null,
         configKey: localStorage.getItem('webplayer.configKey') || '',
         configName: localStorage.getItem('webplayer.configName') || '',
         panelMode: 'site',
@@ -77,6 +80,7 @@
         player: document.getElementById('player'),
         stage: document.getElementById('stage'),
         video: document.getElementById('video'),
+        webLiveFrame: document.getElementById('webLiveFrame'),
         playerTip: document.getElementById('playerTip'),
         playerTitle: document.getElementById('playerTitle'),
         playerLines: document.getElementById('playerLines'),
@@ -2371,9 +2375,9 @@
     }
 
     /**
-     * webview:// 频道是网页直播。先在手机端 WebView 里把页面跑一遍，
-     * 让后端截出真正的媒体直链（带 Cookie/Referer）再交给网页播放器；
-     * 解析不出来才退回“直接在浏览器打开这个网页”。
+     * webview:// 频道是网页直播。不再让手机端 WebView 嗅探媒体地址，
+     * 直接把网页放进画面区 iframe；页面自己的播放器负责取流/解密，
+     * 后端只负责抓 HTML 并注入 App 端 WebViewPlayer 的同一套直播脚本。
      */
     function openWebChannel(channel, liveCtx, replaceView) {
         var real = String(channel.url || '').replace(/^webview:\/\//i, '');
@@ -2381,28 +2385,86 @@
             showBanner('这个频道没有可直接打开的网页地址');
             return;
         }
-        log('web channel', channel.name, real.substring(0, 80));
-        showBanner('正在让手机端解析网页直播…');
-        request('/webplayer/livelink', { u: channel.url || real, h: '{}' }, 25000).then(function (data) {
-            if (!data || data.mode !== 'stream' || !data.target) {
-                log('web resolve failed', data && data.error);
-                openWebUrl(channel, real, data && data.error);
-                return;
-            }
-            log('web resolved', String(data.target).substring(0, 80));
-            var view = {
-                view: 'play', item: null, index: liveCtx ? (liveCtx.channelIndex || 0) : 0,
-                group: { flag: '', episodes: [{ name: channel.name, url: data.target }] },
-                ep: { name: channel.name, url: data.target },
-                target: data.target, headers: data.headers || {}, drm: null, title: channel.name,
-                webChannel: true, webPage: real,
-                liveCtx: liveCtx ? { liveIndex: liveCtx.liveIndex, groupIndex: liveCtx.groupIndex, channelIndex: liveCtx.channelIndex } : null
-            };
+        log('web frame channel', channel.name, real.substring(0, 80));
+        var view = {
+            view: 'play', item: null, index: liveCtx ? (liveCtx.channelIndex || 0) : 0,
+            group: { flag: '', episodes: [{ name: channel.name, url: real }] },
+            ep: { name: channel.name, url: real },
+            target: real, headers: {}, drm: null, title: channel.name,
+            webChannel: true, webPage: real, webFrame: true,
+            liveCtx: liveCtx ? { liveIndex: liveCtx.liveIndex, groupIndex: liveCtx.groupIndex, channelIndex: liveCtx.channelIndex } : null
+        };
+        hideBanner();
+        finishPlayerView(view, replaceView);
+    }
+
+    /** 打开网页直播 iframe：只占 stage 画面区，控制栏/工具栏仍是网页播放器自己的。 */
+    function showWebLiveFrame(view) {
+        destroyEngine();
+        state.webLive = view;
+        el.video.pause();
+        el.video.removeAttribute('src');
+        try { el.video.load(); } catch (e) { }
+        el.video.style.display = 'none';
+        el.webLiveFrame.hidden = false;
+        el.webLiveFrame.onload = bindWebLiveFrame;
+        if (view.frameUrl) {
+            el.webLiveFrame.src = view.frameUrl;
+            return;
+        }
+        // 换频道时先把上一页停掉，避免旧页面声音/画面继续留在 iframe 里。
+        el.webLiveFrame.src = 'about:blank';
+        showBanner('正在加载网页直播…');
+        request(LIVEPAGE, { u: view.webPage }, 60000).then(function (data) {
+            if (!data || !data.url) throw new Error('后端没有返回网页直播地址');
+            if (state.webLive !== view || topView() !== view) return;
+            view.frameUrl = data.url;
+            view.pageId = data.pageId || '';
+            el.webLiveFrame.src = data.url;
             hideBanner();
-            finishPlayerView(view, replaceView);
         }).catch(function (e) {
-            openWebUrl(channel, real, e && e.message);
+            if (state.webLive !== view) return;
+            var message = (e && e.message) || '网页直播加载失败';
+            log('web frame load failed', message);
+            el.webLiveFrame.hidden = true;
+            showBanner(message);
         });
+    }
+
+    function hideWebLiveFrame() {
+        if (!el.webLiveFrame) return;
+        state.webLive = null;
+        el.webLiveFrame.hidden = true;
+        el.webLiveFrame.onload = null;
+        try { el.webLiveFrame.src = 'about:blank'; } catch (e) { }
+        el.video.style.display = '';
+    }
+
+    /**
+     * iframe 与首页同源（/webplayer/home/view），因此父页面能直接监听它的双击和按下，
+     * 不需要再塞 WebHome 的 postMessage 桥。双击走 stage 全屏，控制栏仍由父层绘制。
+     */
+    function bindWebLiveFrame() {
+        try {
+            var doc = el.webLiveFrame.contentDocument;
+            if (!doc || doc.__wpLiveBound) return;
+            doc.__wpLiveBound = 1;
+            doc.addEventListener('dblclick', function (e) {
+                e.preventDefault();
+                e.stopPropagation();
+                showCtrl();
+                toggleFullscreen();
+            }, true);
+            doc.addEventListener('pointerdown', function () { showCtrl(); }, true);
+        } catch (e) { }
+    }
+
+    /** 工具栏播放键控制 iframe 页面里的第一个 video；页面自己的按钮仍然可用。 */
+    function webLiveVideo() {
+        try {
+            var doc = el.webLiveFrame.contentDocument;
+            return doc && doc.querySelector('video');
+        } catch (e) { return null; }
     }
 
     function openWebUrl(channel, real, reason) {
@@ -2994,6 +3056,13 @@
     }
 
     function startVideo(view) {
+        if (view && view.webFrame) {
+            state.introApplied = false;
+            state.outroHandled = false;
+            showWebLiveFrame(view);
+            return;
+        }
+        hideWebLiveFrame();
         destroyEngine();
         state.introApplied = false;
         state.outroHandled = false;
@@ -3621,6 +3690,15 @@
     };
 
     el.btnPlay.onclick = function () {
+        if (state.webLive) {
+            var webVideo = webLiveVideo();
+            if (webVideo) {
+                if (webVideo.paused) webVideo.play().catch(function () { });
+                else webVideo.pause();
+            }
+            showCtrl();
+            return;
+        }
         if (el.video.paused) el.video.play().catch(function () { });
         else el.video.pause();
         showCtrl();
@@ -3982,6 +4060,7 @@
     };
 
     function closePlayer() {
+        hideWebLiveFrame();
         destroyEngine();
         hideFallback();
         showBanner('');
