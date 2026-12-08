@@ -1134,7 +1134,7 @@ public class WebPlayerApi implements Process {
                 "else{try{el.click();}catch(e){}}" +
                 "return;}}catch(e){}}" +
                 "setTimeout(autoEnter,900);setTimeout(autoEnter,2200);" +
-                "document.addEventListener('submit',function(e){var a=e.target&&e.target.action;if(a)try{parent.postMessage({__wpHome:1,type:'visited',url:String(a)},'*');}catch(x){}},true);" +
+                "document.addEventListener('submit',function(e){var a=e.target&&e.target.action;if(!a)return;reportVisit(String(a));blockNav(e);},true);" +
                 // window 捕获阶段先于页面内的 clickGuard。站点经常在 document 捕获里先
                 // preventDefault/stopPropagation，再自己 location.href；不能在 click 里看
                 // defaultPrevented 就放弃上报，否则父容器永远不知道点了哪个链接。
@@ -1143,19 +1143,28 @@ public class WebPlayerApi implements Process {
                 + "function linkOf(e){var n=e.target;"
                 + "while(n&&n.nodeType===1){"
                 + "var raw='';try{raw=n.getAttribute('href')||n.getAttribute('data-href')||n.getAttribute('data-url')||n.getAttribute('formaction')||'';}catch(x){}"
-                + "if(!raw){var oc='';try{oc=n.getAttribute('onclick')||n.getAttribute('onmousedown')||'';}catch(x){}"
-                + "var m=oc.match(/(?:location\\.href|location|window\\.open)\\s*[=:]\\s*['\"]([^'\"]+)['\"]/i);if(m)raw=m[1];}"
+                // href 本身是 javascript:void(0) / # 时，真正的地址在 onclick/onmousedown 里；
+                // 必须解析 window.open('...') 和 location.href='...'，否则广告弹窗会漏拦。
+                + "if(raw&&/^javascript:/i.test(raw)){var js=raw.replace(/^javascript:/i,'');var jm=js.match(/(?:window\\.open\\s*\\(\\s*|(?:location\\.href|location)\\s*[=:]\\s*)['\"]([^'\"]+)['\"]/i);raw=jm?jm[1]:'';}"
+                + "if(!raw||raw==='#'){var oc='';try{oc=n.getAttribute('onclick')||n.getAttribute('onmousedown')||'';}catch(x){}"
+                + "var m=oc.match(/(?:window\\.open\\s*\\(\\s*|(?:location\\.href|location)\\s*[=:]\\s*)['\"]([^'\"]+)['\"]/i);raw=m?m[1]:'';}"
                 + "if(raw){var u='';try{u=new URL(raw,n.baseURI||location.href).href;}catch(x){}"
                 + "if(/^https?:/i.test(u))return u;}n=n.parentNode;}"
                 + "return null;}"
-                + "window.addEventListener('pointerdown',function(e){"
-                + "if(e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;var u=linkOf(e);if(u)reportVisit(u);"
-                + "},true);"
-                + "window.addEventListener('click',function(e){"
-                + "if(e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;var u=linkOf(e);if(!u)return;"
-                + "reportVisit(u);try{e.preventDefault();}catch(x){}"
-                + "},true);" +
-                "function call(method,args){return new Promise(function(resolve,reject){" +
+                // 只上报不阻断时，站点自己的 click/pointerdown 处理器仍会执行 location.href 或 window.open；
+                // 这里必须在 window 捕获阶段同时阻断默认行为和事件传播，广告才真正拦得住。
+                "function blockNav(e){try{e.preventDefault();}catch(x){}try{e.stopPropagation();}catch(x){}try{if(e.stopImmediatePropagation)e.stopImmediatePropagation();}catch(x){}}"
+                + "function navEvent(e){if(e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;var u=linkOf(e);if(!u)return;reportVisit(u);blockNav(e);}"
+                + "window.addEventListener('pointerdown',navEvent,true);"
+                + "window.addEventListener('mousedown',navEvent,true);"
+                + "window.addEventListener('mouseup',navEvent,true);"
+                + "window.addEventListener('click',navEvent,true);" +
+                // 站点脚本不经过点击事件、直接 window.open 外站时，事件捕获也拦不到；
+                // 这里在页面脚本执行前替换 window.open，跨域目标只上报并返回 null。
+                "function sameHost(u){var b=hostOf(current()),t=hostOf(u);return !b||!t||t===b||t.slice(-(b.length+1))==='.'+b;}"
+                + "var __wpOpen=window.open;window.open=function(u){try{var a=new URL(u,location.href).href;"
+                + "if(/^https?:/i.test(a)&&!sameHost(a)){reportVisit(a);return null;}}catch(x){}return __wpOpen.apply(window,arguments);};"
+                + "function call(method,args){return new Promise(function(resolve,reject){" +
                 "var id=String(++seq),timer=setTimeout(function(){delete pending[id];reject(new Error('后端没有响应'));},30000);" +
                 "pending[id]={resolve:resolve,reject:reject,timer:timer};" +
                 "try{parent.postMessage({__wpHome:1,type:'call',id:id,method:method,args:args||[]},'*');}" +

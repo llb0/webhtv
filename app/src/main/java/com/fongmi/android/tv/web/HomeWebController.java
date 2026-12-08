@@ -1715,6 +1715,14 @@ public class HomeWebController {
             }
 
             @Override
+            public void onPageCommitVisible(WebView view, String url) {
+                super.onPageCommitVisible(view, url);
+                // 这个站的广告请求一直不结束，onPageFinished 可能永远不来；
+                // 入口页 DOM 已可见就排一次目标页跳转，避免隐藏实例一直停在 /enter。
+                if (hiddenInstance) view.postDelayed(() -> loadPendingHiddenNow(view, url), 1_200L);
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 if (manifestRollbackInProgress) return;
@@ -1733,16 +1741,22 @@ public class HomeWebController {
                 }
                 loadTimeoutRecoveries = 0;
                 lastPageUrl = url;
-                if (hiddenInstance) {
-                    String pending = pendingHiddenUrl;
-                    if (!TextUtils.isEmpty(pending)) {
-                        pendingHiddenUrl = null;
-                        if (!TextUtils.equals(url, pending)) view.post(() -> loadUrl(pending));
-                    }
-                }
+                if (hiddenInstance) loadPendingHiddenNow(view, url);
                 injectSdk();
                 focusWebView("page-finished");
                 listener.onWebReady();
+            }
+
+            /** 隐藏实例：入口页已经可见/完成时，把等待的目标页真正加载进去；不能用 onPageFinished 单点触发。 */
+            private void loadPendingHiddenNow(WebView view, String currentUrl) {
+                if (!hiddenInstance || view == null || view != webView) return;
+                if (!currentUrl.startsWith("http://") && !currentUrl.startsWith("https://")) return;
+                String pending = pendingHiddenUrl;
+                if (TextUtils.isEmpty(pending) || TextUtils.equals(currentUrl, pending)) return;
+                pendingHiddenUrl = null;
+                SpiderDebug.log("webhome-page", "pending target load from=%s to=%s",
+                        safeLogUrl(currentUrl), safeLogUrl(pending));
+                view.post(() -> loadUrl(pending));
             }
 
             @Override

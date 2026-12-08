@@ -1215,11 +1215,13 @@
      * 所有站点页面都通过同源导航代理加载，iframe 始终是本站地址：
      * /webplayer/home/page?p=<pageId>&u=<真实页面URL>。
      * 这样父页面能准确知道当前页，刷新/嗅探不会退回上一次点击；代理页仍不放令牌。
-     * iframe 沙箱不能加 allow-same-origin：代理页和父页面同源，站点脚本会拿到父页面权限。
+     * allow-same-origin 是页面脚本读写 localStorage/cookie 需要的，不能去掉；
+     * 但不能再给 allow-popups / allow-popups-to-escape-sandbox：站点脚本一旦拿到弹窗权限，
+     * 点击广告就会绕过父页面的跨域判断直接开新窗。顶层导航仍由 sandbox 默认禁止。
      */
     function setWebHomeFrame(url) {
         if (!el.webhomeFrame) return;
-        el.webhomeFrame.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-same-origin');
+        el.webhomeFrame.setAttribute('sandbox', 'allow-scripts allow-forms allow-same-origin');
         el.webhomeFrame.src = url;
     }
 
@@ -1380,7 +1382,7 @@
             var visited = String(data.url || '');
             if (!/^https?:/i.test(visited) || webHomeAdPage(visited)) return;
             if (!webHomeSameSite(visited)) {
-                showBanner('该链接指向站外，已拦截');
+                showBanner('该链接指向外站，已拦截');
                 return;
             }
             state.webhome.lastUrl = visited;
