@@ -136,6 +136,7 @@ public class HomeWebController {
     private String documentStartKey;
     private String defaultUserAgent;
     private volatile boolean hiddenInstance;
+    private volatile boolean hiddenOnlyM3u8;
     private volatile String pendingHiddenUrl;
     private String homePage;
     private String homeIdentity;
@@ -569,8 +570,13 @@ public class HomeWebController {
      * 进程重启后网页里的脚本解析器没了，靠这个实例把同一套解析链路重新跑起来。
      */
     public boolean loadHidden(Site site, String url) {
+        return loadHidden(site, url, false);
+    }
+
+    public boolean loadHidden(Site site, String url, boolean onlyM3u8) {
         if (site == null || !site.hasHomePage() || TextUtils.isEmpty(url)) return false;
         hiddenInstance = true;
+        hiddenOnlyM3u8 = onlyM3u8;
         WebHomeTarget target = WebHomeTarget.resolve(site);
         if (target == null) return false;
         if (!loadResolved(site, target, WebThemeRoute.EMPTY, true)) return false;
@@ -2024,6 +2030,8 @@ public class HomeWebController {
     private void pushSniffedMedia(String url, String method, Map<String, String> requestHeaders) {
         if (!Setting.isWebHomeSniffer()) return;
         if (TextUtils.isEmpty(url) || !Sniffer.isVideoFormat(url)) return;
+        // 隐藏嗅探本来就只认 m3u8 时，广告页/入口页的 mp4 不进队列，避免列表被广告污染。
+        if (hiddenInstance && hiddenOnlyM3u8 && !url.matches("(?i).*\\.m3u8([?#].*)?$")) return;
         if (!sniffedUrls.add(url)) return;
         Map<String, String> storedHeaders = new HashMap<>();
         if (requestHeaders != null) {

@@ -2,6 +2,7 @@ package com.fongmi.android.tv.web;
 
 import android.app.Activity;
 import android.text.TextUtils;
+import android.util.DisplayMetrics;
 import android.view.ViewGroup;
 import android.webkit.ValueCallback;
 import android.webkit.WebView;
@@ -128,6 +129,8 @@ public final class WebHomeHiddenResolver {
                 SpiderDebug.log("webhome-inline", "hidden resolve skip activity=%s site=%s page=%s", activity != null, site == null ? "" : site.getKey(), pageUrl);
                 return null;
             }
+            final boolean onlyM3u8 = payload == null || !payload.has("onlyM3u8")
+                    || payload.get("onlyM3u8").getAsBoolean();
             final Waiter waiter = new Waiter();
             CompletableFuture<HomeWebController> setup = new CompletableFuture<>();
             App.post(() -> {
@@ -136,8 +139,8 @@ public final class WebHomeHiddenResolver {
                     HomeWebController created = new HomeWebController(activity, webView, waiter);
                     webView.setFocusable(false);
                     webView.setFocusableInTouchMode(false);
-                    activity.addContentView(webView, new ViewGroup.LayoutParams(1, 1));
-                    if (!created.loadHidden(site, pageUrl)) throw new IllegalStateException("hidden load rejected");
+                    addHiddenWebView(activity, webView);
+                    if (!created.loadHidden(site, pageUrl, onlyM3u8)) throw new IllegalStateException("hidden load rejected");
                     setup.complete(created);
                 } catch (Throwable e) {
                     setup.completeExceptionally(e);
@@ -147,8 +150,6 @@ public final class WebHomeHiddenResolver {
             SpiderDebug.log("webhome-inline", "hidden resolve start mode=%s site=%s page=%s", mode, site.getKey(), pageUrl);
             // 只限 m3u8 时不等页面 render 完成：WebView 一开始加载就轮询内置 items()，
             // 嗅到 m3u8 立即返回，网页端不用再等整套 DOM/封面/剧集打包。
-            boolean onlyM3u8 = payload == null || !payload.has("onlyM3u8")
-                    || payload.get("onlyM3u8").getAsBoolean();
             if (onlyM3u8 && (mode == Mode.SNIFF || mode == Mode.CLICK)) {
                 JsonObject early = new JsonObject();
                 // 隐藏实例先加载站点入口/首页，再跳到目标页；必须先等目标页接管，
@@ -519,6 +520,8 @@ public final class WebHomeHiddenResolver {
                 SpiderDebug.log("webhome-page", "no activity, use headless site=%s page=%s", site.getKey(), pageUrl);
                 return WebHomeHeadlessCapture.capture(site, pageUrl);
             }
+            final boolean onlyM3u8 = payload == null || !payload.has("onlyM3u8")
+                    || payload.get("onlyM3u8").getAsBoolean();
             final Waiter waiter = new Waiter();
             CompletableFuture<HomeWebController> setup = new CompletableFuture<>();
             App.post(() -> {
@@ -527,8 +530,8 @@ public final class WebHomeHiddenResolver {
                     HomeWebController created = new HomeWebController(activity, webView, waiter);
                     webView.setFocusable(false);
                     webView.setFocusableInTouchMode(false);
-                    activity.addContentView(webView, new ViewGroup.LayoutParams(1, 1));
-                    if (!created.loadHidden(site, pageUrl)) throw new IllegalStateException("hidden load rejected");
+                    addHiddenWebView(activity, webView);
+                    if (!created.loadHidden(site, pageUrl, false)) throw new IllegalStateException("hidden load rejected");
                     setup.complete(created);
                 } catch (Throwable e) {
                     setup.completeExceptionally(e);
@@ -634,6 +637,21 @@ public final class WebHomeHiddenResolver {
     private static String shortUrl(String url) {
         if (TextUtils.isEmpty(url)) return "";
         return url.length() > 120 ? url.substring(0, 120) + "…" : url;
+    }
+
+    /**
+     * 隐藏实例不能再用 1x1 窗口：播放器脚本会按 0x0/1x1 视口判断不可播放，
+     * 结果是播放页只加载广告 mp4、根本不请求正片 m3u8。这里给它一个正常视口，
+     * 再整体移到屏幕外并降低 alpha，既不影响 UI，也让页面按真实尺寸初始化播放器。
+     */
+    private static void addHiddenWebView(Activity activity, WebView webView) {
+        DisplayMetrics dm = activity.getResources().getDisplayMetrics();
+        int width = Math.max(720, dm.widthPixels > 0 ? dm.widthPixels : 720);
+        int height = Math.max(960, dm.heightPixels > 0 ? dm.heightPixels : 960);
+        activity.addContentView(webView, new ViewGroup.LayoutParams(width, height));
+        webView.setTranslationX(-(width + 200f));
+        webView.setTranslationY(-(height + 200f));
+        webView.setAlpha(0.01f);
     }
 
     private static String first(String... values) {
