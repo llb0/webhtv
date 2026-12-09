@@ -1138,12 +1138,17 @@ public class WebPlayerApi implements Process {
         return """
 (function(){
 var P=function(t,o){try{o=o||{};o.__wpLive=1;o.type=t;parent.postMessage(o,'*')}catch(e){}};
-var st={url:String(location.href||''),top:false,topMasked:false,frame:false,frameMasked:false,referrer:String(document.referrer||'')};
+var st={url:String(location.href||''),domain:String(document.domain||''),origin:String(location.origin||''),top:false,topMasked:false,frame:false,frameMasked:false,referrer:String(document.referrer||'')};
 try{st.top=(window.top===window.self);st.frame=!!window.frameElement;}catch(e){st.error='top '+String(e);}
 try{if(!st.top){try{Object.defineProperty(window,'top',{configurable:true,get:function(){return window;}});st.topMasked=(window.top===window.self);}catch(e){st.maskError=String(e);}try{Object.defineProperty(window,'frameElement',{configurable:true,get:function(){return null;}});st.frameMasked=!window.frameElement;}catch(e){st.frameMaskError=String(e);}}}catch(e){st.maskError=String(e);}
 P('ready',st);
 window.addEventListener('error',function(e){P('error',{message:String(e.message||''),source:String(e.filename||''),line:e.lineno||0,stack:String((e.error&&e.error.stack)||'')});});
 window.addEventListener('unhandledrejection',function(e){var r=e.reason;P('error',{message:'unhandledrejection '+String((r&&(r.message||r))||''),stack:String((r&&r.stack)||'')});});
+// 父层读不到 contentDocument 时，控制栏靠这组消息接管；消息通道不受同源限制。
+document.addEventListener('dblclick',function(e){try{e.preventDefault();}catch(x){}P('dblclick',{x:e.clientX||0,y:e.clientY||0});},true);
+document.addEventListener('pointerdown',function(){P('pointerdown',{});},true);
+function state(){try{var b=document.body;var bodyText=String((b&&(b.innerText||b.textContent))||'').replace(/\\s+/g,' ').slice(0,180);P('state',{url:String(location.href||''),domain:String(document.domain||''),origin:String(location.origin||''),top:window.top===window.self,topMasked:window.top===window.self,frame:!!window.frameElement,frameMasked:!window.frameElement,videos:document.querySelectorAll('video').length,ready:document.readyState,body:!!b,text:bodyText,copyright:/版权原因|无法播放|版权/.test(bodyText)});}catch(e){P('state',{error:String(e)});}}
+setTimeout(state,1000);setTimeout(state,4000);
 var last='';function scan(){try{var vs=document.querySelectorAll('video');var v=vs[0];var sig=[vs.length,v?1:0,v?v.readyState:-1,v?v.networkState:-1,v&&v.videoWidth||0,v&&v.videoHeight||0,v?String(v.currentSrc||v.src||'').slice(0,160):''].join('|');if(sig===last)return;last=sig;P('video',{count:vs.length,ready:v?v.readyState:-1,network:v?v.networkState:-1,width:v&&v.videoWidth||0,height:v&&v.videoHeight||0,src:v?String(v.currentSrc||v.src||''):'',paused:v?!!v.paused:true,body:!!document.body,doc:document.readyState});}catch(e){P('error',{message:'scan '+String(e)});}}
 setInterval(scan,700);window.addEventListener('load',scan);setTimeout(scan,300);
 setTimeout(function(){var v=document.querySelector('video');P('novideo',{url:String(location.href||''),video:!!v,ready:document.readyState,body:!!document.body});},9000);

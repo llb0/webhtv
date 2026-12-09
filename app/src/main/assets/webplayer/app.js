@@ -2635,6 +2635,8 @@
         if (!view || !el.webLiveFrame || event.source !== el.webLiveFrame.contentWindow) return;
         var text = 'web live page type=' + (data.type || '?')
                 + ' url=' + diagUrl(data.url || '')
+                + ' domain=' + String(data.domain || '')
+                + ' origin=' + String(data.origin || '')
                 + ' top=' + (data.top === true ? 1 : 0)
                 + ' masked=' + (data.topMasked === true ? 1 : 0)
                 + ' frame=' + (data.frame === true ? 1 : 0)
@@ -2649,10 +2651,24 @@
                     + ' paused=' + (data.paused === true ? 1 : 0) + ' src=' + diagUrl(data.src || '')
                     + ' doc=' + (data.doc || '');
         }
+        if (data.type === 'state') {
+            text += ' videos=' + (data.videos || 0) + ' ready=' + (data.ready || '')
+                    + ' body=' + (data.body === true ? 1 : 0) + ' copyright=' + (data.copyright === true ? 1 : 0)
+                    + ' text=' + String(data.text || '').slice(0, 180);
+        }
         if (data.type === 'novideo') {
             text += ' video=' + (data.video === true ? 1 : 0) + ' ready=' + (data.ready || '') + ' body=' + (data.body === true ? 1 : 0);
         }
         remoteLog(text.slice(0, 1500));
+        if (data.type === 'dblclick') {
+            showCtrl();
+            toggleFullscreen();
+            return;
+        }
+        if (data.type === 'pointerdown') {
+            showCtrl();
+            return;
+        }
         if (data.type === 'error') showBanner('网页直播页面报错：' + String(data.message || '未知错误'));
         if (data.type === 'novideo' && data.video !== true) webLiveFallback(view, '页面 9 秒内没有 video');
     }
