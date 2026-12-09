@@ -1093,7 +1093,7 @@ public class WebPlayerApi implements Process {
             SpiderDebug.log(TAG, "home proxy failed site=%s page=%s", siteKey, shortUrl(target));
             return Nano.error(Response.Status.INTERNAL_ERROR, "页面抓取失败");
         }
-        String prepared = live ? prepareLiveHtml(html, target)
+        String prepared = live ? prepareLiveHtml(html, target, false)
                 : injectBeforeBodyEnd(prepareHomeHtml(html, target, siteKey, id), homeImageMaterializeScript());
         SpiderDebug.log(TAG, "home proxy site=%s page=%s bytes=%s", siteKey, shortUrl(target), prepared.length());
         Response response = NanoHTTPD.newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", prepared);
@@ -1133,17 +1133,37 @@ public class WebPlayerApi implements Process {
         return response;
     }
 
+    /** iframe 内诊断：把页面报错、iframe 检测结果、video 状态回传父页面。 */
+    private String liveDiagnosticScript() {
+        return """
+(function(){
+var P=function(t,o){try{o=o||{};o.__wpLive=1;o.type=t;parent.postMessage(o,'*')}catch(e){}};
+var st={url:String(location.href||''),top:false,topMasked:false,frame:false,frameMasked:false,referrer:String(document.referrer||'')};
+try{st.top=(window.top===window.self);st.frame=!!window.frameElement;}catch(e){st.error='top '+String(e);}
+try{if(!st.top){try{Object.defineProperty(window,'top',{configurable:true,get:function(){return window;}});st.topMasked=(window.top===window.self);}catch(e){st.maskError=String(e);}try{Object.defineProperty(window,'frameElement',{configurable:true,get:function(){return null;}});st.frameMasked=!window.frameElement;}catch(e){st.frameMaskError=String(e);}}}catch(e){st.maskError=String(e);}
+P('ready',st);
+window.addEventListener('error',function(e){P('error',{message:String(e.message||''),source:String(e.filename||''),line:e.lineno||0,stack:String((e.error&&e.error.stack)||'')});});
+window.addEventListener('unhandledrejection',function(e){var r=e.reason;P('error',{message:'unhandledrejection '+String((r&&(r.message||r))||''),stack:String((r&&r.stack)||'')});});
+var last='';function scan(){try{var vs=document.querySelectorAll('video');var v=vs[0];var sig=[vs.length,v?1:0,v?v.readyState:-1,v?v.networkState:-1,v&&v.videoWidth||0,v&&v.videoHeight||0,v?String(v.currentSrc||v.src||'').slice(0,160):''].join('|');if(sig===last)return;last=sig;P('video',{count:vs.length,ready:v?v.readyState:-1,network:v?v.networkState:-1,width:v&&v.videoWidth||0,height:v&&v.videoHeight||0,src:v?String(v.currentSrc||v.src||''):'',paused:v?!!v.paused:true,body:!!document.body,doc:document.readyState});}catch(e){P('error',{message:'scan '+String(e)});}}
+setInterval(scan,700);window.addEventListener('load',scan);setTimeout(scan,300);
+setTimeout(function(){var v=document.querySelector('video');P('novideo',{url:String(location.href||''),video:!!v,ready:document.readyState,body:!!document.body});},9000);
+})();
+""";
+    }
+
     /**
      * 网页直播临时页：只做 base/CSP 清理，再原样注入 App 端 WebViewPlayer 的两段脚本。
      * 页面自己的播放器负责取流/解密，iframe 只负责把视频铺满画面区。
      */
-    private String prepareLiveHtml(String html, String baseUrl) {
+    private String prepareLiveHtml(String html, String baseUrl, boolean plain) {
         String clean = html == null ? "" : html;
         clean = clean.replaceAll("(?is)<base\\b[^>]*>", "");
         clean = clean.replaceAll("(?is)<meta[^>]+http-equiv\\s*=\\s*[\"']?content-security-policy[\"']?[^>]*>", "");
         String base = TextUtils.isEmpty(baseUrl) ? "" : "<base href=\"" + htmlAttr(baseUrl) + "\">";
-        String script = "<script>" + com.fongmi.android.tv.ui.custom.WebViewPlayer.fastLoadingScript()
-                + "</script><script>" + com.fongmi.android.tv.ui.custom.WebViewPlayer.unmuteVideoScript() + "</script>";
+        // 先注入诊断脚本，保证站点脚本执行前就能抓到 iframe 检测结果和页面错误。
+        String script = "<script>" + liveDiagnosticScript() + "</script>";
+        if (!plain) script += "<script>" + com.fongmi.android.tv.ui.custom.WebViewPlayer.fastLoadingScript() + "</script>";
+        script += "<script>" + com.fongmi.android.tv.ui.custom.WebViewPlayer.unmuteVideoScript() + "</script>";
         String injection = base + script;
         String lower = clean.toLowerCase(Locale.ROOT);
         int head = lower.indexOf("<head");
@@ -2355,8 +2375,28 @@ public class WebPlayerApi implements Process {
             return Nano.error(Response.Status.BAD_REQUEST, "Missing url");
         }
         try {
+            boolean plain = "1".equals(session.getParms().get("plain"));
+            boolean render = "1".equals(session.getParms().get("render"));
+            SpiderDebug.log(TAG, "live page request url=%s plain=%s render=%s",
+                    shortUrl(target), plain, render);
             String ua = com.fongmi.android.tv.ui.custom.WebViewPlayer.desktopUserAgent();
-            String html = fetchPage(target, null, "", ua);
+            String html = "";
+            WebLivePageRenderer.Result rendered = null;
+            if (render) {
+                // 后台预渲染：先让页面自己的 JS 跑一遍，逼出 video/DOM，再交给 iframe。
+                rendered = WebLivePageRenderer.render(App.get(), target, 20_000L);
+                if (rendered != null && !TextUtils.isEmpty(rendered.html)) {
+                    html = rendered.html;
+                    if (!TextUtils.isEmpty(rendered.url)) target = rendered.url;
+                    SpiderDebug.log(TAG, "live page render ok mode=%s videos=%s ready=%s src=%s bytes=%s",
+                            rendered.mode, rendered.videos, rendered.ready,
+                            shortUrl(rendered.src), html.length());
+                } else {
+                    SpiderDebug.log(TAG, "live page render empty error=%s",
+                            rendered == null ? "null" : rendered.error);
+                }
+            }
+            if (TextUtils.isEmpty(html)) html = fetchPage(target, null, "", ua);
             if (TextUtils.isEmpty(html)) {
                 // 与 WebHome 同源代理一致：有些站把“继续访问”网关页用 500 返回，
                 // 先从错误页里拿到真实入口，再抓 200 页面。
@@ -2368,14 +2408,26 @@ public class WebPlayerApi implements Process {
                 }
             }
             if (TextUtils.isEmpty(html)) return jsonError(Response.Status.INTERNAL_ERROR, "网页直播页加载失败");
-            String prepared = prepareLiveHtml(html, target);
+            String prepared = prepareLiveHtml(html, target, plain);
             String id = WebPlayerHomeStore.put(currentToken(), "live", prepared, target);
             if (TextUtils.isEmpty(id)) return jsonError(Response.Status.INTERNAL_ERROR, "页面太大，无法生成临时页面");
             com.google.gson.JsonObject result = new com.google.gson.JsonObject();
             result.addProperty("pageId", id);
             result.addProperty("pageUrl", target);
             result.addProperty("url", HOME_VIEW + "?p=" + id);
-            SpiderDebug.log(TAG, "live page id=%s bytes=%s url=%s", id, prepared.length(), shortUrl(target));
+            result.addProperty("render", render ? 1 : 0);
+            if (rendered != null) {
+                result.addProperty("renderMode", rendered.mode);
+                result.addProperty("renderVideos", rendered.videos);
+                result.addProperty("renderReady", rendered.ready);
+                result.addProperty("renderNetwork", rendered.network);
+                result.addProperty("renderWidth", rendered.width);
+                result.addProperty("renderHeight", rendered.height);
+                result.addProperty("renderSrc", rendered.src == null ? "" : rendered.src);
+                result.addProperty("renderError", rendered.error == null ? "" : rendered.error);
+            }
+            SpiderDebug.log(TAG, "live page id=%s bytes=%s render=%s url=%s",
+                    id, prepared.length(), render, shortUrl(target));
             return json(result.toString());
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "live page failed %s: %s", shortUrl(target), e.toString());

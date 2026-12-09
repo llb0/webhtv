@@ -27,7 +27,7 @@
         pendingSeek: 0, wantFullscreen: false, titleLines: 0, handoff: 'ask', lastProbe: null, fallbackView: null, hlsNativeTried: false,
         introApplied: false, outroHandled: false, introSeconds: 0, outroSeconds: 0,
         webPageProbe: null,
-        webLive: null,
+        webLive: null, webLiveTimers: [],
         configKey: localStorage.getItem('webplayer.configKey') || '',
         configName: localStorage.getItem('webplayer.configName') || '',
         panelMode: 'site',
@@ -1555,6 +1555,7 @@
     }
 
     window.addEventListener('message', onWebHomeMessage);
+    window.addEventListener('message', onWebLiveMessage);
 
     /**
      * 嗅探按钮：把前端记录的当前页面地址交给手机端，由手机端 WebView 解析媒体。
@@ -2401,38 +2402,63 @@
     /** 打开网页直播 iframe：只占 stage 画面区，控制栏/工具栏仍是网页播放器自己的。 */
     function showWebLiveFrame(view) {
         destroyEngine();
+        clearWebLiveTimers();
         state.webLive = view;
         el.video.pause();
         el.video.removeAttribute('src');
         try { el.video.load(); } catch (e) { }
         el.video.style.display = 'none';
         el.webLiveFrame.hidden = false;
-        el.webLiveFrame.onload = bindWebLiveFrame;
+        // about:blank 的 onload 不代表真实页面，不能让它触发 10 秒无 video 的误判。
+        el.webLiveFrame.onload = null;
+        remoteLog('web live start page=' + diagUrl(view.webPage)
+                + ' plain=' + (view.webLivePlain ? 1 : 0) + ' retry=' + (view.webLiveRetried ? 1 : 0)
+                + ' render=' + (view.webLiveRendered ? 1 : 0));
         if (view.frameUrl) {
+            remoteLog('web live reuse frame url=' + diagUrl(view.frameUrl));
+            el.webLiveFrame.onload = function () { bindWebLiveFrame(view); };
             el.webLiveFrame.src = view.frameUrl;
             return;
         }
         // 换频道时先把上一页停掉，避免旧页面声音/画面继续留在 iframe 里。
         el.webLiveFrame.src = 'about:blank';
         showBanner('正在加载网页直播…');
-        request(LIVEPAGE, { u: view.webPage }, 60000).then(function (data) {
+        request(LIVEPAGE, { u: view.webPage, plain: view.webLivePlain ? 1 : 0,
+            render: view.webLiveRendered ? 1 : 0 }, 60000).then(function (data) {
             if (!data || !data.url) throw new Error('后端没有返回网页直播地址');
             if (state.webLive !== view || topView() !== view) return;
             view.frameUrl = data.url;
             view.pageId = data.pageId || '';
+            remoteLog('web live page id=' + (view.pageId || '-') + ' url=' + diagUrl(data.url)
+                    + ' pageUrl=' + diagUrl(data.pageUrl || view.webPage)
+                    + ' render=' + (data.render || 0) + ' mode=' + (data.renderMode || '-')
+                    + ' videos=' + (data.renderVideos || 0) + ' ready=' + (data.renderReady || 0)
+                    + ' src=' + diagUrl(data.renderSrc || '') + ' error=' + (data.renderError || ''));
+            el.webLiveFrame.onload = function () { bindWebLiveFrame(view); };
             el.webLiveFrame.src = data.url;
             hideBanner();
         }).catch(function (e) {
             if (state.webLive !== view) return;
             var message = (e && e.message) || '网页直播加载失败';
+            remoteLog('web live page failed ' + message + ' stack=' + String((e && e.stack) || ''));
             log('web frame load failed', message);
+            if (!view.webLiveRendered) {
+                startWebLiveRender(view, message);
+                return;
+            }
             el.webLiveFrame.hidden = true;
             showBanner(message);
         });
     }
 
+    function clearWebLiveTimers() {
+        state.webLiveTimers.forEach(function (timer) { clearTimeout(timer); });
+        state.webLiveTimers = [];
+    }
+
     function hideWebLiveFrame() {
         if (!el.webLiveFrame) return;
+        clearWebLiveTimers();
         state.webLive = null;
         el.webLiveFrame.hidden = true;
         el.webLiveFrame.onload = null;
@@ -2440,23 +2466,177 @@
         el.video.style.display = '';
     }
 
-    /**
-     * iframe 与首页同源（/webplayer/home/view），因此父页面能直接监听它的双击和按下，
-     * 不需要再塞 WebHome 的 postMessage 桥。双击走 stage 全屏，控制栏仍由父层绘制。
-     */
-    function bindWebLiveFrame() {
+    /** iframe 内状态快照：父层能读 contentDocument 时才有值，跨域时返回 error。 */
+    function webLiveSnapshot() {
+        var out = { frameHidden: el.webLiveFrame.hidden, doc: 'missing' };
+        try {
+            var rect = el.webLiveFrame.getBoundingClientRect();
+            out.width = Math.round(rect.width);
+            out.height = Math.round(rect.height);
+        } catch (e) { out.rectError = String(e); }
         try {
             var doc = el.webLiveFrame.contentDocument;
-            if (!doc || doc.__wpLiveBound) return;
-            doc.__wpLiveBound = 1;
-            doc.addEventListener('dblclick', function (e) {
-                e.preventDefault();
-                e.stopPropagation();
-                showCtrl();
-                toggleFullscreen();
-            }, true);
-            doc.addEventListener('pointerdown', function () { showCtrl(); }, true);
-        } catch (e) { }
+            if (!doc) { out.doc = 'null'; return out; }
+            var view = doc.defaultView;
+            out.doc = 'ok';
+            out.ready = doc.readyState;
+            out.href = diagUrl(doc.location && doc.location.href);
+            out.top = !!(view && view.top === view.self);
+            var videos = doc.querySelectorAll('video');
+            out.videos = videos.length;
+            if (videos.length) {
+                var video = videos[0];
+                out.videoReady = video.readyState;
+                out.videoNetwork = video.networkState;
+                out.videoWidth = video.videoWidth || 0;
+                out.videoHeight = video.videoHeight || 0;
+                out.videoPaused = !!video.paused;
+                out.videoSrc = diagUrl(video.currentSrc || video.src || '');
+            }
+        } catch (e) { out.doc = 'cross-origin'; out.error = String(e); }
+        return out;
+    }
+
+    /** 记录 iframe 的关键状态；无 video 到最后一次检查时走精简注入重试。 */
+    function scheduleWebLiveCheck(view, delay, final) {
+        state.webLiveTimers.push(setTimeout(function () {
+            if (state.webLive !== view || topView() !== view) return;
+            var snap = webLiveSnapshot();
+            remoteLog('web live check ' + delay + 'ms final=' + (final ? 1 : 0) + ' ' + JSON.stringify(snap));
+            if (snap.doc === 'cross-origin') {
+                remoteLog('web live cross-origin page=' + diagUrl(view.webPage));
+                showBanner('网页直播已跳到站外，父层无法绑定控制栏');
+                return;
+            }
+            if (final && snap.videos === 0) webLiveFallback(view, '10 秒内页面没有 video');
+        }, delay));
+    }
+
+    /**
+     * iframe 失败分流：先换一份不注入 FastLoading 的精简页重试；
+     * 仍没有 video 就停在可诊断状态，让用户用“链接”打开原网页，不自动乱跳。
+     */
+    function webLiveFallback(view, reason) {
+        if (state.webLive !== view || topView() !== view) return;
+        remoteLog('web live fallback reason=' + reason + ' retried=' + (view.webLiveRetried ? 1 : 0)
+                + ' plain=' + (view.webLivePlain ? 1 : 0));
+        if (reason.indexOf('cross-origin') >= 0) {
+            showBanner('网页直播已跳到站外，父层无法绑定控制栏；可点“链接”打开原网页');
+            return;
+        }
+        if (!view.webLiveRetried && !view.webLivePlain) {
+            view.webLiveRetried = true;
+            view.webLivePlain = true;
+            showBanner('网页直播未出画面，已改用精简注入重试…');
+            request(LIVEPAGE, { u: view.webPage, plain: 1, render: 0 }, 60000).then(function (data) {
+                if (state.webLive !== view || topView() !== view || !data || !data.url) return;
+                view.frameUrl = data.url;
+                view.pageId = data.pageId || '';
+                remoteLog('web live plain retry id=' + (view.pageId || '-') + ' url=' + diagUrl(data.url)
+                        + ' render=' + (data.render || 0) + ' videos=' + (data.renderVideos || 0));
+                // 所有换 src 的路径都要重新挂 onload，避免初始失败后控制栏没有绑定。
+                el.webLiveFrame.onload = function () { bindWebLiveFrame(view); };
+                el.webLiveFrame.src = data.url;
+                hideBanner();
+            }).catch(function (e) {
+                remoteLog('web live plain retry failed ' + ((e && e.message) || e));
+                startWebLiveRender(view, reason);
+            });
+            return;
+        }
+        if (!view.webLiveRendered) {
+            startWebLiveRender(view, reason);
+            return;
+        }
+        showBanner('网页直播未出画面：' + reason + '；可点“链接”打开原网页');
+    }
+
+    /** 最后一次尝试：让手机端无界面 WebView 真正渲染页面，再把 DOM 交给 iframe。 */
+    function startWebLiveRender(view, reason) {
+        if (state.webLive !== view || topView() !== view || view.webLiveRenderPending) return;
+        view.webLiveRenderPending = true;
+        view.webLiveRendered = true;
+        view.webLiveRetried = true;
+        view.webLivePlain = true;
+        remoteLog('web live render retry reason=' + reason + ' page=' + diagUrl(view.webPage));
+        showBanner('网页直播未出画面，已改用后台渲染重试…');
+        request(LIVEPAGE, { u: view.webPage, plain: 1, render: 1 }, 60000).then(function (data) {
+            if (state.webLive !== view || topView() !== view || !data || !data.url) return;
+            view.frameUrl = data.url;
+            view.pageId = data.pageId || '';
+            remoteLog('web live render retry id=' + (view.pageId || '-') + ' url=' + diagUrl(data.url)
+                    + ' mode=' + (data.renderMode || '-') + ' videos=' + (data.renderVideos || 0)
+                    + ' ready=' + (data.renderReady || 0) + ' network=' + (data.renderNetwork || -1)
+                    + ' size=' + (data.renderWidth || 0) + 'x' + (data.renderHeight || 0)
+                    + ' src=' + diagUrl(data.renderSrc || '') + ' error=' + (data.renderError || ''));
+            view.webLiveRenderPending = false;
+            el.webLiveFrame.onload = function () { bindWebLiveFrame(view); };
+            el.webLiveFrame.src = data.url;
+            hideBanner();
+        }).catch(function (e) {
+            view.webLiveRenderPending = false;
+            remoteLog('web live render retry failed ' + ((e && e.message) || e));
+            showBanner('网页直播未出画面：' + reason + '；后台渲染也失败，可点“链接”打开原网页');
+        });
+    }
+
+    function bindWebLiveFrame(view) {
+        clearWebLiveTimers();
+        remoteLog('web live onload ' + JSON.stringify(webLiveSnapshot()));
+        try {
+            var doc = el.webLiveFrame.contentDocument;
+            if (!doc) {
+                remoteLog('web live contentDocument null page=' + diagUrl(view.webPage));
+                return;
+            }
+            if (!doc.__wpLiveBound) {
+                doc.__wpLiveBound = 1;
+                doc.addEventListener('dblclick', function (e) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    showCtrl();
+                    toggleFullscreen();
+                }, true);
+                doc.addEventListener('pointerdown', function () { showCtrl(); }, true);
+                remoteLog('web live bind controls ok videos=' + doc.querySelectorAll('video').length
+                        + ' ready=' + doc.readyState + ' href=' + diagUrl(doc.location && doc.location.href));
+            }
+        } catch (e) {
+            remoteLog('web live bind failed ' + ((e && e.message) || e) + ' stack=' + String((e && e.stack) || ''));
+        }
+        scheduleWebLiveCheck(view, 1500, false);
+        scheduleWebLiveCheck(view, 5000, false);
+        scheduleWebLiveCheck(view, 10000, true);
+    }
+
+    /** iframe 诊断脚本回传：页面错误、iframe 检测、video 状态都落到手机端日志。 */
+    function onWebLiveMessage(event) {
+        var data = event && event.data;
+        if (!data || data.__wpLive !== 1) return;
+        var view = state.webLive;
+        if (!view || !el.webLiveFrame || event.source !== el.webLiveFrame.contentWindow) return;
+        var text = 'web live page type=' + (data.type || '?')
+                + ' url=' + diagUrl(data.url || '')
+                + ' top=' + (data.top === true ? 1 : 0)
+                + ' masked=' + (data.topMasked === true ? 1 : 0)
+                + ' frame=' + (data.frame === true ? 1 : 0)
+                + ' frameMasked=' + (data.frameMasked === true ? 1 : 0);
+        if (data.type === 'error') {
+            text += ' message=' + String(data.message || '') + ' source=' + diagUrl(data.source || '')
+                    + ' line=' + (data.line || 0) + ' stack=' + String(data.stack || '').slice(0, 500);
+        }
+        if (data.type === 'video') {
+            text += ' count=' + (data.count || 0) + ' ready=' + (data.ready || 0)
+                    + ' network=' + (data.network || 0) + ' size=' + (data.width || 0) + 'x' + (data.height || 0)
+                    + ' paused=' + (data.paused === true ? 1 : 0) + ' src=' + diagUrl(data.src || '')
+                    + ' doc=' + (data.doc || '');
+        }
+        if (data.type === 'novideo') {
+            text += ' video=' + (data.video === true ? 1 : 0) + ' ready=' + (data.ready || '') + ' body=' + (data.body === true ? 1 : 0);
+        }
+        remoteLog(text.slice(0, 1500));
+        if (data.type === 'error') showBanner('网页直播页面报错：' + String(data.message || '未知错误'));
+        if (data.type === 'novideo' && data.video !== true) webLiveFallback(view, '页面 9 秒内没有 video');
     }
 
     /** 工具栏播放键控制 iframe 页面里的第一个 video；页面自己的按钮仍然可用。 */
