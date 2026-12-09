@@ -2479,8 +2479,14 @@
             if (!doc) { out.doc = 'null'; return out; }
             var view = doc.defaultView;
             out.doc = 'ok';
+            out.bound = !!doc.__wpLiveBound;
             out.ready = doc.readyState;
             out.href = diagUrl(doc.location && doc.location.href);
+            try {
+                var bodyText = String((doc.body && doc.body.innerText) || '').slice(0, 120);
+                out.text = bodyText;
+                out.copyright = /版权原因|无法播放|版权/.test(bodyText);
+            } catch (e) { }
             out.top = !!(view && view.top === view.self);
             var videos = doc.querySelectorAll('video');
             out.videos = videos.length;
@@ -2508,7 +2514,17 @@
                 showBanner('网页直播已跳到站外，父层无法绑定控制栏');
                 return;
             }
-            if (final && snap.videos === 0) webLiveFallback(view, '10 秒内页面没有 video');
+            // onload 时 contentDocument 可能还是 null，doc 可读后再补一次控制栏绑定。
+            if (snap.doc === 'ok' && !snap.bound) {
+                remoteLog('web live late bind doc ready=' + snap.ready);
+                bindWebLiveFrame(view);
+                return;
+            }
+            if (final && snap.doc !== 'ok') {
+                webLiveFallback(view, '10 秒内 iframe 无法读取 contentDocument');
+            } else if (final && snap.videos === 0) {
+                webLiveFallback(view, '10 秒内页面没有 video');
+            }
         }, delay));
     }
 
@@ -2583,6 +2599,11 @@
     function bindWebLiveFrame(view) {
         clearWebLiveTimers();
         remoteLog('web live onload ' + JSON.stringify(webLiveSnapshot()));
+        // 先注册检查，再尝试绑定。contentDocument 在 onload 瞬间可能还是 null，
+        // 不能因为这个瞬时状态就跳过后续 fallback。
+        scheduleWebLiveCheck(view, 1500, false);
+        scheduleWebLiveCheck(view, 5000, false);
+        scheduleWebLiveCheck(view, 10000, true);
         try {
             var doc = el.webLiveFrame.contentDocument;
             if (!doc) {
@@ -2604,9 +2625,6 @@
         } catch (e) {
             remoteLog('web live bind failed ' + ((e && e.message) || e) + ' stack=' + String((e && e.stack) || ''));
         }
-        scheduleWebLiveCheck(view, 1500, false);
-        scheduleWebLiveCheck(view, 5000, false);
-        scheduleWebLiveCheck(view, 10000, true);
     }
 
     /** iframe 诊断脚本回传：页面错误、iframe 检测、video 状态都落到手机端日志。 */
