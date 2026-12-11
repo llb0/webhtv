@@ -72,6 +72,9 @@ public final class ReaderEpub {
             if (html == null) return "";
             String body = extractBody(html);
             if (body == null || body.trim().isEmpty()) body = html;
+            // 章节标题由阅读器顶部单独显示，正文里再留一遍会重复。
+            String withoutHeading = HEADING_TAG.matcher(body).replaceFirst("");
+            if (!withoutHeading.trim().isEmpty()) body = withoutHeading;
             // 相对路径图片在阅读器内没有可解析的基址，去掉 img 避免显示破图。
             return IMG.matcher(body).replaceAll(" ");
         }
