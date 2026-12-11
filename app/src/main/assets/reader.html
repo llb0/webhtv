@@ -944,14 +944,10 @@ var fontSize = parseInt(getSet('novel_fontSize', '18'), 10);
 /** 重排分页并保持当前阅读页（调节排版设置时使用，避免跳回开头） */
 function reflowKeepPage(){
     if(!pageMode){ applyAllSettings(); return; }
-    var keep = currentPage;
+    // 先记段落序号再重排，字号变大/变小后仍落在同一段，而不是同一页码。
+    var keepAnchor = currentAnchorIndex();
     renderContent();
-    if(pages.length > 0){
-        currentPage = Math.min(keep, pages.length - 1);
-        qsa('.page').forEach(function(pg, i){ pg.classList.toggle('active', i === currentPage); });
-        updatePageInfo();
-        reportProgress();
-    }
+    if(pages.length > 0) restoreAnchor(keepAnchor);
 }
 function applyFontSize(){
     fontSize = Math.max(14, Math.min(48, fontSize));
@@ -2794,14 +2790,24 @@ function anchorEls(){
     return document.querySelectorAll('#reader img');
 }
 function anchorTotal(){
-    if(pageMode) return pages.length;
+    // 小说统一用段落序号做锚点：分页只是渲染方式，换字号/换模式后仍能定位同一段。
     if(DATA.kind === 1) return novelBlocks().length;
+    if(pageMode) return pages.length;
     if(DATA.kind === 3) return pdfDoc ? pdfDoc.numPages : anchorEls().length;
     return (DATA.images || []).length;
 }
 var lastAnchorIndex = 0;
 function currentAnchorIndex(){
-    if(pageMode) return currentPage;
+    if(pageMode){
+        if(DATA.kind === 1 && pages.length > 0){
+            var first = pages[Math.max(0, Math.min(currentPage, pages.length - 1))].querySelector('p');
+            var blocks = novelBlocks();
+            if(first){
+                for(var i = 0; i < blocks.length; i++) if(blocks[i] === first) return lastAnchorIndex = i;
+            }
+        }
+        return currentPage;
+    }
     if(DATA.kind === 2 && comicMode === 'h') return comicCur;
     var scrolled = window.scrollY || window.pageYOffset || 0;
     if(scrolled <= 0) return lastAnchorIndex = 0;
@@ -2891,7 +2897,18 @@ function restoreScrollPercent(p){
 function restoreAnchor(index){
     if(pageMode){
         if(pages.length === 0){ setTimeout(function(){ restoreAnchor(index); }, 100); return; }
-        var pi = Math.max(0, Math.min(pages.length - 1, Math.round(index || 0)));
+        var pi = 0;
+        if(DATA.kind === 1){
+            var blocks = novelBlocks();
+            var target = blocks.length ? blocks[Math.max(0, Math.min(blocks.length - 1, Math.round(index || 0)))] : null;
+            if(target){
+                for(var i = 0; i < pages.length; i++){
+                    if(pages[i] === target || pages[i].contains(target)){ pi = i; break; }
+                }
+            }
+        } else {
+            pi = Math.max(0, Math.min(pages.length - 1, Math.round(index || 0)));
+        }
         currentPage = pi;
         qsa('.page').forEach(function(pg, i){ pg.classList.toggle('active', i === pi); });
         restoringPage = false;
