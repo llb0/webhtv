@@ -22,6 +22,8 @@ public class ReaderBook {
     public int lastAnchor;
     public int lastTotal;
     public List<ReaderChapter> chapters = new ArrayList<>();
+    /** EPUB 每个章节对应的 zip 条目路径；其他格式为空。 */
+    public List<String> epubEntries = new ArrayList<>();
 
     public String siteKey() {
         return "local://" + id;

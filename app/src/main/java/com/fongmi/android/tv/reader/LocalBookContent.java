@@ -21,6 +21,7 @@ public final class LocalBookContent {
     public static synchronized String chapter(ReaderBook book, int index) throws Exception {
         if (book == null || book.chapters == null || book.chapters.isEmpty()) return "";
         int safe = Math.max(0, Math.min(index, book.chapters.size() - 1));
+        if ("epub".equals(book.format)) return ReaderEpub.chapter(book, safe);
         String text = fullText(book);
         ReaderChapter chapter = book.chapters.get(safe);
         int start = Math.max(0, Math.min(chapter.start(), text.length()));

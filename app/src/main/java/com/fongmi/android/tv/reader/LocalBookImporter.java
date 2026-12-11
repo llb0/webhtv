@@ -51,8 +51,10 @@ public final class LocalBookImporter {
                 }
             } else if (lower.endsWith(".zip")) {
                 importZip(file, books, errors);
+            } else if (lower.endsWith(".epub")) {
+                books.add(ReaderEpub.parse(file));
             } else {
-                errors.add(name + "：暂只支持 TXT 或内含 TXT 的 ZIP");
+                errors.add(name + "：暂只支持 TXT、内含 TXT 的 ZIP 或 EPUB");
             }
         } catch (Exception e) {
             errors.add(name + "：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
@@ -86,9 +88,15 @@ public final class LocalBookImporter {
                     errors.add(entry.getName() + "：超过 20MB，已跳过");
                     continue;
                 }
-                byte[] bytes = readEntry(zip, entry, MAX_TEXT_BYTES);
+                byte[] bytes;
+                try {
+                    bytes = readEntry(zip, entry, MAX_TEXT_BYTES);
+                } catch (Exception e) {
+                    errors.add(entry.getName() + "：读取失败（可能加密或损坏），已跳过");
+                    continue;
+                }
                 if (bytes == null) {
-                    errors.add(entry.getName() + "：读取失败，已跳过");
+                    errors.add(entry.getName() + "：超过 20MB 或读取失败，已跳过");
                     continue;
                 }
                 String base = stripExt(new File(entry.getName()).getName());
