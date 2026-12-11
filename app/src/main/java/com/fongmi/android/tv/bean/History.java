@@ -1208,9 +1208,10 @@ public class History implements Diffable<History> {
         long position = Math.max(0, Math.min(getPosition(), duration));
         if (isLocalReader()) {
             // 本地阅读历史把 position/duration 存成「当前页/总页数」，不是视频时间。
+            // 列表宽度有限，页码/总页数容易截断，只保留百分比。
             long page = Math.max(1, Math.min(position, duration));
             long percent = Math.round(page * 100.0 / duration);
-            return page + " / " + duration + " 页 · " + percent + "%";
+            return percent + "%";
         }
         return Util.timeMs(position) + " / " + Util.timeMs(duration);
     }

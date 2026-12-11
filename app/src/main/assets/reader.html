@@ -217,10 +217,11 @@ body { background:var(--bg); color:var(--fg); }
 /* ===== 底部状态栏（字数/自动阅读/时间） ===== */
 .reading-status-bar {
     position:fixed; left:0; right:0; bottom:0; z-index:905; display:flex; align-items:center;
-    padding:2px 16px 4px; font-size:10px; color:var(--fg); opacity:0.55;
-    transform:translateY(120%); transition:transform 0.28s cubic-bezier(0.2,0.8,0.2,1); pointer-events:none;
+    padding:2px 16px calc(4px + env(safe-area-inset-bottom, 0px));
+    font-size:11px; color:var(--fg); opacity:0.65; cursor:pointer;
+    pointer-events:auto; -webkit-tap-highlight-color:transparent;
 }
-.reading-status-bar.show { transform:translateY(0); }
+body.ui-visible .reading-status-bar { bottom:92px; }
 .reading-status-bar .status-chapter { flex:1; min-width:0; overflow:hidden; margin:0 12px; text-align:center; }
 .reading-status-bar .status-chapter-text { display:inline-block; white-space:nowrap; will-change:transform; }
 .reading-status-bar .status-chapter-text.marquee { animation:statusMarquee linear infinite; }
@@ -461,10 +462,6 @@ body.comic-active .chapter-drawer .drawer-tab-content { color:var(--reader-color
 .page-viewport .page p {
     text-indent:2em; margin:0 0 0.5em; font-size:18px; line-height:1.9; color:var(--fg);
     word-break:break-all; font-family:var(--reader-font);
-}
-.page-viewport .page .page-num {
-    position:absolute; bottom:12px; left:0; right:0; text-align:center;
-    font-size:11px; color:var(--fg); opacity:0.4;
 }
 /* 仿真卷角：翻开的页角折痕阴影 */
 .curl-fold {
@@ -806,17 +803,17 @@ function showToast(msg){
 var uiVisible = false;
 function showUI(){
     uiVisible = true;
+    document.body.classList.add('ui-visible');
     $('topBar').classList.add('show');
     $('bottomBar').classList.add('show');
-    $('readingStatusBar').classList.add('show');
     closeAllPanels();
     updateStatusBar();
 }
 function hideUI(){
     uiVisible = false;
+    document.body.classList.remove('ui-visible');
     $('topBar').classList.remove('show');
     $('bottomBar').classList.remove('show');
-    $('readingStatusBar').classList.remove('show');
     closeAllPanels();
 }
 function toggleUI(){ if(uiVisible) hideUI(); else showUI(); }
@@ -1111,6 +1108,11 @@ function updateStatusBar(){
 }
 setInterval(updateReadTime, 1000);
 initBattery();
+/* 常驻底栏本身是目录入口：点进度/电量区域直接打开目录抽屉，正文点击逻辑不变。 */
+$('readingStatusBar').addEventListener('click', function(e){
+    e.stopPropagation();
+    openDrawer('chapter');
+});
 
 /* ---------- 正文点击（中间呼出/左右翻页） ---------- */
 var swipeConsumed = false;   // 本次触摸已作为滑动翻页处理，抑制随后触发的 click
@@ -1280,12 +1282,8 @@ function renderPaged(){
         splitBlock(block, i);
     }
 
-    // 页码是绝对定位，不参与上面的高度测量
+    // 页码统一由常驻底栏显示，页内不再生成旧页码，避免两套页码重复。
     for(var g = 0; g < pages.length; g++){
-        var num = document.createElement('div');
-        num.className = 'page-num';
-        num.textContent = (g + 1) + ' / ' + pages.length;
-        pages[g].appendChild(num);
         pages[g].style.visibility = '';
         pages[g].style.display = '';
         pages[g].classList.toggle('active', g === 0);
@@ -2455,7 +2453,6 @@ function setComicActive(on){
     if(on){
         $('topBar').classList.remove('show');
         $('bottomBar').classList.remove('show');
-        $('readingStatusBar').classList.remove('show');
         $('comicBottomBar').classList.add('show');
         closeAllPanels();
     } else {
