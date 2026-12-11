@@ -3370,4 +3370,14 @@
     <string name="home_layout_native">原生</string>
     <string name="home_layout_custom">自訂</string>
     <string name="home_layout_switch_hint">回到首頁後生效</string>
+    <string name="reader_shelf_title">書架</string>
+    <string name="reader_shelf_back">返回</string>
+    <string name="reader_shelf_import">匯入</string>
+    <string name="reader_shelf_empty_title">書架還是空的</string>
+    <string name="reader_shelf_empty_desc">匯入一個 TXT，或一個內含 TXT 的 ZIP；ZIP 裡每個 TXT 會作為一本書上架。</string>
+    <string name="reader_shelf_importing">正在匯入…</string>
+    <string name="reader_shelf_import_none">沒有匯入任何書</string>
+    <string name="reader_shelf_import_result">已匯入 %1$d 本，共 %2$d 章</string>
+    <string name="reader_shelf_import_failed">匯入失敗：%1$s</string>
+    <string name="home_reader">書架</string>
 </resources>

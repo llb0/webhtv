@@ -134,7 +134,8 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
         super.onResume();
         if (mBinding.navigation.getMenu().findItem(R.id.lab).isVisible() != LabConfig.get().getNavEntry()
                 || mBinding.navigation.getMenu().findItem(R.id.following).isVisible() != FollowingSettings.isEnabled()
-                || mBinding.navigation.getMenu().findItem(R.id.smb).isVisible() != Setting.isSmbEntryEnabled()) setNavigation();
+                || mBinding.navigation.getMenu().findItem(R.id.smb).isVisible() != Setting.isSmbEntryEnabled()
+                || mBinding.navigation.getMenu().findItem(R.id.reader).isVisible() != Setting.isReaderEntryEnabled()) setNavigation();
         updateFollowingBadge();
     }
 
@@ -290,9 +291,13 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
     private void setNavigation() {
         mBinding.navigation.getMenu().findItem(R.id.vod).setVisible(true);
         mBinding.navigation.getMenu().findItem(R.id.setting).setVisible(true);
-        mBinding.navigation.getMenu().findItem(R.id.lab).setVisible(LabConfig.get().getNavEntry());
+        // 底栏固定五项：影视 / 直播 / 书架 / SMB / 设置。实验室只在增强设置里打开，
+        // 关注不占底栏，避免 Material BottomNavigationView 超过 5 项后互相挤掉。
+        mBinding.navigation.getMenu().findItem(R.id.lab).setVisible(false);
         mBinding.navigation.getMenu().findItem(R.id.live).setVisible(LiveConfig.hasUrl());
-        mBinding.navigation.getMenu().findItem(R.id.following).setVisible(FollowingSettings.isEnabled());
+        mBinding.navigation.getMenu().findItem(R.id.following).setVisible(false);
+        MenuItem reader = mBinding.navigation.getMenu().findItem(R.id.reader);
+        if (reader != null) reader.setVisible(Setting.isReaderEntryEnabled());
         MenuItem smb = mBinding.navigation.getMenu().findItem(R.id.smb);
         if (smb != null) {
             androidx.core.view.MenuItemCompat.setIconTintList(smb, null);
@@ -369,6 +374,11 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
         if (item.getItemId() == R.id.live) return openLive();
         if (item.getItemId() == R.id.following) {
             FollowingActivity.start(this, null);
+            return false;
+        }
+        if (item.getItemId() == R.id.reader) {
+            startActivity(new Intent(this, ReaderShelfActivity.class));
+            syncNavigationSelection();
             return false;
         }
         if (item.getItemId() == R.id.smb) {

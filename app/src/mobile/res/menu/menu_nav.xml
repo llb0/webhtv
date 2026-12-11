@@ -14,6 +14,12 @@
         android:visible="true" />
 
     <item
+        android:id="@+id/reader"
+        android:icon="@drawable/ic_reader_book"
+        android:title="@string/setting_reader_entry"
+        android:visible="false" />
+
+    <item
         android:id="@+id/following"
         android:icon="@drawable/ic_nav_following"
         android:title="@string/nav_following"

@@ -79,7 +79,7 @@ public final class ReaderToc {
         return out;
     }
 
-    static String normalize(String raw) {
+    public static String normalize(String raw) {
         if (raw == null) return "";
         return raw.replace("\r\n", "\n").replace('\r', '\n');
     }

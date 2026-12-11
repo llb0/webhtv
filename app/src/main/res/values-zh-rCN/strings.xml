@@ -3471,4 +3471,14 @@
     <string name="home_layout_native">原生</string>
     <string name="home_layout_custom">定制</string>
     <string name="home_layout_switch_hint">回到首页后生效</string>
+    <string name="reader_shelf_title">书架</string>
+    <string name="reader_shelf_back">返回</string>
+    <string name="reader_shelf_import">导入</string>
+    <string name="reader_shelf_empty_title">书架还是空的</string>
+    <string name="reader_shelf_empty_desc">导入一个 TXT，或一个内含 TXT 的 ZIP；ZIP 里每个 TXT 会作为一本书上架。</string>
+    <string name="reader_shelf_importing">正在导入…</string>
+    <string name="reader_shelf_import_none">没有导入任何书</string>
+    <string name="reader_shelf_import_result">已导入 %1$d 本，共 %2$d 章</string>
+    <string name="reader_shelf_import_failed">导入失败：%1$s</string>
+    <string name="home_reader">书架</string>
 </resources>
