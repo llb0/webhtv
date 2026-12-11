@@ -108,7 +108,9 @@ public final class LocalBookImporter {
                 errors.add(file.getName() + "：压缩包里没有 TXT 文件");
                 return;
             }
-            report(progress, 2, "正在扫描压缩包，共 " + textCount + " 本");
+            final long total = totalBytes;
+            final int totalCount = textCount;
+            report(progress, 2, "正在扫描压缩包，共 " + totalCount + " 本");
             entries = zip.entries();
             int done = 0;
             long processed = 0;
@@ -121,15 +123,15 @@ public final class LocalBookImporter {
                     done++;
                     continue;
                 }
-                String base = stripExt(new File(entry.getName()).getName());
-                report(progress, zipPercent(processed, totalBytes, done, textCount, 5), "正在读取 " + (done + 1) + "/" + textCount + "：" + base);
+                final String base = stripExt(new File(entry.getName()).getName());
+                report(progress, zipPercent(processed, total, done, totalCount, 5), "正在读取 " + (done + 1) + "/" + totalCount + "：" + base);
                 byte[] bytes;
                 try {
                     final int currentDone = done;
                     final long baseBytes = processed;
                     bytes = readEntry(zip, entry, MAX_TEXT_BYTES, (read, entryTotal) -> {
                         long bytesSoFar = baseBytes + read;
-                        report(progress, zipPercent(bytesSoFar, totalBytes, currentDone, textCount, 5), "正在读取 " + (currentDone + 1) + "/" + textCount + "：" + base);
+                        report(progress, zipPercent(bytesSoFar, total, currentDone, totalCount, 5), "正在读取 " + (currentDone + 1) + "/" + totalCount + "：" + base);
                     });
                 } catch (Exception e) {
                     errors.add(entry.getName() + "：读取失败（可能加密或损坏），已跳过");
