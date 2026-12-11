@@ -36,4 +36,25 @@ public class ReaderBook {
     public int chapterCount() {
         return chapters == null ? 0 : chapters.size();
     }
+
+    /** 落盘前在锁内做的轻量快照，避免后台 Gson 序列化期间还占着书架锁。 */
+    public ReaderBook copy() {
+        ReaderBook out = new ReaderBook();
+        out.id = id;
+        out.type = type;
+        out.title = title;
+        out.author = author;
+        out.path = path;
+        out.entry = entry;
+        out.format = format;
+        out.cover = cover;
+        out.size = size;
+        out.updatedAt = updatedAt;
+        out.lastChapter = lastChapter;
+        out.lastAnchor = lastAnchor;
+        out.lastTotal = lastTotal;
+        out.chapters = chapters == null ? new ArrayList<>() : new ArrayList<>(chapters);
+        out.epubEntries = epubEntries == null ? new ArrayList<>() : new ArrayList<>(epubEntries);
+        return out;
+    }
 }

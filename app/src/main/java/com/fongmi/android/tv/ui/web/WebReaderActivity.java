@@ -2,7 +2,9 @@ package com.fongmi.android.tv.ui.web;
 
 import android.annotation.SuppressLint;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.graphics.Bitmap;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.TextUtils;
@@ -164,12 +166,20 @@ public class WebReaderActivity extends AppCompatActivity {
         final String chapterName;
         final int anchor;
         final int total;
+        final int page;
+        final int pageCount;
 
         Progress(String chapterUrl, String chapterName, int anchor, int total) {
+            this(chapterUrl, chapterName, anchor, total, 0, 0);
+        }
+
+        Progress(String chapterUrl, String chapterName, int anchor, int total, int page, int pageCount) {
             this.chapterUrl = chapterUrl == null ? "" : chapterUrl;
             this.chapterName = chapterName == null ? "" : chapterName;
             this.anchor = anchor;
             this.total = total;
+            this.page = page;
+            this.pageCount = pageCount;
         }
     }
     /**
@@ -201,9 +211,9 @@ public class WebReaderActivity extends AppCompatActivity {
     private void persistProgress() {
         Progress p = lastProgress;
         if (record == null || p.chapterUrl.isEmpty()) return;
-        ReaderHistory.save(record, p.chapterName, p.chapterUrl, p.anchor, p.total);
+        ReaderHistory.save(record, p.chapterName, p.chapterUrl, p.anchor, p.total, p.page, p.pageCount);
         if (readerBook != null) ReaderBookStore.get().updateProgress(readerBook.id, index, p.anchor, p.total);
-        SpiderDebug.log(TAG, "saveProgress index=%d anchor=%d/%d chapter=%s", index, p.anchor, p.total, p.chapterName);
+        SpiderDebug.log(TAG, "saveProgress index=%d anchor=%d/%d page=%d/%d chapter=%s", index, p.anchor, p.total, p.page, p.pageCount, p.chapterName);
     }
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
@@ -1201,6 +1211,40 @@ public class WebReaderActivity extends AppCompatActivity {
     public void saveProgress(int chapterIndex, String chapterUrl, String chapterName, int anchor, int total) {
         index = chapterIndex;
         lastProgress = new Progress(chapterUrl, chapterName, anchor, total);
+    }
+
+    /** 分页模式额外上报当前页/总页数，供本地阅读历史显示页码。 */
+    @JavascriptInterface
+    public void saveProgressPage(int chapterIndex, String chapterUrl, String chapterName,
+                                 int anchor, int total, int page, int pageCount) {
+        index = chapterIndex;
+        lastProgress = new Progress(chapterUrl, chapterName, anchor, total, page, pageCount);
+    }
+
+    /** WebView 的 navigator.getBattery 不可用时，底栏电量从系统粘性广播取。 */
+    @JavascriptInterface
+    public int getBatteryPercent() {
+        try {
+            Intent intent = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (intent == null) return -1;
+            int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+            int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+            return level < 0 || scale <= 0 ? -1 : Math.round(level * 100f / scale);
+        } catch (Throwable e) {
+            return -1;
+        }
+    }
+
+    @JavascriptInterface
+    public boolean isBatteryCharging() {
+        try {
+            Intent intent = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (intent == null) return false;
+            int status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+            return status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL;
+        } catch (Throwable e) {
+            return false;
+        }
     }
 
     /**

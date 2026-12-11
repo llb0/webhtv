@@ -268,6 +268,7 @@
     <string name="setting_global_history">Global history resume</string>
     <string name="history_other_config">Other config</string>
     <string name="history_source_unavailable">Source unavailable</string>
+    <string name="history_source_local">Local</string>
     <string name="history_source_searching">Matching a playable source…</string>
     <string name="history_source_not_found">No reliable playback source found</string>
     <string name="history_source_open_search">Open global search</string>
@@ -3488,6 +3489,7 @@
     <string name="reader_shelf_empty_title">Bookshelf is empty</string>
     <string name="reader_shelf_empty_desc">Import a TXT file, or a ZIP containing TXT files. Each TXT inside a ZIP is added as a separate book.</string>
     <string name="reader_shelf_importing">Importing…</string>
+    <string name="reader_book_missing">The local book is no longer in the bookshelf</string>
     <string name="reader_shelf_import_none">Nothing was imported</string>
     <string name="reader_shelf_import_result">Imported %1$d books, %2$d chapters</string>
     <string name="reader_shelf_import_failed">Import failed: %1$s</string>

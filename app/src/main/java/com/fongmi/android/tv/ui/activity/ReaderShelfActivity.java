@@ -30,6 +30,7 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
 
     private ActivityReaderShelfBinding mBinding;
     private ReaderBookAdapter mAdapter;
+    private int importPercent = -1;
 
     @Override
     protected ViewBinding getBinding() {
@@ -85,9 +86,22 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
     }
 
     private void importFile(String path) {
+        importPercent = -1;
         mBinding.loading.setVisibility(View.VISIBLE);
+        mBinding.loadingProgress.setIndeterminate(true);
+        mBinding.loadingProgress.setProgress(0);
+        mBinding.loadingText.setText(R.string.reader_shelf_importing);
         IMPORT_EXECUTOR.execute(() -> {
-            LocalBookImporter.Result result = LocalBookImporter.importFile(path);
+            LocalBookImporter.Result result = LocalBookImporter.importFile(path, (percent, message) -> {
+                if (percent == importPercent && percent < 100) return;
+                importPercent = percent;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed() || mBinding.loading.getVisibility() != View.VISIBLE) return;
+                    mBinding.loadingProgress.setIndeterminate(false);
+                    mBinding.loadingProgress.setProgress(percent);
+                    mBinding.loadingText.setText(message);
+                });
+            });
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 mBinding.loading.setVisibility(View.GONE);
