@@ -1106,28 +1106,13 @@ function parseParagraphs(){
     return out;
 }
 
-/** 按屏幕高度把段落分组为「页」 */
-function buildPages(){
-    var blocks = parseParagraphs();
-    var arr = [];
-    var pageH = window.innerHeight - 54 - 78 - 40;  // 减去上下 padding 和标题
-    var lineH = fontSize * lineHeight;
-    var availW = Math.max(120, window.innerWidth - 52);
-    var charsPerLine = Math.max(1, Math.floor(availW / Math.max(10, fontSize)));
-    var cur = [], used = 0;
-    for(var i = 0; i < blocks.length; i++){
-        var txt = blocks[i].text || '';
-        var lines = Math.max(1, Math.ceil(txt.length / charsPerLine));
-        var h = lines * lineH + 8;
-        if(used + h > pageH && cur.length > 0){ arr.push(cur); cur = []; used = 0; }
-        cur.push(blocks[i]);
-        used += h;
-    }
-    if(cur.length > 0) arr.push(cur);
-    return arr;
-}
-
-/** 渲染分页视图（替换 reader 内容） */
+/**
+ * 按真实渲染高度分页。
+ *
+ * 旧实现按「字数 / 行高」估算，再以整段为最小单位：长段落在页底被 overflow:hidden
+ * 裁掉，下一页又从整段之后开始，被裁的行不会出现在任何一页。这里改成逐段实际测量，
+ * 段落放不下时按字符二分切成「页内可容纳的前缀 + 下一页续排」，任何一行都不会被丢。
+ */
 function renderPaged(){
     pageMode = true;
     pages = [];
@@ -1135,37 +1120,136 @@ function renderPaged(){
     pageAnimLock = false;
     var r = $('reader');
     r.innerHTML = '';
-    var groups = buildPages();
-    if(groups.length === 0) groups = [[]];
     var vp = document.createElement('div');
     vp.className = 'page-viewport';
+    r.appendChild(vp);
+
+    var blocks = parseParagraphs();
+    if(blocks.length === 0) blocks = [{text: '（本章内容为空）', html: ''}];
     var chName = (DATA.chapters && DATA.chapters[DATA.current]) ? DATA.chapters[DATA.current].name : (DATA.title || '');
-    for(var g = 0; g < groups.length; g++){
-        var page = document.createElement('div');
-        page.className = 'page' + (g === 0 ? ' active' : '');
-        var h = document.createElement('div');
-        h.className = 'page-chapter';
-        h.textContent = (g === 0) ? chName : '';
-        page.appendChild(h);
-        for(var k = 0; k < groups[g].length; k++){
-            var p = document.createElement('p');
-            if(groups[g][k].html){ p.innerHTML = groups[g][k].html; }
-            else { p.textContent = groups[g][k].text; }
-            p.style.fontSize = fontSize + 'px';
-            p.style.lineHeight = lineHeight;
-            p.style.marginBottom = paraSpacing + 'px';
-            p.style.letterSpacing = letterSpacing + 'px';
-            p.style.fontWeight = fontWeight;
-            page.appendChild(p);
+    var page = null;
+    var pageHasText = false;
+
+    function createParagraph(text, html, continuation){
+        var p = document.createElement('p');
+        if(html && !continuation) p.innerHTML = html;
+        else p.textContent = text;
+        p.style.fontSize = fontSize + 'px';
+        p.style.lineHeight = lineHeight;
+        p.style.marginBottom = paraSpacing + 'px';
+        p.style.letterSpacing = letterSpacing + 'px';
+        p.style.fontWeight = fontWeight;
+        if(continuation) p.style.textIndent = '0';
+        return p;
+    }
+
+    function fits(){
+        return page.scrollHeight <= page.clientHeight + 1;
+    }
+
+    function startPage(blockIndex){
+        page = document.createElement('div');
+        page.className = 'page';
+        // 测量期间必须参与布局，但不能让用户看到叠在一起的多页
+        page.style.visibility = 'hidden';
+        page.style.display = 'block'; // CSS 默认 none，测量时必须参与布局
+        if(pages.length === 0 && chName){
+            var h = document.createElement('div');
+            h.className = 'page-chapter';
+            h.textContent = chName;
+            page.appendChild(h);
         }
-        var num = document.createElement('div');
-        num.className = 'page-num';
-        num.textContent = (g + 1) + ' / ' + groups.length;
-        page.appendChild(num);
         vp.appendChild(page);
         pages.push(page);
+        pageHasText = false;
     }
-    r.appendChild(vp);
+
+    function appendText(text, continuation){
+        var p = createParagraph(text, '', continuation);
+        page.appendChild(p);
+        return p;
+    }
+
+    function fitsText(text, continuation){
+        var p = appendText(text, continuation);
+        var ok = fits();
+        page.removeChild(p);
+        return ok;
+    }
+
+    function splitBlock(block, blockIndex){
+        var remaining = block.text || '';
+        var continuation = false;
+        while(remaining.length > 0){
+            if(!page) startPage(blockIndex);
+            // 整段剩余部分能装下就直接收尾
+            var whole = appendText(remaining, continuation);
+            if(fits()){
+                pageHasText = true;
+                return;
+            }
+            page.removeChild(whole);
+
+            var best = 0;
+            var lo = 1, hi = remaining.length - 1;
+            while(lo <= hi){
+                var mid = (lo + hi) >> 1;
+                if(fitsText(remaining.substring(0, mid), continuation)){ best = mid; lo = mid + 1; }
+                else hi = mid - 1;
+            }
+            if(best <= 0){
+                if(pageHasText){
+                    // 当前页已有正文，换页后再切；不能把整段丢掉
+                    startPage(blockIndex);
+                    continue;
+                }
+                // 极端窄屏 / 超大字号：至少放一个字，避免死循环
+                best = 1;
+            }
+            appendText(remaining.substring(0, best), continuation);
+            pageHasText = true;
+            remaining = remaining.substring(best);
+            continuation = true;
+            if(remaining.length > 0) startPage(blockIndex);
+        }
+    }
+
+    for(var i = 0; i < blocks.length; i++){
+        var block = blocks[i];
+        if(!page) startPage(i);
+        var p = createParagraph(block.text, block.html, false);
+        page.appendChild(p);
+        if(fits()){
+            pageHasText = true;
+            continue;
+        }
+        page.removeChild(p);
+
+        if(pageHasText){
+            // 当前页还有其它正文：整段挪到新页再试
+            startPage(i);
+            p = createParagraph(block.text, block.html, false);
+            page.appendChild(p);
+            if(fits()){
+                pageHasText = true;
+                continue;
+            }
+            page.removeChild(p);
+        }
+        // 空页也放不下（或只有标题）：按字符切，保证页页连续
+        splitBlock(block, i);
+    }
+
+    // 页码是绝对定位，不参与上面的高度测量
+    for(var g = 0; g < pages.length; g++){
+        var num = document.createElement('div');
+        num.className = 'page-num';
+        num.textContent = (g + 1) + ' / ' + pages.length;
+        pages[g].appendChild(num);
+        pages[g].style.visibility = '';
+        pages[g].style.display = '';
+        pages[g].classList.toggle('active', g === 0);
+    }
     updatePageInfo();
     reportProgress();
 }
@@ -1497,7 +1581,7 @@ function ttsHighlight(index, doScroll){
     qsa('.tts-highlight').forEach(function(el){ if(el !== p.el) el.classList.remove('tts-highlight'); });
     p.el.classList.add('tts-highlight');
     ttsLastEl = p.el;
-    if(doScroll && ttsFollow) p.el.scrollIntoView({behavior:'smooth', block:'center'});
+    if(doScroll && ttsFollow && !pageMode) p.el.scrollIntoView({behavior:'smooth', block:'center'});
 }
 
 /* ---------- 音源 / 音色 ---------- */
@@ -1595,7 +1679,31 @@ function ttsStartFrom(paragraphs, startIndex){
         showToast('朗读启动失败：' + e);
     }
 }
-function ttsStart(){ ttsStartFrom(ttsGetParagraphs(), 0); }
+/**
+ * 朗读起点：分页模式取当前页第一段，滚动模式取当前屏幕第一段，
+ * 不再无条件从本章第一段开始。
+ */
+function ttsCurrentStartIndex(paragraphs){
+    if(!paragraphs || paragraphs.length === 0) return 0;
+    if(pageMode && pages.length > 0){
+        var pg = pages[Math.max(0, Math.min(currentPage, pages.length - 1))];
+        var first = pg ? pg.querySelector('p') : null;
+        if(first){
+            for(var i = 0; i < paragraphs.length; i++) if(paragraphs[i].el === first) return i;
+        }
+        return 0;
+    }
+    var top = 64; // 顶部章节标题区域，避免把已滚出屏幕的段落当成起点
+    for(var k = 0; k < paragraphs.length; k++){
+        var r = paragraphs[k].el.getBoundingClientRect();
+        if(r.bottom > top){ return k; }
+    }
+    return paragraphs.length - 1;
+}
+function ttsStart(){
+    var paragraphs = ttsGetParagraphs();
+    ttsStartFrom(paragraphs, ttsCurrentStartIndex(paragraphs));
+}
 function ttsStop(){
     ttsContinuePending = false;
     ttsLastEl = null;
