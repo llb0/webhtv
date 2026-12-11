@@ -17,6 +17,8 @@ public class ReaderBookAdapter extends RecyclerView.Adapter<ReaderBookAdapter.Ho
 
     public interface OnClickListener {
         void onItemClick(ReaderBook book);
+
+        void onDeleteClick(ReaderBook book);
     }
 
     private final List<ReaderBook> items = new ArrayList<>();
@@ -55,6 +57,9 @@ public class ReaderBookAdapter extends RecyclerView.Adapter<ReaderBookAdapter.Ho
         holder.binding.meta.setText(meta.toString());
         holder.binding.getRoot().setOnClickListener(v -> {
             if (listener != null) listener.onItemClick(book);
+        });
+        holder.binding.delete.setOnClickListener(v -> {
+            if (listener != null) listener.onDeleteClick(book);
         });
     }
 

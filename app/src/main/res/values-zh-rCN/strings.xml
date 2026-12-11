@@ -3475,6 +3475,10 @@
     <string name="reader_shelf_title">书架</string>
     <string name="reader_shelf_back">返回</string>
     <string name="reader_shelf_import">导入</string>
+    <string name="reader_shelf_delete">删除</string>
+    <string name="reader_shelf_delete_message">删除《%1$s》？阅读进度也会一并清除。</string>
+    <string name="reader_shelf_deleted">已删除</string>
+    <string name="reader_shelf_untitled">未命名</string>
     <string name="reader_shelf_empty_title">书架还是空的</string>
     <string name="reader_shelf_empty_desc">导入一个 TXT，或一个内含 TXT 的 ZIP；ZIP 里每个 TXT 会作为一本书上架。</string>
     <string name="reader_shelf_importing">正在导入…</string>

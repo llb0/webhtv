@@ -3486,6 +3486,10 @@
     <string name="reader_shelf_title">Bookshelf</string>
     <string name="reader_shelf_back">Back</string>
     <string name="reader_shelf_import">Import</string>
+    <string name="reader_shelf_delete">Delete</string>
+    <string name="reader_shelf_delete_message">Delete “%1$s”? Its reading progress will also be removed.</string>
+    <string name="reader_shelf_deleted">Deleted</string>
+    <string name="reader_shelf_untitled">Untitled</string>
     <string name="reader_shelf_empty_title">Bookshelf is empty</string>
     <string name="reader_shelf_empty_desc">Import a TXT file, or a ZIP containing TXT files. Each TXT inside a ZIP is added as a separate book.</string>
     <string name="reader_shelf_importing">Importing…</string>

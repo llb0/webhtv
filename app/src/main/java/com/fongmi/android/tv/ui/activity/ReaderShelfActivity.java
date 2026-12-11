@@ -16,7 +16,9 @@ import com.fongmi.android.tv.reader.ReaderBook;
 import com.fongmi.android.tv.reader.ReaderBookStore;
 import com.fongmi.android.tv.ui.adapter.ReaderBookAdapter;
 import com.fongmi.android.tv.ui.base.BaseActivity;
+import com.fongmi.android.tv.ui.novel.ReaderHistory;
 import com.fongmi.android.tv.ui.web.WebReaderActivity;
+import com.fongmi.android.tv.theme.WebHtvAlertDialogBuilder;
 
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -116,6 +118,22 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
                 refresh();
             });
         });
+    }
+
+    @Override
+    public void onDeleteClick(ReaderBook book) {
+        if (book == null) return;
+        String title = book.title == null || book.title.isEmpty() ? getString(R.string.reader_shelf_untitled) : book.title;
+        new WebHtvAlertDialogBuilder(this)
+                .setTitle(R.string.reader_shelf_delete)
+                .setMessage(getString(R.string.reader_shelf_delete_message, title))
+                .setNegativeButton(R.string.dialog_cancel, null)
+                .setPositiveButton(R.string.reader_shelf_delete, (dialog, which) -> {
+                    ReaderHistory.deleteBook(book);
+                    refresh();
+                    Toast.makeText(this, R.string.reader_shelf_deleted, Toast.LENGTH_SHORT).show();
+                })
+                .show();
     }
 
     @Override

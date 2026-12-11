@@ -153,6 +153,17 @@ public final class ReaderHistory {
         return true;
     }
 
+    /** 从书架删除一本书，并清掉当前配置下对应的阅读历史，避免历史里留下无效条目。 */
+    public static void deleteBook(ReaderBook book) {
+        if (book == null || TextUtils.isEmpty(book.id)) return;
+        ReaderBookStore.get().remove(book.id);
+        Task.execute(() -> {
+            History history = find(book.siteKey(), book.id);
+            if (history != null) history.delete();
+            App.post(RefreshEvent::history);
+        });
+    }
+
     private static int historyChapter(History history, int fallback) {
         String url = history.getEpisodeUrl();
         if (url == null) return Math.max(0, fallback);
