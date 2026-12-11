@@ -30,12 +30,8 @@ import com.fongmi.android.tv.event.ConfigEvent;
 import com.fongmi.android.tv.event.RefreshEvent;
 import com.fongmi.android.tv.event.ServerEvent;
 import com.fongmi.android.tv.event.StateEvent;
-import com.fongmi.android.tv.following.FollowingPlaybackBridge;
-import com.fongmi.android.tv.following.FollowingSettings;
 import com.fongmi.android.tv.following.FollowingScheduler;
 import com.fongmi.android.tv.impl.Callback;
-import com.fongmi.android.tv.lab.LabActivity;
-import com.fongmi.android.tv.lab.LabConfig;
 import com.fongmi.android.tv.player.Source;
 import com.fongmi.android.tv.receiver.ShortcutReceiver;
 import com.fongmi.android.tv.server.Server;
@@ -132,11 +128,8 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
     @Override
     protected void onResume() {
         super.onResume();
-        if (mBinding.navigation.getMenu().findItem(R.id.lab).isVisible() != LabConfig.get().getNavEntry()
-                || mBinding.navigation.getMenu().findItem(R.id.following).isVisible() != FollowingSettings.isEnabled()
-                || mBinding.navigation.getMenu().findItem(R.id.smb).isVisible() != Setting.isSmbEntryEnabled()
+        if (mBinding.navigation.getMenu().findItem(R.id.smb).isVisible() != Setting.isSmbEntryEnabled()
                 || mBinding.navigation.getMenu().findItem(R.id.reader).isVisible() != Setting.isReaderEntryEnabled()) setNavigation();
-        updateFollowingBadge();
     }
 
     @Override
@@ -292,10 +285,8 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
         mBinding.navigation.getMenu().findItem(R.id.vod).setVisible(true);
         mBinding.navigation.getMenu().findItem(R.id.setting).setVisible(true);
         // 底栏固定五项：影视 / 直播 / 书架 / SMB / 设置。实验室只在增强设置里打开，
-        // 关注不占底栏，避免 Material BottomNavigationView 超过 5 项后互相挤掉。
-        mBinding.navigation.getMenu().findItem(R.id.lab).setVisible(false);
+        // 关注不占底栏；菜单里不再放这两项，避免超过 BottomNavigationView 的项数上限。
         mBinding.navigation.getMenu().findItem(R.id.live).setVisible(LiveConfig.hasUrl());
-        mBinding.navigation.getMenu().findItem(R.id.following).setVisible(false);
         MenuItem reader = mBinding.navigation.getMenu().findItem(R.id.reader);
         if (reader != null) reader.setVisible(Setting.isReaderEntryEnabled());
         MenuItem smb = mBinding.navigation.getMenu().findItem(R.id.smb);
@@ -303,7 +294,6 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
             androidx.core.view.MenuItemCompat.setIconTintList(smb, null);
             smb.setVisible(Setting.isSmbEntryEnabled());
         }
-        updateFollowingBadge();
         syncNavigationSelection();
     }
 
@@ -366,16 +356,8 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
         returnVodFromEnhance = false;
         setNavigationVisible(true);
         if (item.getItemId() == R.id.setting) return changeFragment(1);
-        if (item.getItemId() == R.id.lab) {
-            LabActivity.start(this);
-            return false;
-        }
         if (item.getItemId() == R.id.vod) return changeFragment(0);
         if (item.getItemId() == R.id.live) return openLive();
-        if (item.getItemId() == R.id.following) {
-            FollowingActivity.start(this, null);
-            return false;
-        }
         if (item.getItemId() == R.id.reader) {
             startActivity(new Intent(this, ReaderShelfActivity.class));
             syncNavigationSelection();
@@ -387,28 +369,6 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
             return false;
         }
         return false;
-    }
-
-    private void updateFollowingBadge() {
-        if (mBinding == null || mBinding.navigation.getMenu().findItem(R.id.following) == null) return;
-        if (!FollowingSettings.isEnabled()) {
-            mBinding.navigation.removeBadge(R.id.following);
-            return;
-        }
-        applyFollowingBadge(FollowingPlaybackBridge.cachedUnreadCount());
-        FollowingPlaybackBridge.refreshUnreadCountAsync(unread -> {
-            if (!isFinishing() && !isDestroyed()) applyFollowingBadge(unread);
-        });
-    }
-
-    private void applyFollowingBadge(int unread) {
-        if (mBinding == null || mBinding.navigation.getMenu().findItem(R.id.following) == null) return;
-        if (!FollowingSettings.isEnabled()) {
-            mBinding.navigation.removeBadge(R.id.following);
-            return;
-        }
-        if (unread > 0) mBinding.navigation.getOrCreateBadge(R.id.following).setNumber(unread);
-        else mBinding.navigation.removeBadge(R.id.following);
     }
 
     private void selectNavigation(int position) {
