@@ -172,6 +172,7 @@ dependencies {
     // 未改成 api：那会扩大 quickjs 模块的公开面，影响所有未来的消费者。
     implementation libs.quickjs.android
     implementation libs.quickjs.java
+    implementation libs.rhino
     implementation libs.appcompat
     implementation libs.lifecycle.service
     implementation libs.media

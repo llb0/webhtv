@@ -19,6 +19,8 @@ public class ReaderBookAdapter extends RecyclerView.Adapter<ReaderBookAdapter.Ho
         void onItemClick(ReaderBook book);
 
         void onDeleteClick(ReaderBook book);
+
+        void onCacheClick(ReaderBook book);
     }
 
     private final List<ReaderBook> items = new ArrayList<>();
@@ -54,12 +56,19 @@ public class ReaderBookAdapter extends RecyclerView.Adapter<ReaderBookAdapter.Ho
         int at = Math.max(0, Math.min(book.lastChapter, count - 1));
         if (count > 0) meta.append("共 ").append(count).append(" 章  ·  读至第 ").append(at + 1).append(" 章");
         else meta.append("无目录");
+        if (book.isLegado() && book.cachedChapters > 0) meta.append("  ·  缓存 ").append(Math.min(book.cachedChapters, count)).append("/").append(count);
         holder.binding.meta.setText(meta.toString());
         holder.binding.getRoot().setOnClickListener(v -> {
             if (listener != null) listener.onItemClick(book);
         });
         holder.binding.delete.setOnClickListener(v -> {
             if (listener != null) listener.onDeleteClick(book);
+        });
+        boolean online = book.isLegado();
+        holder.binding.cache.setVisibility(online ? View.VISIBLE : View.GONE);
+        holder.binding.cache.setText(book.cachedChapters > 0 ? "继续缓存" : "缓存");
+        holder.binding.cache.setOnClickListener(v -> {
+            if (listener != null && online) listener.onCacheClick(book);
         });
     }
 

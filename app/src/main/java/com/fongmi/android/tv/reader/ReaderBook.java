@@ -7,9 +7,14 @@ import java.util.List;
 public class ReaderBook {
 
     public static final String TYPE_LOCAL = "local";
+    public static final String TYPE_LEGADO = "legado";
 
     public String id;
     public String type = TYPE_LOCAL;
+    public String sourceId = "";
+    public String bookUrl = "";
+    public String tocUrl = "";
+    public String intro = "";
     public String title;
     public String author = "";
     public String path = "";
@@ -21,12 +26,34 @@ public class ReaderBook {
     public int lastChapter;
     public int lastAnchor;
     public int lastTotal;
+    public int cachedChapters;
+    public long cachedAt;
+    public long cacheBytes;
     public List<ReaderChapter> chapters = new ArrayList<>();
     /** EPUB 每个章节对应的 zip 条目路径；其他格式为空。 */
     public List<String> epubEntries = new ArrayList<>();
 
+    public boolean isLegado() {
+        return TYPE_LEGADO.equals(type);
+    }
+
     public String siteKey() {
-        return "local://" + id;
+        return (isLegado() ? "legado://" : "local://") + id;
+    }
+
+    public String chapterScheme() {
+        return (isLegado() ? "legado://" : "local://") + id + "/";
+    }
+
+    public int chapterIndex(String chapterUrl) {
+        if (chapterUrl == null) return -1;
+        if (chapterUrl.startsWith(chapterScheme())) {
+            try {
+                return Integer.parseInt(chapterUrl.substring(chapterScheme().length()));
+            } catch (Throwable ignore) {
+            }
+        }
+        return -1;
     }
 
     public String vodId() {
@@ -42,6 +69,10 @@ public class ReaderBook {
         ReaderBook out = new ReaderBook();
         out.id = id;
         out.type = type;
+        out.sourceId = sourceId;
+        out.bookUrl = bookUrl;
+        out.tocUrl = tocUrl;
+        out.intro = intro;
         out.title = title;
         out.author = author;
         out.path = path;
@@ -53,6 +84,9 @@ public class ReaderBook {
         out.lastChapter = lastChapter;
         out.lastAnchor = lastAnchor;
         out.lastTotal = lastTotal;
+        out.cachedChapters = cachedChapters;
+        out.cachedAt = cachedAt;
+        out.cacheBytes = cacheBytes;
         out.chapters = chapters == null ? new ArrayList<>() : new ArrayList<>(chapters);
         out.epubEntries = epubEntries == null ? new ArrayList<>() : new ArrayList<>(epubEntries);
         return out;

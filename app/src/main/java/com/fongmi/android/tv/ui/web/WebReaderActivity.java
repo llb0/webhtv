@@ -31,6 +31,7 @@ import com.fongmi.android.tv.ui.novel.ReaderHistory;
 import com.fongmi.android.tv.reader.LocalBookContent;
 import com.fongmi.android.tv.reader.ReaderBook;
 import com.fongmi.android.tv.reader.ReaderBookStore;
+import com.fongmi.android.tv.reader.source.LegadoBookService;
 import com.github.catvod.crawler.SpiderDebug;
 
 import org.json.JSONArray;
@@ -279,7 +280,7 @@ public class WebReaderActivity extends AppCompatActivity {
                 index = readerBook.lastChapter;
                 restoreAnchor = readerBook.lastAnchor;
                 restoreTotal = readerBook.lastTotal;
-                lastProgress = new Progress("local://" + readerBook.id + "/" + index,
+                lastProgress = new Progress(readerBook.chapterScheme() + index,
                         chapterName(index), (int) restoreAnchor, (int) restoreTotal);
             }
         } else if (record.canUse()) {
@@ -714,7 +715,9 @@ public class WebReaderActivity extends AppCompatActivity {
             data.put("current", safe);
             data.put("chapters", buildBookChaptersJson(book));
             data.put("title", safe < book.chapterCount() ? chapterName(safe) : (book.title == null ? "" : book.title));
-            data.put("content", LocalBookContent.chapter(book, safe));
+            data.put("content", book.isLegado()
+                    ? LegadoBookService.chapterContent(book, safe)
+                    : LocalBookContent.chapter(book, safe));
             data.put("restore", restoreAnchor > 0);
             return data.toString();
         } catch (Throwable e) {
@@ -729,7 +732,7 @@ public class WebReaderActivity extends AppCompatActivity {
             JSONObject o = new JSONObject();
             try {
                 o.put("name", chapterName(i));
-                o.put("url", "local://" + book.id + "/" + i);
+                o.put("url", book.chapterScheme() + i);
             } catch (Throwable ignore) {}
             arr.put(o);
         }
@@ -1195,6 +1198,14 @@ public class WebReaderActivity extends AppCompatActivity {
         runOnUiThread(this::finish);
     }
 
+    /** 跟随系统深浅色：与系统夜间模式保持一致（reader.html 轮询调用）。 */
+    @JavascriptInterface
+    public boolean isSystemNightMode() {
+        return (getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+    }
+
     @JavascriptInterface
     public void toast(String msg) {
         runOnUiThread(() -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show());
@@ -1311,7 +1322,7 @@ public class WebReaderActivity extends AppCompatActivity {
                 chapterFailed(false);
                 return;
             }
-            if (readerBook != null && chapterUrl != null && chapterUrl.startsWith("local://" + readerBook.id + "/")) {
+            if (readerBook != null && chapterUrl != null && chapterUrl.startsWith(readerBook.chapterScheme())) {
                 loadReaderBookChapter(chapterUrl);
                 return;
             }
@@ -1447,10 +1458,13 @@ public class WebReaderActivity extends AppCompatActivity {
     private void loadReaderBookChapter(String chapterUrl) {
         new Thread(() -> {
             try {
-                int at = Integer.parseInt(chapterUrl.substring(chapterUrl.lastIndexOf('/') + 1));
+                int at = readerBook.chapterIndex(chapterUrl);
+                if (at < 0) at = Integer.parseInt(chapterUrl.substring(chapterUrl.lastIndexOf('/') + 1));
                 JSONObject d = new JSONObject();
                 d.put("kind", 1);
-                d.put("content", LocalBookContent.chapter(readerBook, at));
+                d.put("content", readerBook.isLegado()
+                        ? LegadoBookService.chapterContent(readerBook, at)
+                        : LocalBookContent.chapter(readerBook, at));
                 d.put("title", chapterName(at));
                 d.put("pdfFile", "");
                 d.put("images", new JSONArray());
@@ -1883,8 +1897,16 @@ public class WebReaderActivity extends AppCompatActivity {
 
     @Override
     public void onBackPressed() {
-        // 直接关闭阅读页返回播放器（兼容旧 API；新 API 走 OnBackPressedDispatcher）
-        finish();
+        // 先让 HTML 关闭已打开的设置/目录/书签等浮层；没有浮层时才退出阅读。
+        if (webView == null) {
+            finish();
+            return;
+        }
+        webView.evaluateJavascript(
+                "(function(){try{return !!(window.readerHandleBack&&window.readerHandleBack())}catch(e){return false}})()",
+                value -> {
+                    if (!"true".equals(value)) finish();
+                });
     }
 
     @Override

@@ -1,0 +1,406 @@
+package com.fongmi.android.tv.reader.source;
+
+import android.text.TextUtils;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
+
+import org.jsoup.Jsoup;
+import org.jsoup.nodes.Document;
+import org.jsoup.nodes.Element;
+import org.jsoup.select.Elements;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Legado 规则求值器。
+ *
+ * <p>支持 {@code @css:}、{@code @xpath:}、{@code @json:}、{@code @js:}、正则和默认 XPath；
+ * 支持 {@code ##} 串联与 {@code ||} 兜底。只实现阅读链路需要的选择/取值，不复制 Legado
+ * 的规则引擎。</p>
+ */
+public final class LegadoRule {
+
+    private static final Pattern ATTR_SUFFIX = Pattern.compile("(.*)/@([A-Za-z0-9_:.-]+)$", Pattern.DOTALL);
+    private static final Pattern TEXT_SUFFIX = Pattern.compile("(.*)/text\\(\\)$", Pattern.DOTALL);
+
+    private LegadoRule() {
+    }
+
+    public static List<Object> nodes(String rule, Object base, Context ctx) {
+        if (TextUtils.isEmpty(rule)) return base == null ? Collections.emptyList() : Collections.singletonList(base);
+        String value = rule.trim();
+        // @js 里可能出现 || 和 ##，不做拆分。
+        if (!value.startsWith("@js:") && !value.startsWith("<js>") && value.contains("||")) {
+            for (String part : value.split("\\|\\|")) {
+                List<Object> result = nodes(part, base, ctx);
+                if (!result.isEmpty()) return result;
+            }
+            return Collections.emptyList();
+        }
+        if (!value.startsWith("@js:") && !value.startsWith("<js>") && value.contains("##")) {
+            List<Object> current = new ArrayList<>();
+            current.add(base);
+            for (String part : value.split("##")) {
+                current = selectPart(part, current, ctx);
+                if (current.isEmpty()) return current;
+            }
+            return current;
+        }
+        return selectPart(value, Collections.singletonList(base), ctx);
+    }
+
+    public static String string(String rule, Object base, Context ctx) {
+        List<Object> nodes = nodes(rule, base, ctx);
+        return nodes.isEmpty() ? "" : value(nodes.get(0)).trim();
+    }
+
+    public static String html(String rule, Object base, Context ctx) {
+        List<Object> nodes = nodes(rule, base, ctx);
+        if (nodes.isEmpty()) return "";
+        StringBuilder out = new StringBuilder();
+        for (Object node : nodes) {
+            String part = htmlValue(node);
+            if (part == null || part.isEmpty()) continue;
+            if (out.length() > 0) out.append('\n');
+            out.append(part);
+        }
+        return out.toString();
+    }
+
+    private static List<Object> selectPart(String raw, List<Object> bases, Context ctx) {
+        String part = raw == null ? "" : raw.trim();
+        if (part.isEmpty()) return new ArrayList<>(bases);
+        List<Object> out = new ArrayList<>();
+        for (Object base : bases) {
+            List<Object> one = selectOne(part, base, ctx);
+            if (one != null) out.addAll(one);
+        }
+        return out;
+    }
+
+    private static List<Object> selectOne(String rule, Object base, Context ctx) {
+        if (base == null) return Collections.emptyList();
+        if (rule.startsWith("@css:")) return css(rule.substring(5), base);
+        if (rule.startsWith("@xpath:") || rule.startsWith("@XPath:")) return xpath(rule.substring(7), base);
+        if (rule.startsWith("@json:") || rule.startsWith("@JSON:")) return json(rule.substring(6), base, ctx);
+        if (rule.startsWith("@js:") || rule.startsWith("@JS:")) return js(rule.substring(4), base, ctx);
+        if (rule.startsWith("<js>") && rule.endsWith("</js>")) return js(rule.substring(4, rule.length() - 5), base, ctx);
+        if (rule.startsWith("/") && rule.lastIndexOf('/') > 1) {
+            int last = rule.lastIndexOf('/');
+            String flags = rule.substring(last + 1);
+            if (flags.matches("[imsu]*")) return regex(rule, base);
+        }
+        if (rule.startsWith("$")) return json(rule, base, ctx);
+        // Legado 未写前缀的规则默认按 XPath 处理。
+        return xpath(rule, base);
+    }
+
+    private static List<Object> css(String selectorRule, Object base) {
+        String selector = selectorRule == null ? "" : selectorRule.trim();
+        String attr = null;
+        int at = selector.lastIndexOf('@');
+        if (at > 0) {
+            String suffix = selector.substring(at + 1);
+            if (suffix.matches("[A-Za-z0-9_:.-]+")) {
+                attr = suffix;
+                selector = selector.substring(0, at);
+            }
+        }
+        if (TextUtils.isEmpty(selector)) return Collections.emptyList();
+        selector = normalizeCss(selector);
+        Element root = asElement(base);
+        if (root == null) return Collections.emptyList();
+        Elements elements;
+        try {
+            elements = root.select(selector);
+        } catch (Throwable e) {
+            return Collections.emptyList();
+        }
+        List<Object> out = new ArrayList<>();
+        for (Element element : elements) {
+            if (attr == null) out.add(element);
+            else if ("text".equals(attr)) out.add(element.text());
+            else if ("html".equals(attr)) out.add(element.html());
+            else out.add(element.attr(attr));
+        }
+        if ("html".equals(attr)) return out;
+        return out;
+    }
+
+    private static List<Object> xpath(String expressionRule, Object base) {
+        String expression = expressionRule == null ? "" : expressionRule.trim();
+        String attr = null;
+        Matcher matcher = ATTR_SUFFIX.matcher(expression);
+        if (matcher.matches()) {
+            expression = matcher.group(1);
+            attr = matcher.group(2);
+        }
+        boolean text = false;
+        matcher = TEXT_SUFFIX.matcher(expression);
+        if (matcher.matches()) {
+            expression = matcher.group(1);
+            text = true;
+        }
+        Element root = asElement(base);
+        if (root == null) return Collections.emptyList();
+        Elements elements;
+        try {
+            elements = root.selectXpath(expression);
+        } catch (Throwable e) {
+            // 有些源把 CSS 规则漏写前缀；XPath 失败时再按 CSS 试一次。
+            try {
+                elements = root.select(normalizeCss(expression));
+            } catch (Throwable ignored) {
+                return Collections.emptyList();
+            }
+        }
+        List<Object> out = new ArrayList<>();
+        for (Element element : elements) {
+            if (text) out.add(element.text());
+            else if (attr != null) out.add(element.attr(attr));
+            else out.add(element);
+        }
+        return out;
+    }
+
+    private static List<Object> json(String pathRule, Object base, Context ctx) {
+        JsonElement root = null;
+        String path = pathRule == null ? "" : pathRule.trim();
+        if (base instanceof JsonElement) {
+            root = (JsonElement) base;
+        } else if (ctx != null && !TextUtils.isEmpty(ctx.raw)) {
+            try {
+                root = JsonParser.parseString(ctx.raw);
+            } catch (Throwable ignore) {
+            }
+        }
+        if (root == null) {
+            try {
+                root = JsonParser.parseString(asText(base));
+            } catch (Throwable ignore) {
+                return Collections.emptyList();
+            }
+        }
+        List<JsonElement> values = jsonPath(root, path);
+        List<Object> out = new ArrayList<>();
+        for (JsonElement value : values) {
+            if (value != null && value.isJsonArray()) {
+                for (JsonElement child : value.getAsJsonArray()) out.add(child);
+            } else {
+                out.add(value);
+            }
+        }
+        return out;
+    }
+
+    private static List<Object> js(String scriptRule, Object base, Context ctx) {
+        String script = scriptRule == null ? "" : scriptRule.trim();
+        if (TextUtils.isEmpty(script)) return Collections.emptyList();
+        String result;
+        try {
+            result = LegadoJs.eval(script, ctx == null ? null : ctx.source,
+                    ctx == null ? null : ctx.book, ctx == null ? "" : ctx.baseUrl);
+        } catch (Throwable e) {
+            return Collections.emptyList();
+        }
+        if (result == null || result.isEmpty() || "undefined".equals(result) || "null".equals(result)) {
+            return Collections.emptyList();
+        }
+        String trimmed = result.trim();
+        if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+            try {
+                JsonElement parsed = JsonParser.parseString(trimmed);
+                List<Object> out = new ArrayList<>();
+                if (parsed.isJsonArray()) for (JsonElement e : parsed.getAsJsonArray()) out.add(e);
+                else out.add(parsed);
+                return out;
+            } catch (Throwable ignore) {
+            }
+        }
+        return Collections.singletonList(result);
+    }
+
+    private static List<Object> regex(String rule, Object base) {
+        String text = asText(base);
+        int last = rule.lastIndexOf('/');
+        String body = rule.substring(1, last);
+        String flags = rule.substring(last + 1);
+        int options = 0;
+        if (flags.contains("i")) options |= Pattern.CASE_INSENSITIVE;
+        if (flags.contains("s")) options |= Pattern.DOTALL;
+        if (flags.contains("m")) options |= Pattern.MULTILINE;
+        try {
+            Pattern pattern = Pattern.compile(body, options);
+            Matcher matcher = pattern.matcher(text);
+            List<Object> out = new ArrayList<>();
+            while (matcher.find()) {
+                out.add(matcher.groupCount() > 0 && matcher.group(1) != null ? matcher.group(1) : matcher.group());
+                if (out.size() >= 500) break;
+            }
+            return out;
+        } catch (Throwable e) {
+            return Collections.emptyList();
+        }
+    }
+
+    /**
+     * 轻量 JSONPath：覆盖书源常用的 {@code $}、点路径、数组下标、[*] 通配和简单递归。
+     */
+    private static List<JsonElement> jsonPath(JsonElement root, String path) {
+        if (root == null) return Collections.emptyList();
+        String p = path == null ? "" : path.trim();
+        if (p.isEmpty() || "$".equals(p)) return Collections.singletonList(root);
+        if (p.startsWith("$")) p = p.substring(1);
+        List<JsonElement> current = new ArrayList<>();
+        current.add(root);
+        int i = 0;
+        while (i < p.length()) {
+            char ch = p.charAt(i);
+            if (ch == '.') {
+                boolean recursive = i + 1 < p.length() && p.charAt(i + 1) == '.';
+                i++;
+                if (recursive) i++;
+                int start = i;
+                while (i < p.length() && p.charAt(i) != '.' && p.charAt(i) != '[') i++;
+                String key = p.substring(start, i);
+                if (key.isEmpty()) continue;
+                List<JsonElement> next = new ArrayList<>();
+                for (JsonElement element : current) collectKey(element, key, recursive, next);
+                current = next;
+                if (current.isEmpty()) return current;
+            } else if (ch == '[') {
+                int end = p.indexOf(']', i);
+                if (end < 0) break;
+                String token = p.substring(i + 1, end).trim();
+                i = end + 1;
+                List<JsonElement> next = new ArrayList<>();
+                if ("*".equals(token)) {
+                    for (JsonElement element : current) collectAll(element, next);
+                } else if (token.matches("-?\\d+")) {
+                    int index = Integer.parseInt(token);
+                    for (JsonElement element : current) {
+                        if (element.isJsonArray()) {
+                            JsonArray array = element.getAsJsonArray();
+                            int at = index < 0 ? array.size() + index : index;
+                            if (at >= 0 && at < array.size()) next.add(array.get(at));
+                        }
+                    }
+                } else {
+                    String key = unquote(token);
+                    for (JsonElement element : current) collectKey(element, key, false, next);
+                }
+                current = next;
+                if (current.isEmpty()) return current;
+            } else {
+                int start = i;
+                while (i < p.length() && p.charAt(i) != '.' && p.charAt(i) != '[') i++;
+                String key = p.substring(start, i);
+                List<JsonElement> next = new ArrayList<>();
+                for (JsonElement element : current) collectKey(element, key, false, next);
+                current = next;
+                if (current.isEmpty()) return current;
+            }
+        }
+        return current;
+    }
+
+    private static void collectKey(JsonElement element, String key, boolean recursive, List<JsonElement> out) {
+        if (element == null) return;
+        if (element.isJsonObject()) {
+            JsonObject object = element.getAsJsonObject();
+            JsonElement child = object.get(key);
+            if (child != null) out.add(child);
+            if (recursive) {
+                for (Map.Entry<String, JsonElement> entry : object.entrySet()) collectKey(entry.getValue(), key, true, out);
+            }
+        } else if (element.isJsonArray()) {
+            for (JsonElement child : element.getAsJsonArray()) collectKey(child, key, recursive, out);
+        }
+    }
+
+    private static void collectAll(JsonElement element, List<JsonElement> out) {
+        if (element == null) return;
+        if (element.isJsonArray()) {
+            for (JsonElement child : element.getAsJsonArray()) out.add(child);
+        } else if (element.isJsonObject()) {
+            for (Map.Entry<String, JsonElement> entry : element.getAsJsonObject().entrySet()) out.add(entry.getValue());
+        }
+    }
+
+    private static String unquote(String text) {
+        if (text == null) return "";
+        String value = text.trim();
+        if ((value.startsWith("'") && value.endsWith("'")) || (value.startsWith("\"") && value.endsWith("\""))) {
+            return value.substring(1, value.length() - 1);
+        }
+        return value;
+    }
+
+    /** Legado 简写：class.foo、id.foo、tag.li、class.foo@tag.li → 标准 CSS。 */
+    private static String normalizeCss(String selector) {
+        String value = selector == null ? "" : selector.trim();
+        value = value.replaceAll("(^|\\s)class\\.", "$1.");
+        value = value.replaceAll("(^|\\s)id\\.", "$1#");
+        value = value.replaceAll("(^|\\s)tag\\.", "$1");
+        value = value.replace("@tag.", " ");
+        value = value.replaceAll("\\s+", " ").trim();
+        return value;
+    }
+
+    private static Element asElement(Object base) {
+        if (base instanceof Element) return (Element) base;
+        if (base instanceof Document) return ((Document) base).body();
+        if (base instanceof JsonElement) return Jsoup.parse(value(base));
+        if (base instanceof String) return Jsoup.parse((String) base);
+        return null;
+    }
+
+    private static String asText(Object base) {
+        if (base instanceof Element) return ((Element) base).outerHtml();
+        if (base instanceof Document) return ((Document) base).outerHtml();
+        return value(base);
+    }
+
+    private static String value(Object node) {
+        if (node == null) return "";
+        if (node instanceof String) return (String) node;
+        if (node instanceof JsonPrimitive) return ((JsonPrimitive) node).getAsString();
+        if (node instanceof JsonElement) return node.toString();
+        if (node instanceof Element) return ((Element) node).text();
+        return String.valueOf(node);
+    }
+
+    private static String htmlValue(Object node) {
+        if (node == null) return "";
+        if (node instanceof Element) return ((Element) node).html();
+        if (node instanceof String) return (String) node;
+        return value(node);
+    }
+
+    public static class Context {
+        public final LegadoSource source;
+        public final String raw;
+        public final String baseUrl;
+        public final Map<String, String> book;
+
+        public Context(LegadoSource source, String raw, String baseUrl, Map<String, String> book) {
+            this.source = source;
+            this.raw = raw == null ? "" : raw;
+            this.baseUrl = baseUrl == null ? "" : baseUrl;
+            this.book = book;
+        }
+
+        public Context withBook(Map<String, String> book) {
+            return new Context(source, raw, baseUrl, book);
+        }
+    }
+}

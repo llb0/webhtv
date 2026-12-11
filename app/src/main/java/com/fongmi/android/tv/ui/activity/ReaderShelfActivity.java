@@ -14,6 +14,8 @@ import com.fongmi.android.tv.databinding.ActivityReaderShelfBinding;
 import com.fongmi.android.tv.reader.LocalBookImporter;
 import com.fongmi.android.tv.reader.ReaderBook;
 import com.fongmi.android.tv.reader.ReaderBookStore;
+import com.fongmi.android.tv.reader.source.LegadoOfflineCache;
+import com.fongmi.android.tv.reader.source.LegadoSourceStore;
 import com.fongmi.android.tv.ui.adapter.ReaderBookAdapter;
 import com.fongmi.android.tv.ui.base.BaseActivity;
 import com.fongmi.android.tv.ui.novel.ReaderHistory;
@@ -28,11 +30,13 @@ import java.util.concurrent.Executors;
 public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapter.OnClickListener {
 
     private static final int REQUEST_PICK_FILE = 1001;
+    private static final int REQUEST_PICK_SOURCE = 1002;
     private static final ExecutorService IMPORT_EXECUTOR = Executors.newSingleThreadExecutor();
 
     private ActivityReaderShelfBinding mBinding;
     private ReaderBookAdapter mAdapter;
     private int importPercent = -1;
+    private volatile boolean caching;
 
     @Override
     protected ViewBinding getBinding() {
@@ -47,6 +51,8 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
         mBinding.recycler.setAdapter(mAdapter);
         mBinding.back.setOnClickListener(v -> finish());
         mBinding.importBook.setOnClickListener(v -> pickFile());
+        mBinding.sources.setOnClickListener(v -> openSources());
+        mBinding.sourceSearch.setOnClickListener(v -> openSearch());
         refresh();
     }
 
@@ -81,10 +87,11 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != REQUEST_PICK_FILE || resultCode != RESULT_OK || data == null) return;
+        if (resultCode != RESULT_OK || data == null) return;
         Uri uri = data.getData();
         if (uri == null || uri.getPath() == null) return;
-        importFile(uri.getPath());
+        if (requestCode == REQUEST_PICK_FILE) importFile(uri.getPath());
+        else if (requestCode == REQUEST_PICK_SOURCE) importSources(uri.getPath());
     }
 
     private void importFile(String path) {
@@ -115,6 +122,91 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
                 int chapters = 0;
                 for (ReaderBook book : result.books()) chapters += book.chapterCount();
                 Toast.makeText(this, getString(R.string.reader_shelf_import_result, result.books().size(), chapters), Toast.LENGTH_LONG).show();
+                refresh();
+            });
+        });
+    }
+
+    private void openSources() {
+        startActivity(new Intent(this, LegadoSourceActivity.class));
+    }
+
+    private void openSearch() {
+        if (LegadoSourceStore.get().count() == 0) {
+            Toast.makeText(this, R.string.reader_source_no_source, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        startActivity(new Intent(this, LegadoSearchActivity.class));
+    }
+
+    private void importSources(String path) {
+        mBinding.loading.setVisibility(View.VISIBLE);
+        mBinding.loadingProgress.setIndeterminate(true);
+        mBinding.loadingText.setText(R.string.reader_source_importing);
+        IMPORT_EXECUTOR.execute(() -> {
+            try {
+                LegadoSourceStore.ImportResult result = LegadoSourceStore.get().importFile(path);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    mBinding.loading.setVisibility(View.GONE);
+                    Toast.makeText(this, getString(R.string.reader_source_import_result,
+                            result.added, result.updated, result.skipped), Toast.LENGTH_LONG).show();
+                    openSources();
+                });
+            } catch (Throwable e) {
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    mBinding.loading.setVisibility(View.GONE);
+                    Toast.makeText(this, getString(R.string.reader_source_import_failed,
+                            e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()), Toast.LENGTH_LONG).show();
+                });
+            }
+        });
+    }
+
+    @Override
+    public void onCacheClick(ReaderBook book) {
+        if (book == null || !book.isLegado()) return;
+        if (caching) {
+            Toast.makeText(this, R.string.reader_cache_running_short, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (LegadoOfflineCache.cachedCount(book.id) >= book.chapterCount()) {
+            Toast.makeText(this, R.string.reader_cache_full, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        caching = true;
+        int total = book.chapterCount();
+        mBinding.loading.setVisibility(View.VISIBLE);
+        mBinding.loadingProgress.setIndeterminate(false);
+        mBinding.loadingProgress.setMax(Math.max(1, total));
+        mBinding.loadingProgress.setProgress(0);
+        mBinding.loadingText.setText(getString(R.string.reader_cache_title, book.title == null ? "" : book.title));
+        IMPORT_EXECUTOR.execute(() -> {
+            int done;
+            String error = null;
+            try {
+                done = LegadoOfflineCache.cacheAll(book, (finished, count) -> {
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        mBinding.loadingProgress.setProgress(finished);
+                        mBinding.loadingText.setText(getString(R.string.reader_cache_running, finished, count));
+                    });
+                    return true;
+                });
+            } catch (Throwable e) {
+                done = LegadoOfflineCache.cachedCount(book.id);
+                error = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            }
+            final int finished = done;
+            final String failure = error;
+            runOnUiThread(() -> {
+                caching = false;
+                if (isFinishing() || isDestroyed()) return;
+                mBinding.loading.setVisibility(View.GONE);
+                if (failure != null) Toast.makeText(this, getString(R.string.reader_cache_failed, failure), Toast.LENGTH_LONG).show();
+                else if (finished >= total) Toast.makeText(this, getString(R.string.reader_cache_done, finished), Toast.LENGTH_SHORT).show();
+                else Toast.makeText(this, getString(R.string.reader_cache_partial, finished, total), Toast.LENGTH_LONG).show();
                 refresh();
             });
         });
