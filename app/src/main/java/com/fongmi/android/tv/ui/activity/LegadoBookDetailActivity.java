@@ -19,6 +19,7 @@ import com.fongmi.android.tv.reader.source.LegadoSearchSession;
 import com.fongmi.android.tv.reader.source.LegadoSource;
 import com.fongmi.android.tv.reader.source.LegadoSourceStore;
 import com.fongmi.android.tv.ui.base.BaseActivity;
+import com.fongmi.android.tv.ui.dialog.LegadoSourceSwitchDialog;
 import com.fongmi.android.tv.ui.novel.ReaderToast;
 import com.fongmi.android.tv.ui.web.WebReaderActivity;
 
@@ -32,7 +33,7 @@ import java.util.concurrent.Executors;
  * 显示简介、封面、目录数，可加入书架、可阅读、可换源。
  * 阅读本身不落书架；是否收藏由用户在这里或退出阅读时确认。
  */
-public class LegadoBookDetailActivity extends BaseActivity implements LegadoSearchSession.Listener {
+public class LegadoBookDetailActivity extends BaseActivity {
 
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
 
@@ -42,8 +43,7 @@ public class LegadoBookDetailActivity extends BaseActivity implements LegadoSear
     private String groupKey = "";
     private int generation;
     private LegadoSearchSession searchSession;
-    private AlertDialog sourceSearchDialog;
-    private boolean searchingSources;
+    private LegadoSourceSwitchDialog sourceSwitchDialog;
 
     @Override
     protected ViewBinding getBinding() {
@@ -179,11 +179,7 @@ public class LegadoBookDetailActivity extends BaseActivity implements LegadoSear
     }
 
     private void switchSource() {
-        LegadoSearchSession.Group group = currentGroup();
-        if (group != null && group.sourceCount() > 1) {
-            showSourceChooser(group);
-            return;
-        }
+        // 换源统一走按“源”即时刷新的窗口；旧的缓存分组列表只是静态结果，用户看不到搜索进展。
         searchOtherSources();
     }
 
@@ -208,44 +204,13 @@ public class LegadoBookDetailActivity extends BaseActivity implements LegadoSear
                 .show();
     }
 
-    /** App 重启后进程内搜索缓存没了，按书名 + 作者重新搜，再给用户选源。 */
+    /** 进程内没有可用缓存时按书名重搜；换源列表跟着每个书源返回即时刷新。 */
     private void searchOtherSources() {
-        if (searchingSources || detail == null) return;
+        if (detail == null) return;
         String name = detail.book.title;
         if (TextUtils.isEmpty(name)) return;
-        if (searchSession == null) searchSession = LegadoSearchSession.get();
-        searchingSources = true;
-        searchSession.addListener(this);
-        sourceSearchDialog = new AlertDialog.Builder(this)
-                .setTitle("正在搜索其他书源")
-                .setMessage("按书名和作者重新搜索，可随时停止。")
-                .setCancelable(false)
-                .setNegativeButton("停止", (d, w) -> searchSession.stop())
-                .setOnDismissListener(d -> {
-                    if (searchingSources) searchSession.removeListener(this);
-                })
-                .show();
-        searchSession.search(name, LegadoSourceStore.get().enabled());
-    }
-
-    @Override
-    public void onSearchChanged(LegadoSearchSession.Snapshot snapshot) {
-        if (!searchingSources) return;
-        if (sourceSearchDialog != null && !snapshot.running) {
-            searchingSources = false;
-            searchSession.removeListener(this);
-            if (sourceSearchDialog.isShowing()) sourceSearchDialog.dismiss();
-            sourceSearchDialog = null;
-            LegadoSearchSession.Group group = searchSession.findGroup(
-                    detail == null ? "" : detail.book.title,
-                    detail == null ? "" : detail.book.author);
-            if (group != null) {
-                groupKey = group.key;
-                showSourceChooser(group);
-            } else {
-                ReaderToast.show(this, "没有找到其他书源");
-            }
-        }
+        sourceSwitchDialog = new LegadoSourceSwitchDialog(this, name, current.bookUrl, this::loadDetail);
+        sourceSwitchDialog.show();
     }
 
     private static String message(Throwable e) {
@@ -256,7 +221,7 @@ public class LegadoBookDetailActivity extends BaseActivity implements LegadoSear
     @Override
     protected void onDestroy() {
         generation++;
-        if (searchSession != null) searchSession.removeListener(this);
+        if (sourceSwitchDialog != null) sourceSwitchDialog.dismiss();
         super.onDestroy();
     }
 }

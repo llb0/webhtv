@@ -30,6 +30,7 @@ import com.fongmi.android.tv.ui.novel.NovelReaderHost;
 import com.fongmi.android.tv.ui.novel.ReaderToast;
 import com.fongmi.android.tv.ui.novel.NovelRouter;
 import com.fongmi.android.tv.ui.novel.ReaderHistory;
+import com.fongmi.android.tv.ui.dialog.LegadoSourceSwitchDialog;
 import com.fongmi.android.tv.reader.LocalBookContent;
 import com.fongmi.android.tv.reader.ReaderBook;
 import com.fongmi.android.tv.reader.ReaderBookStore;
@@ -51,7 +52,7 @@ import java.util.List;
  * 加载本地 assets/reader.html 阅读器模板（自带小说翻页 / 漫画瀑布流 / 目录 / 主题 / 自动滚动 UI），
  * 把 spider 返回的 novel://{title,content} 或 pics://{图片URL列表} JSON 数据注入到模板渲染，全屏沉浸。
  */
-public class WebReaderActivity extends AppCompatActivity implements LegadoSearchSession.Listener {
+public class WebReaderActivity extends AppCompatActivity {
 
     private static final String TAG = "TV-reader";
 
@@ -167,8 +168,7 @@ public class WebReaderActivity extends AppCompatActivity implements LegadoSearch
     private boolean previewBook;
     private boolean addShelfAsked;
     private LegadoSearchSession sourceSearchSession;
-    private AlertDialog sourceSearchDialog;
-    private boolean searchingSources;
+    private LegadoSourceSwitchDialog sourceSwitchDialog;
     private String cacheKey = "";
     private boolean pageFinished = false;
     private String pendingJson = null;
@@ -2019,12 +2019,7 @@ public class WebReaderActivity extends AppCompatActivity implements LegadoSearch
 
     private void switchSource() {
         if (readerBook == null || !readerBook.isLegado()) return;
-        if (sourceSearchSession == null) sourceSearchSession = LegadoSearchSession.get();
-        LegadoSearchSession.Group group = sourceSearchSession.findGroup(readerBook.title, readerBook.author);
-        if (group != null && group.sourceCount() > 1) {
-            showSourceChooser(group);
-            return;
-        }
+        // 换源统一走按“源”即时刷新的窗口，不再使用静态缓存分组列表。
         searchOtherSources();
     }
 
@@ -2050,34 +2045,12 @@ public class WebReaderActivity extends AppCompatActivity implements LegadoSearch
                 .show();
     }
 
-    /** App 重启后搜索缓存没了：按书名 + 作者重搜，停止/换源都在阅读页完成。 */
+    /** 进程内没有可用缓存时按书名重搜；列表按书源即时刷新，显示源名和最新章节。 */
     private void searchOtherSources() {
-        if (searchingSources || readerBook == null) return;
-        if (sourceSearchSession == null) sourceSearchSession = LegadoSearchSession.get();
-        searchingSources = true;
-        sourceSearchSession.addListener(this);
-        sourceSearchDialog = new AlertDialog.Builder(this)
-                .setTitle("正在搜索其他书源")
-                .setMessage("按书名和作者重新搜索，可随时停止。")
-                .setCancelable(false)
-                .setNegativeButton("停止", (d, w) -> sourceSearchSession.stop())
-                .show();
-        sourceSearchSession.search(readerBook.title, LegadoSourceStore.get().enabled());
-    }
-
-    @Override
-    public void onSearchChanged(LegadoSearchSession.Snapshot snapshot) {
-        if (!searchingSources || readerBook == null) return;
-        if (snapshot.running) return;
-        searchingSources = false;
-        sourceSearchSession.removeListener(this);
-        if (sourceSearchDialog != null) {
-            if (sourceSearchDialog.isShowing()) sourceSearchDialog.dismiss();
-            sourceSearchDialog = null;
-        }
-        LegadoSearchSession.Group group = sourceSearchSession.findGroup(readerBook.title, readerBook.author);
-        if (group != null) showSourceChooser(group);
-        else ReaderToast.show(this, "没有找到其他书源");
+        if (readerBook == null) return;
+        sourceSwitchDialog = new LegadoSourceSwitchDialog(
+                this, readerBook.title, readerBook.bookUrl, this::loadOtherSource);
+        sourceSwitchDialog.show();
     }
 
     private void loadOtherSource(LegadoBookService.BookItem item) {
@@ -2180,8 +2153,9 @@ public class WebReaderActivity extends AppCompatActivity implements LegadoSearch
 
     @Override
     protected void onDestroy() {
+        if (sourceSwitchDialog != null) sourceSwitchDialog.dismiss();
         persistProgress();
-        if (sourceSearchSession != null) sourceSearchSession.removeListener(this);
+        // sourceSearchSession 只用于进程内缓存查询，监听由换源窗口自行解绑。
         // 清理阅读器静态引用 + 标记关闭时间，避免残留的 playerContent 回调在返回后重新拉起阅读器。
         // 只在自己仍是「当前阅读器」时清：两个阅读器叠栈时，旧实例销毁不能把前台新实例的注册抹掉。
         // onPause 已处理返回场景，这里兜住系统回收等不经过 finish() 的销毁。

@@ -54,6 +54,7 @@ public class LegadoSearchActivity extends BaseActivity
     private LegadoSearchGroupAdapter mAdapter;
     private LegadoSource selectedSource;
     private List<LegadoBookService.Category> categories = new ArrayList<>();
+    private AlertDialog categoryDialog;
     private int categoryIndex = -1;
     private int page;
     private int generation;
@@ -95,6 +96,7 @@ public class LegadoSearchActivity extends BaseActivity
             if (selectedSource != null) loadPage(false);
             else session.stop();
         });
+        mBinding.categoryMore.setOnClickListener(v -> showCategoryPicker());
 
         String sourceId = getIntent().getStringExtra(EXTRA_SOURCE_ID);
         boolean browse = getIntent().getBooleanExtra(EXTRA_BROWSE, false);
@@ -111,7 +113,7 @@ public class LegadoSearchActivity extends BaseActivity
             mBinding.title.setText(selectedSource.displayName());
             loadCategories();
         } else {
-            mBinding.categoryScroll.setVisibility(View.GONE);
+            mBinding.categoryBar.setVisibility(View.GONE);
             mBinding.query.requestFocus();
             mBinding.filter.setVisibility(View.VISIBLE);
             mBinding.filter.setOnClickListener(v -> showSourceFilter());
@@ -144,8 +146,9 @@ public class LegadoSearchActivity extends BaseActivity
                     mBinding.empty.setVisibility(View.VISIBLE);
                     return;
                 }
-                mBinding.categoryScroll.setVisibility(View.VISIBLE);
+                mBinding.categoryBar.setVisibility(View.VISIBLE);
                 for (int i = 0; i < list.size(); i++) addCategoryChip(i, list.get(i).name);
+                mBinding.categoryScroll.post(() -> updateCategoryMore());
                 selectCategory(0, true);
             });
         });
@@ -166,6 +169,58 @@ public class LegadoSearchActivity extends BaseActivity
                 android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
                 android.widget.LinearLayout.LayoutParams.WRAP_CONTENT));
         if (index > 0) ((android.widget.LinearLayout.LayoutParams) chip.getLayoutParams()).setMarginStart(dp(8));
+    }
+
+    /** 分类多到一屏放不下时，右侧露出“更多”，点开是换行的完整分类列表。 */
+    private void updateCategoryMore() {
+        if (categories.size() <= 1) {
+            mBinding.categoryMore.setVisibility(View.GONE);
+            return;
+        }
+        int viewport = mBinding.categoryScroll.getWidth() - dp(20) - dp(72);
+        int content = mBinding.categories.getWidth();
+        mBinding.categoryMore.setVisibility(content > viewport ? View.VISIBLE : View.GONE);
+    }
+
+    private void showCategoryPicker() {
+        if (categories.isEmpty()) return;
+        android.widget.GridLayout grid = new android.widget.GridLayout(this);
+        grid.setColumnCount(3);
+        grid.setPadding(dp(12), dp(8), dp(12), dp(8));
+        for (int i = 0; i < categories.size(); i++) {
+            TextView chip = new TextView(this);
+            chip.setText(categories.get(i).name);
+            chip.setTextSize(14);
+            chip.setGravity(Gravity.CENTER);
+            chip.setMinHeight(dp(40));
+            chip.setPadding(dp(10), 0, dp(10), 0);
+            chip.setBackgroundResource(R.drawable.selector_reader_focus);
+            chip.setClickable(true);
+            chip.setFocusable(true);
+            boolean active = i == categoryIndex;
+            chip.setTextColor(active ? colorPrimary() : colorOnSurfaceVariant());
+            chip.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            android.widget.GridLayout.LayoutParams params = new android.widget.GridLayout.LayoutParams();
+            params.width = 0;
+            params.columnSpec = android.widget.GridLayout.spec(i % 3, 1f);
+            params.setMargins(dp(4), dp(4), dp(4), dp(4));
+            grid.addView(chip, params);
+            final int index = i;
+            chip.setOnClickListener(v -> {
+                selectCategory(index, true);
+                if (categoryDialog != null && categoryDialog.isShowing()) categoryDialog.dismiss();
+            });
+        }
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.addView(grid);
+        scroll.setLayoutParams(new android.view.ViewGroup.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT, dp(360)));
+        categoryDialog = new AlertDialog.Builder(this)
+                .setTitle("选择分类")
+                .setView(scroll)
+                .setNegativeButton("取消", null)
+                .create();
+        categoryDialog.show();
     }
 
     private void selectCategory(int index, boolean load) {
@@ -409,6 +464,7 @@ public class LegadoSearchActivity extends BaseActivity
     @Override
     protected void onDestroy() {
         generation++;
+        if (categoryDialog != null && categoryDialog.isShowing()) categoryDialog.dismiss();
         session.removeListener(this);
         super.onDestroy();
     }

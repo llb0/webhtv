@@ -42,14 +42,29 @@ public final class LegadoHttp {
     }
 
     public static String get(LegadoSource source, String url) throws IOException {
-        return fetch(source, url, "GET", null, null);
+        return fetchResult(source, url, "GET", null, null).body;
     }
 
     public static String post(LegadoSource source, String url, String body, String contentType) throws IOException {
-        return fetch(source, url, "POST", body, contentType);
+        return fetchResult(source, url, "POST", body, contentType).body;
     }
 
     public static String fetch(LegadoSource source, String url, String method, String body, String contentType) throws IOException {
+        return fetchResult(source, url, method, body, contentType).body;
+    }
+
+    public static final class Result {
+        public final String body;
+        public final String url;
+
+        Result(String body, String url) {
+            this.body = body == null ? "" : body;
+            this.url = url == null ? "" : url;
+        }
+    }
+
+    /** 返回正文和最终重定向地址；Legado 用 res.url 作为后续相对地址的 baseUrl。 */
+    public static Result fetchResult(LegadoSource source, String url, String method, String body, String contentType) throws IOException {
         if (TextUtils.isEmpty(url)) throw new IllegalArgumentException("书源地址为空");
         Request.Builder builder = new Request.Builder().url(url);
         Map<String, String> headers = headers(source);
@@ -57,7 +72,7 @@ public final class LegadoHttp {
             if (!TextUtils.isEmpty(entry.getKey()) && entry.getValue() != null) builder.header(entry.getKey(), entry.getValue());
         }
         if (!headers.containsKey("User-Agent") && !headers.containsKey("user-agent")) {
-            builder.header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36");
+            builder.header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
         }
         if ("POST".equalsIgnoreCase(method)) {
             MediaType type = MediaType.parse(TextUtils.isEmpty(contentType) ? "application/x-www-form-urlencoded; charset=utf-8" : contentType);
@@ -74,8 +89,10 @@ public final class LegadoHttp {
             Charset charset = null;
             MediaType type = responseBody.contentType();
             if (type != null) charset = type.charset(null);
-            if (charset != null) return new String(bytes, charset);
-            return ReaderText.decode(bytes);
+            String finalUrl = response.request() == null || response.request().url() == null
+                    ? url : response.request().url().toString();
+            String text = charset != null ? new String(bytes, charset) : ReaderText.decode(bytes);
+            return new Result(text, finalUrl);
         }
     }
 

@@ -113,6 +113,19 @@ public final class LegadoJs {
                 return json;
             }
         }
+        // JSONPath 的 getElements 返回的是 List<JsonElement>。若原样 String.valueOf，
+        // 脚本里的 result 会变成一段 JSON 字符串，Legado 里的 result 应当是数组对象。
+        if (base instanceof java.util.List) {
+            java.util.List<?> list = (java.util.List<?>) base;
+            if (!list.isEmpty() && list.get(0) instanceof com.google.gson.JsonElement) {
+                String json = new com.google.gson.Gson().toJson(list);
+                try {
+                    return cx.evaluateString(scope, "(" + json + ")", "legado-js-list", 1, null);
+                } catch (Throwable ignore) {
+                    return json;
+                }
+            }
+        }
         if (base instanceof String) return base;
         return String.valueOf(base);
     }

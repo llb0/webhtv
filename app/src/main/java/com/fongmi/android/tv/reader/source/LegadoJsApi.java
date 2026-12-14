@@ -137,6 +137,9 @@ public class LegadoJsApi {
         if (TextUtils.isEmpty(key)) return "";
         if (key.startsWith("http://") || key.startsWith("https://")) return ajax(key);
         String value = variables().get(key);
+        if (TextUtils.isEmpty(value) && book != null) {
+            value = sourceVariables().get(key);
+        }
         return value == null ? "" : value;
     }
 
@@ -160,9 +163,15 @@ public class LegadoJsApi {
         return String.valueOf(value);
     }
 
-    private Map<String, String> variables() {
+    private Map<String, String> sourceVariables() {
         String id = source == null || TextUtils.isEmpty(source.id()) ? "_" : source.id();
         return VARIABLES.computeIfAbsent(id, key -> new ConcurrentHashMap<>());
+    }
+
+    private Map<String, String> variables() {
+        // Legado 的 java.put/java.get 以当前书籍上下文为作用域。以前按书源共享一张全局表，
+        // 并发搜索/浏览时后一本的 bid 会覆盖前一本，详情 init 就会用错 bookId。
+        return book != null ? book : sourceVariables();
     }
 
     /**
@@ -178,8 +187,24 @@ public class LegadoJsApi {
 
     public String getString(String rule, String sourceHtml) {
         try {
-            String raw = TextUtils.isEmpty(sourceHtml) ? html : sourceHtml;
-            Object baseValue = TextUtils.isEmpty(sourceHtml) ? base : sourceHtml;
+            String raw;
+            Object baseValue;
+            if (!TextUtils.isEmpty(sourceHtml)) {
+                raw = sourceHtml;
+                baseValue = sourceHtml;
+            } else if (base instanceof org.jsoup.nodes.Element || base instanceof org.jsoup.nodes.Document) {
+                // Legado 的 java.getString 以当前 AnalyzeRule 内容为基准；目录/正文 JS 在章节节点上
+                // 求值时必须读当前节点，不能读整页，否则章节名/地址会串到页面其他位置。
+                raw = String.valueOf(base);
+                baseValue = base;
+            } else if (base instanceof String) {
+                raw = (String) base;
+                baseValue = base;
+            } else {
+                // 列表 JS 的 result 是数组，但 java.getString('$.data.xxx') 要读原始响应。
+                raw = html;
+                baseValue = base;
+            }
             LegadoRule.Context ctx = new LegadoRule.Context(source, raw, baseUrl, book);
             String valueOnBase = LegadoRule.string(rule, baseValue, ctx).trim();
             if (!valueOnBase.isEmpty()) return valueOnBase;

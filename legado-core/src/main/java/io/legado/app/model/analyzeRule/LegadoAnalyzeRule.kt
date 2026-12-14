@@ -1,6 +1,7 @@
 package io.legado.app.model.analyzeRule
 
 import com.google.gson.Gson
+import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -31,6 +32,13 @@ class LegadoAnalyzeRule {
     private val stringRuleCache = HashMap<String, List<SourceRule>>()
     private val variables = HashMap<String, String>()
     private val gson = Gson()
+
+    /**
+     * 每个 AnalyzeRule 实例持有自己的 JS 执行上下文。
+     * Legado 的 JS 规则可以访问 source/book/keyword/page；这些值属于本次规则求值，
+     * 不能用一个全局静态执行器，否则并发搜索/目录解析会互相串源、串书。
+     */
+    var jsEvaluator: JsEvaluator? = null
 
     fun setContent(content: Any?, baseUrl: String? = null): LegadoAnalyzeRule {
         requireNotNull(content) { "内容不可空（Content cannot be null）" }
@@ -175,7 +183,14 @@ class LegadoAnalyzeRule {
                 }
             }
         }
-        return result as? List<Any> ?: ArrayList()
+        return when (result) {
+            is List<*> -> result as? List<Any> ?: ArrayList()
+            // Rhino 的 JSON.stringify 结果会被 evalJS 解析成 JsonArray；Legado 里
+            // 这是“多个节点”，不是单个字符串节点，必须展开后才能套 chapterName 等子规则。
+            is JsonArray -> result.map { it as Any }
+            is JsonElement -> arrayListOf(result as Any)
+            else -> ArrayList()
+        }
     }
 
     private fun putRule(map: Map<String, String>) {
@@ -432,8 +447,6 @@ class LegadoAnalyzeRule {
     }
 
     companion object {
-        @JvmStatic
-        var jsEvaluator: JsEvaluator? = null
         private val putPattern = Pattern.compile("@put:(\\{[^}]+?\\})", Pattern.CASE_INSENSITIVE)
         private val evalPattern =
             Pattern.compile("@get:\\{[^}]+?\\}|\\{\\{[\\w\\W]*?\\}\\}", Pattern.CASE_INSENSITIVE)
