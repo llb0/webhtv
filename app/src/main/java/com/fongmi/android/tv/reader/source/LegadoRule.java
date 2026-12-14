@@ -184,9 +184,9 @@ public final class LegadoRule {
             return Collections.emptyList();
         }
         if (index != Integer.MIN_VALUE && !elements.isEmpty()) {
-            int at = index < 0 ? elements.size() + index : index;
-            if (at < 0 || at >= elements.size()) return Collections.emptyList();
-            elements = new Elements(elements.get(at));
+            int position = index < 0 ? elements.size() + index : index;
+            if (position < 0 || position >= elements.size()) return Collections.emptyList();
+            elements = new Elements(elements.get(position));
         }
         List<Object> out = new ArrayList<>();
         for (Element element : elements) {
