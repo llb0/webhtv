@@ -103,7 +103,7 @@ public final class LegadoReplaceRuleStore {
     }
 
     private void install() {
-        appDb.replaceRuleDao.setAllRules(new ArrayList<>(rules));
+        appDb.replaceRuleDao.installRules(new ArrayList<>(rules));
     }
 
     public synchronized String exportJson() {

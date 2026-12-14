@@ -18,7 +18,7 @@ object appDb {
     object replaceRuleDao {
         @Volatile var allRules: List<ReplaceRule> = emptyList()
 
-        fun setAllRules(rules: List<ReplaceRule>) {
+        fun installRules(rules: List<ReplaceRule>) {
             allRules = rules.toList()
         }
 
