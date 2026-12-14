@@ -15,6 +15,7 @@ data class Book(
     var originName: String = "",
     var coverUrl: String? = null,
     var intro: String? = null,
+    var tocUrl: String = "",
     var latestChapterTitle: String? = null,
     var totalChapterNum: Int = 0,
     var durChapterIndex: Int = 0,

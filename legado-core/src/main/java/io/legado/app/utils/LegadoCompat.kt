@@ -22,6 +22,21 @@ object GSON {
     }
 }
 
+fun String?.isXml(): Boolean {
+    val text = this?.trimStart() ?: return false
+    return text.startsWith("<")
+}
+
+fun String?.isJsonObject(): Boolean {
+    val text = this?.trimStart() ?: return false
+    return text.startsWith("{")
+}
+
+fun String?.isJsonArray(): Boolean {
+    val text = this?.trimStart() ?: return false
+    return text.startsWith("[")
+}
+
 fun String?.isJson(): Boolean {
     val text = this?.trim() ?: return false
     if (text.isEmpty()) return false

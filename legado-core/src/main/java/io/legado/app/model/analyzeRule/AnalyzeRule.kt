@@ -745,7 +745,7 @@ class AnalyzeRule @JvmOverloads constructor(
             bindings["nextChapterUrl"] = nextChapterUrl
         }
         val scope = RhinoScriptEngine.getRuntimeScope(bindings)
-        source?.getShareScope()?.let {
+        (source?.getShareScope() as? org.mozilla.javascript.Scriptable)?.let {
             scope.prototype = it
         }
         return RhinoScriptEngine.eval(jsStr, scope, coroutineContext)
@@ -770,7 +770,7 @@ class AnalyzeRule @JvmOverloads constructor(
             ruleData = book,
             coroutineContext = coroutineContext
         )
-        return runBlocking(coroutineContext) {
+        return runBlocking {
             kotlin.runCatching {
                 analyzeUrl.getStrResponseAwait().body
             }.onFailure {
@@ -789,7 +789,7 @@ class AnalyzeRule @JvmOverloads constructor(
         val bookSource = source as? BookSource
         val book = book as? Book
         if (bookSource == null || book == null) return
-        runBlocking(coroutineContext) {
+        runBlocking {
             withTimeout(1800000) {
                 WebBook.preciseSearchAwait(this, bookSource, book.name, book.author)
                     .getOrThrow().let {
@@ -810,7 +810,7 @@ class AnalyzeRule @JvmOverloads constructor(
         val bookSource = source as? BookSource
         val book = book as? Book
         if (bookSource == null || book == null) return
-        runBlocking(coroutineContext) {
+        runBlocking {
             withTimeout(1800000) {
                 WebBook.getBookInfoAwait(bookSource, book)
             }
@@ -824,7 +824,7 @@ class AnalyzeRule @JvmOverloads constructor(
         val bookSource = source as? BookSource
         val book = book as? Book
         if (bookSource == null || book == null) return
-        runBlocking(coroutineContext) {
+        runBlocking {
             withTimeout(1800000) {
                 WebBook.getBookInfoAwait(bookSource, book)
             }

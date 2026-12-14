@@ -15,6 +15,7 @@ data class BookSource(
     var bookSourceUrl: String = "",
     var bookSourceName: String = "",
     var bookSourceGroup: String? = null,
+    var customOrder: Int = 0,
     var bookUrlPattern: String? = null,
     var searchUrl: String? = null,
     var exploreUrl: String? = null,
@@ -31,5 +32,5 @@ data class BookSource(
     fun getBookInfoRule(): BookInfoRule = ruleBookInfo
     fun getTocRule(): TocRule = ruleToc
     fun getContentRule(): ContentRule = ruleContent
-    fun getShareScope(): Any? = null
+    override fun getShareScope(): Any? = null
 }

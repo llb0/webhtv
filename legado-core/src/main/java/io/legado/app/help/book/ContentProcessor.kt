@@ -100,7 +100,7 @@ class ContentProcessor private constructor(
                 if (matcher.find()) {
                     mContent = mContent.substring(matcher.end())
                     sameTitleRemoved = true
-                } else if (useReplace && book.getUseReplaceRule()) {
+                } else if (useReplace && book.useReplaceRule) {
                     title = Pattern.quote(chapter.getDisplayTitle(contentReplaceRules, chineseConvert = false))
                     matcher = Pattern.compile("^(\\s|\\p{P}|${name})*${title}(\\s)*").matcher(mContent)
                     if (matcher.find()) {
@@ -111,7 +111,7 @@ class ContentProcessor private constructor(
             } catch (e: Exception) {
                 AppLog.put("去除重复标题出错", e)
             }
-            if (reSegment && book.getReSegment()) {
+            if (reSegment && book.reSegment) {
                 mContent = ContentHelp.reSegment(mContent, chapter.title)
             }
             if (chineseConvert) {
@@ -124,7 +124,7 @@ class ContentProcessor private constructor(
                     appCtx.toastOnUi("简繁转换出错")
                 }
             }
-            if (useReplace && book.getUseReplaceRule()) {
+            if (useReplace && book.useReplaceRule) {
                 effectiveReplaceRules = arrayListOf()
                 mContent = mContent.lines().joinToString("\n") { it.trim() }
                 getContentReplaceRules().forEach { item ->
@@ -154,7 +154,7 @@ class ContentProcessor private constructor(
         if (includeTitle) {
             mContent = chapter.getDisplayTitle(
                 getTitleReplaceRules(),
-                useReplace = useReplace && book.getUseReplaceRule()
+                useReplace = useReplace && book.useReplaceRule
             ) + "\n" + mContent
         }
         if (isAndroid8) mContent = mContent.replace('\u00A0', ' ')

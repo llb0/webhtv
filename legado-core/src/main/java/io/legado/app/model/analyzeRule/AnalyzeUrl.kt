@@ -271,7 +271,7 @@ class AnalyzeUrl(
         }
         val scope = RhinoScriptEngine.getRuntimeScope(bindings)
         source?.getShareScope()?.let {
-            scope.prototype = it
+            (it as? org.mozilla.javascript.Scriptable)?.let { p -> scope.prototype = p }
         }
         return RhinoScriptEngine.eval(jsStr, scope, coroutineContext)
     }
@@ -407,13 +407,13 @@ class AnalyzeUrl(
         sourceRegex: String? = null,
         useWebView: Boolean = true,
     ): StrResponse {
-        return runBlocking(coroutineContext) {
+        return runBlocking {
             getStrResponseAwait(jsStr, sourceRegex, useWebView)
         }
     }
 
     fun getUserAgent(): String {
-        return headerMap.get(UA_NAME, true) ?: AppConfig.userAgent
+        return headerMap[UA_NAME] ?: AppConfig.userAgent
     }
 
     fun isPost(): Boolean {
