@@ -313,6 +313,16 @@ public final class LegadoBookService {
             }
         }
         List<Object> list = LegadoRule.nodes(source.tocRules().chapterList, page.doc, page.ctx(source, bookUrl));
+        // 有些源只写 chapterList[0].volumeList，但接口实际是多卷；Legado 原规则也只会命中第一卷。
+        // 这里按卷展开，避免多卷书只剩开头 1 章。只在规则显式使用 volumeList 时启用。
+        String chapterRule = source.tocRules().chapterList == null ? "" : source.tocRules().chapterList;
+        if (chapterRule.contains("volumeList") && page.raw != null && page.raw.trim().startsWith("{")) {
+            List<Object> volumes = io.legado.app.model.analyzeRule.LegadoRuleEngine.jsonVolumeItems(page.raw);
+            if (volumes.size() > list.size()) {
+                list = volumes;
+                LegadoTrace.rule("toc-volumes", source, chapterRule, "nodes=" + list.size());
+            }
+        }
         LegadoTrace.rule("toc-list", source, source.tocRules().chapterList, "nodes=" + list.size() + " toc=" + tocUrl);
         // 详情页经常只放“最新章节”，完整目录在“查看完整目录”链接后面。
         // 规则没命中或只拿到少量章节时，先跟这个明确链接走一次，再做 a[href] 兜底。
@@ -465,6 +475,16 @@ public final class LegadoBookService {
             if (TextUtils.isEmpty(name)) name = defaultName(node);
             String bookUrl = LegadoRule.string(rules.bookUrl, node, childCtx);
             if (TextUtils.isEmpty(bookUrl)) bookUrl = defaultUrl(node);
+            // 个别源把 bookUrl 写成了作者页；列表节点里通常还有一条 /book/ 详情链接。
+            // 只在规则结果明显是作者页、且节点里能找到更像书籍的链接时纠正。
+            if (bookUrl.contains("/author/") || bookUrl.contains("author.php")) {
+                String better = bestBookHref(node);
+                if (!TextUtils.isEmpty(better) && !better.equals(bookUrl)) {
+                    LegadoTrace.rule(stage + "-bookUrl-author", source, rules.bookUrl,
+                            "from=" + bookUrl + " to=" + better);
+                    bookUrl = better;
+                }
+            }
             if (TextUtils.isEmpty(bookUrl)) {
                 LegadoTrace.rule(stage + "-url-empty", source, rules.bookUrl, "node=" + nodePreview(node));
                 continue;
@@ -490,6 +510,7 @@ public final class LegadoBookService {
             item.sourceName = source.displayName();
             out.add(item);
             if (out.size() <= 3) LegadoTrace.rule(stage + "-item", source, rules.name, "name=" + item.name + " url=" + item.bookUrl);
+            if (out.size() <= 3) LegadoTrace.rule(stage + "-bookUrl", source, rules.bookUrl, "url=" + item.bookUrl);
             if (out.size() >= 100) break;
         }
         return out;
@@ -601,6 +622,23 @@ public final class LegadoBookService {
         return "";
     }
 
+    /** 在列表节点里挑最像书籍详情的链接，避开作者页、搜索页和导航。 */
+    private static String bestBookHref(Object node) {
+        if (!(node instanceof Element)) return "";
+        Element element = (Element) node;
+        String fallback = "";
+        for (Element link : element.select("a[href]")) {
+            String href = link.attr("href");
+            if (TextUtils.isEmpty(href) || href.startsWith("#") || href.startsWith("javascript:")) continue;
+            if (href.contains("/author/") || href.contains("author.php")) continue;
+            if (href.contains("/search") || href.contains("/tag/") || href.contains("/top")) continue;
+            if (href.contains("/book/") || href.contains("/novel/") || href.contains("/read/")
+                    || href.matches(".*/\\d{3,}(/|\\.html?)?$")) return href;
+            if (fallback.isEmpty()) fallback = href;
+        }
+        return fallback;
+    }
+
     private static String defaultUrl(Object node) {
         if (node instanceof Element) {
             Element element = (Element) node;
@@ -610,7 +648,10 @@ public final class LegadoBookService {
             Element link = element.selectFirst("a");
             if (link != null) {
                 String fromLink = first(link.attr("href"), link.attr("data-href"), link.attr("data-url"));
-                if (!TextUtils.isEmpty(fromLink)) return fromLink;
+                if (!TextUtils.isEmpty(fromLink)) {
+                    String better = bestBookHref(element);
+                    return TextUtils.isEmpty(better) ? fromLink : better;
+                }
             }
             String onclick = element.attr("onclick");
             Matcher matcher = ONCLICK_URL.matcher(onclick);

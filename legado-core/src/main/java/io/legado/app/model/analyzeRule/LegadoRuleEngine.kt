@@ -39,6 +39,44 @@ object LegadoRuleEngine {
         }
     }
 
+    /**
+     * 部分书源只写了 chapterList[0].volumeList，实际接口返回的是多卷，每卷里再挂 volumeList。
+     * 这里只做“按卷展开”的兼容：收集 JSON 中所有名为 volumeList 的数组，顺序与原文一致。
+     * 规则本身仍由 Legado 内核解析，不改写规则。
+     */
+    @JvmStatic
+    fun jsonVolumeItems(raw: String): List<Any> {
+        if (raw.isEmpty()) return emptyList()
+        return try {
+            val root = Gson().fromJson(raw, JsonElement::class.java)
+            val gson = Gson()
+            val out = ArrayList<Any>()
+            collectVolumes(root, out, gson)
+            out
+        } catch (e: Throwable) {
+            emptyList()
+        }
+    }
+
+    private fun collectVolumes(element: JsonElement?, out: MutableList<Any>, gson: Gson) {
+        if (element == null || element.isJsonNull) return
+        if (element.isJsonArray) {
+            for (child in element.asJsonArray) collectVolumes(child, out, gson)
+            return
+        }
+        if (!element.isJsonObject) return
+        val obj = element.asJsonObject
+        for ((key, value) in obj.entrySet()) {
+            if (key == "volumeList" && value.isJsonArray) {
+                for (item in value.asJsonArray) {
+                    if (item.isJsonObject || item.isJsonPrimitive) out.add(gson.toJsonTree(item))
+                }
+            } else {
+                collectVolumes(value, out, gson)
+            }
+        }
+    }
+
     @JvmStatic
     fun jsonString(raw: String, rule: String): String {
         if (raw.isEmpty() || rule.isEmpty()) return ""

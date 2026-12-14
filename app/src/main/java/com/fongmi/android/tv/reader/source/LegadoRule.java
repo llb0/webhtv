@@ -57,19 +57,13 @@ public final class LegadoRule {
             }
             return Collections.emptyList();
         }
-        if (!value.startsWith("@js:") && !value.startsWith("<js>") && value.contains("##")) {
-            List<Object> current = new ArrayList<>();
-            current.add(base);
-            for (String part : value.split("##")) {
-                current = selectPart(part, current, ctx);
-                if (current.isEmpty()) return current;
-            }
-            return current;
-        }
         return selectPart(value, Collections.singletonList(base), ctx);
     }
 
     public static String string(String rule, Object base, Context ctx) {
+        if (rule != null && rule.contains("##")) {
+            return replaceRegex(string(splitRegexBase(rule), base, ctx), rule);
+        }
         if (isKernelJsonRule(rule, base, ctx)) {
             String text = LegadoRuleEngine.jsonString(jsonRaw(base, ctx), rule);
             if (text != null && !text.isEmpty()) return text.trim();
@@ -83,6 +77,9 @@ public final class LegadoRule {
     }
 
     public static String html(String rule, Object base, Context ctx) {
+        if (rule != null && rule.contains("##")) {
+            return replaceRegex(html(splitRegexBase(rule), base, ctx), rule);
+        }
         if (isKernelJsonRule(rule, base, ctx)) {
             String text = LegadoRuleEngine.jsonString(jsonRaw(base, ctx), rule);
             if (text != null && !text.isEmpty()) return text;
@@ -123,6 +120,16 @@ public final class LegadoRule {
         // Legado 的 selector<js>...</js> / selector@js:... 表示先取值，再把结果作为
         // JS 的 result 执行。以前整串交给 JSON/CSS，bookUrl 这种规则永远为空。
         Matcher jsSuffix = JS_SUFFIX.matcher(value);
+        if (templateExpanded && !jsSuffix.matches() && !AT_JS_SUFFIX.matcher(value).matches()) {
+            // Legado 把 {{...}} 当成字符串拼接：整段展开后就是字面量，不能再拿它去跑 CSS/JSONPath。
+            // 以前 URL 模板展开成 https://...?id=123 后还会继续按规则解析，结果永远是空。
+            String outside = TEMPLATE.matcher(value).replaceAll("");
+            if (!looksLikeSelector(outside)) {
+                List<Object> literal = new ArrayList<>();
+                literal.add(value);
+                return literal;
+            }
+        }
         if (jsSuffix.matches() && !jsSuffix.group(1).trim().isEmpty()) {
             // 模板展开后的前缀是字面量，不能再当 CSS/JSON 规则求值，否则 kind 的 JS 收到空 result。
             Object selected = templateExpanded
@@ -214,6 +221,37 @@ public final class LegadoRule {
         if (node instanceof Element) return ((Element) node).text();
         if (node instanceof Document) return ((Document) node).text();
         return node;
+    }
+
+    /** Legado 的 ## 是替换正则，不是规则链；先取第一段，再对结果做替换。 */
+    private static String splitRegexBase(String rule) {
+        int at = rule.indexOf("##");
+        return at < 0 ? rule : rule.substring(0, at);
+    }
+
+    private static String replaceRegex(String value, String rule) {
+        if (value == null || rule == null) return value == null ? "" : value;
+        String[] parts = rule.split("##", -1);
+        if (parts.length < 2 || parts[1].isEmpty()) return value;
+        String pattern = parts[1];
+        String replacement = parts.length > 2 ? parts[2] : "";
+        try {
+            return value.replaceAll(pattern, replacement);
+        } catch (Throwable e) {
+            return value;
+        }
+    }
+
+    /** 模板拼接后剩下的部分是否仍是一条选择器，而不是 URL/纯文本。 */
+    private static boolean looksLikeSelector(String value) {
+        String text = value == null ? "" : value.trim();
+        if (text.isEmpty()) return false;
+        return text.indexOf('@') >= 0
+                || text.startsWith(".") || text.startsWith("#")
+                || text.startsWith("class.") || text.startsWith("tag.")
+                || text.startsWith("id.") || text.startsWith("children")
+                || text.startsWith("text.") || text.startsWith("@css:")
+                || text.startsWith("//") || text.startsWith("/");
     }
 
     private static boolean isKernelHtmlRule(String rule) {
