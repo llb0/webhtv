@@ -19,6 +19,6 @@ android {
 
 dependencies {
     implementation libs.kotlin.stdlib
-    implementation libs.rhino
+    implementation files("rhino-1.7.14.jar")
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1'
 }
