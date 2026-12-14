@@ -26,7 +26,6 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
-import io.legado.app.data.appDb;
 import io.legado.app.data.entities.ReplaceRule;
 
 /** 替换净化规则：本地 JSON 存储，导入兼容 Legado 备份里的 replaceRule.json。 */
@@ -87,7 +86,7 @@ public final class LegadoReplaceRuleStore {
         rules.clear();
         if (file.isFile()) {
             try (FileInputStream in = new FileInputStream(file)) {
-                readJson(readAll(in), false);
+                readJson(ReaderText.decode(readAll(in)), false);
             } catch (Throwable ignored) {
             }
         }
@@ -103,7 +102,7 @@ public final class LegadoReplaceRuleStore {
     }
 
     private void install() {
-        appDb.replaceRuleDao.installRules(new ArrayList<>(rules));
+        LegadoFlowFacade.installReplaceRules(new ArrayList<>(rules));
     }
 
     public synchronized String exportJson() {

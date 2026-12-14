@@ -58,7 +58,7 @@ public final class LegadoRule {
     public static String string(String rule, Object base, Context ctx) {
         if (rule == null || rule.isEmpty() || base == null) return "";
         try {
-            return analyzer(base, ctx).getString(rule, null, false, true);
+            return analyzer(base, ctx).getString(rule, null, false);
         } catch (Throwable e) {
             LegadoTrace.fail("rule-string", ctx == null ? null : ctx.source, rule, e);
             return "";
@@ -99,7 +99,7 @@ public final class LegadoRule {
 
         public String string(String ruleStr) {
             try {
-                return rule.getString(ruleStr, null, false, true);
+                return rule.getString(ruleStr, null, false);
             } catch (Throwable e) {
                 return "";
             }

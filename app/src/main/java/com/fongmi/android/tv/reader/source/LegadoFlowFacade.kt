@@ -2,9 +2,12 @@ package com.fongmi.android.tv.reader.source
 
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
+import io.legado.app.data.entities.ReplaceRule
 import io.legado.app.data.entities.BookSource
 import io.legado.app.model.webBook.BookChapterList
 import io.legado.app.model.webBook.BookContent
+import io.legado.app.data.appDb
+import io.legado.app.help.config.AppConfig
 import io.legado.app.model.webBook.BookInfo
 import kotlinx.coroutines.runBlocking
 
@@ -25,4 +28,12 @@ object LegadoFlowFacade {
             BookInfo.analyzeBookInfo(source, book, baseUrl, redirectUrl, body, canReName)
             book
         }
+
+    /** 原版 AppConfig 的简繁转换开关，供 Java 侧判断是否需要转换。 */
+    @JvmStatic
+    fun chineseConverterType(): Int = AppConfig.chineseConverterType
+
+    /** 把规则集装进原版 DAO，正文/标题净化都从这里取规则。 */
+    @JvmStatic
+    fun installReplaceRules(rules: List<ReplaceRule>) = appDb.replaceRuleDao.installRules(rules)
 }

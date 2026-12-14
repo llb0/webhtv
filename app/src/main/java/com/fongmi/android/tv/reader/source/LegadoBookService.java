@@ -264,7 +264,7 @@ public final class LegadoBookService {
         io.legado.app.help.book.BookContent processed = io.legado.app.help.book.ContentProcessor
                 .get(logicBook.getName(), source.id())
                 .getContent(logicBook, chapter, content, false, true,
-                        io.legado.app.help.config.AppConfig.getChineseConverterType() != 0, false);
+                        LegadoFlowFacade.chineseConverterType() != 0, false);
         // 原版 BookContent 返回的是 HtmlFormatter.formatKeepImg 结果：段落以 \n　　\n 分隔，可能夹 <img>。
         // 阅读模板按 HTML 渲染，这里只做“原样文本 -> 安全段落”包装，不再解实体、不再压缩空白。
         content = legadoContentHtml(String.join("\n", processed.getContents()));
