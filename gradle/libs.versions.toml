@@ -1,6 +1,9 @@
 [versions]
 agp = "9.2.1"
 python = "17.0.0"
+kotlin = "2.2.10"
+jsonpath = "2.9.0"
+jsoupxpath = "2.5.3"
 minSdk = "24"
 targetSdk = "28"
 compileSdk = "37"
@@ -152,6 +155,9 @@ permissionx = { group = "com.guolindev.permissionx", name = "permissionx", versi
 quickjs-android = { group = "wang.harlon.quickjs", name = "wrapper-android", version.ref = "quickjs" }
 quickjs-java = { group = "wang.harlon.quickjs", name = "wrapper-java", version.ref = "quickjs" }
 rhino = { group = "org.mozilla", name = "rhino", version.ref = "rhino" }
+json-path = { group = "com.jayway.jsonpath", name = "json-path", version.ref = "jsonpath" }
+jsoupxpath = { group = "cn.wanghaomiao", name = "JsoupXpath", version.ref = "jsoupxpath" }
+kotlin-stdlib = { group = "org.jetbrains.kotlin", name = "kotlin-stdlib", version.ref = "kotlin" }
 sardine = { group = "com.github.thegrizzlylabs", name = "sardine-android", version.ref = "sardine" }
 simple-xml = { group = "org.simpleframework", name = "simple-xml", version.ref = "simpleXml" }
 smbj = { group = "com.hierynomus", name = "smbj", version.ref = "smbj" }

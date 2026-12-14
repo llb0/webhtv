@@ -314,6 +314,26 @@ public final class LegadoBookService {
         }
         List<Object> list = LegadoRule.nodes(source.tocRules().chapterList, page.doc, page.ctx(source, bookUrl));
         LegadoTrace.rule("toc-list", source, source.tocRules().chapterList, "nodes=" + list.size() + " toc=" + tocUrl);
+        // 详情页经常只放“最新章节”，完整目录在“查看完整目录”链接后面。
+        // 规则没命中或只拿到少量章节时，先跟这个明确链接走一次，再做 a[href] 兜底。
+        if (list.isEmpty() || list.size() < 20) {
+            String fullToc = findFullTocHref(page.doc, page.url);
+            if (!TextUtils.isEmpty(fullToc) && !fullToc.equals(page.url)) {
+                try {
+                    Page fullPage = page(source, fullToc);
+                    List<Object> fullList = LegadoRule.nodes(source.tocRules().chapterList, fullPage.doc,
+                            fullPage.ctx(source, bookUrl));
+                    if (!fullList.isEmpty()) {
+                        page = fullPage;
+                        list = fullList;
+                        LegadoTrace.rule("toc-full", source, source.tocRules().chapterList,
+                                "url=" + fullToc + " nodes=" + list.size());
+                    }
+                } catch (Throwable e) {
+                    LegadoTrace.fail("toc-full", source, source.tocRules().chapterList, e);
+                }
+            }
+        }
         if (list.isEmpty() || TextUtils.isEmpty(source.tocRules().chapterList)) {
             // 目录规则没命中时，至少给目录页里的章节链接一次机会；Legado 里大量源就是直接 tag.a@href。
             // 过滤“首页/上一页/下一页”等导航链接，避免把翻页按钮当成章节。
@@ -323,7 +343,9 @@ public final class LegadoBookService {
                 String text = link.text();
                 if (TextUtils.isEmpty(href) || href.startsWith("#") || href.startsWith("javascript:")) continue;
                 if (TextUtils.isEmpty(text) || text.contains("首页") || text.contains("上一页") || text.contains("下一页")
-                        || text.contains("目录") || text.contains("返回") || text.contains("登录") || text.contains("注册")) continue;
+                        || text.contains("目录") || text.contains("返回") || text.contains("登录") || text.contains("注册")
+                        || text.contains("直达页面") || text.contains("页面底部") || text.contains("加入书签")
+                        || text.contains("我的书架")) continue;
                 list.add(link);
             }
             LegadoTrace.rule("toc-fallback", source, source.tocRules().chapterList, "a[href]=" + list.size());
@@ -355,6 +377,21 @@ public final class LegadoBookService {
             if (list.isEmpty()) break;
         }
         return out;
+    }
+
+    /** 只认明确的“完整目录”类入口，避免把普通“目录”导航当成目录页。 */
+    private static String findFullTocHref(Document doc, String baseUrl) {
+        if (doc == null) return "";
+        for (Element link : doc.select("a[href]")) {
+            String text = link.text() == null ? "" : link.text().trim();
+            String href = link.attr("href");
+            if (TextUtils.isEmpty(href) || href.startsWith("#") || href.startsWith("javascript:")) continue;
+            if (text.contains("完整目录") || text.contains("全部章节") || text.contains("全部目录")
+                    || text.contains("查看全部") || text.contains("完整章节")) {
+                return LegadoHttp.resolve(baseUrl, href);
+            }
+        }
+        return "";
     }
 
     private static Detail parseDetail(LegadoSource source, Page page, BookItem item) {
@@ -390,7 +427,9 @@ public final class LegadoBookService {
         java.util.Map<String, String> out = new java.util.LinkedHashMap<>();
         if (TextUtils.isEmpty(init)) return out;
         try {
-            String raw = LegadoJs.eval(init, source, ctx.book, page.url, page.doc, ctx.keyword, ctx.page, page.raw);
+            // init 规则本身通常是 <js>...</js>；不能把标签原样丢给 Rhino，
+            // 否则第 1 行就是语法错误，tocUrl 会静默退回书页，最后只剩页面里的几个推荐链接。
+            String raw = LegadoRule.string(init, page.doc, ctx);
             if (TextUtils.isEmpty(raw)) return out;
             JsonElement parsed = JsonParser.parseString(raw);
             if (!parsed.isJsonObject()) return out;

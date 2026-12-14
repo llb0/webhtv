@@ -36,6 +36,7 @@ dependencyResolutionManagement {
 }
 
 include ':app'
+include ':legado-core'
 include ':catvod'
 include ':chaquo'
 include ':nodejs'

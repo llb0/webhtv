@@ -4,6 +4,7 @@ import android.text.TextUtils;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
+import io.legado.app.model.analyzeRule.LegadoRuleEngine;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
@@ -23,9 +24,8 @@ import java.util.regex.Pattern;
 /**
  * Legado 规则求值器。
  *
- * <p>支持 {@code @css:}、{@code @xpath:}、{@code @json:}、{@code @js:}、正则和默认 CSS；
- * 支持 {@code ##} 串联与 {@code ||} 兜底。只实现阅读链路需要的选择/取值，不复制 Legado
- * 的规则引擎。</p>
+ * <p>HTML/JSON 选择交给 {@code legado-core} 里的 Legado 原分析器；这里只处理 JS 后缀、
+ * {{}} 模板和 webhtv 的上下文变量。</p>
  */
 public final class LegadoRule {
 
@@ -45,6 +45,10 @@ public final class LegadoRule {
         // 会让详情/正文的空规则直接拿到整页文本（甚至整页 HTML）。
         if (TextUtils.isEmpty(rule)) return Collections.emptyList();
         String value = rule.trim();
+        if ((isKernelHtmlRule(value) && (base instanceof Element || base instanceof Document))
+                || isKernelJsonRule(value, base, ctx)) {
+            return selectPart(value, Collections.singletonList(base), ctx);
+        }
         // @js 里可能出现 || 和 ##，不做拆分。
         if (!value.startsWith("@js:") && !value.startsWith("<js>") && value.contains("||")) {
             for (String part : value.split("\\|\\|")) {
@@ -66,11 +70,27 @@ public final class LegadoRule {
     }
 
     public static String string(String rule, Object base, Context ctx) {
+        if (isKernelJsonRule(rule, base, ctx)) {
+            String text = LegadoRuleEngine.jsonString(jsonRaw(base, ctx), rule);
+            if (text != null && !text.isEmpty()) return text.trim();
+        }
+        if (isKernelHtmlRule(rule) && (base instanceof Element || base instanceof Document)) {
+            String text = LegadoRuleEngine.htmlString(base, rule);
+            if (text != null && !text.isEmpty()) return text.trim();
+        }
         List<Object> nodes = nodes(rule, base, ctx);
         return nodes.isEmpty() ? "" : value(nodes.get(0)).trim();
     }
 
     public static String html(String rule, Object base, Context ctx) {
+        if (isKernelJsonRule(rule, base, ctx)) {
+            String text = LegadoRuleEngine.jsonString(jsonRaw(base, ctx), rule);
+            if (text != null && !text.isEmpty()) return text;
+        }
+        if (isKernelHtmlRule(rule) && (base instanceof Element || base instanceof Document)) {
+            String text = LegadoRuleEngine.htmlString(base, rule);
+            if (text != null && !text.isEmpty()) return text;
+        }
         List<Object> nodes = nodes(rule, base, ctx);
         if (nodes.isEmpty()) return "";
         StringBuilder out = new StringBuilder();
@@ -98,20 +118,35 @@ public final class LegadoRule {
         if (base == null) return Collections.emptyList();
         String value = rule == null ? "" : rule.trim();
         // 先展开 {{规则}} 模板；Legado 常见于 kind/书址这类“模板 + <js>后处理”的写法。
-        if (value.contains("{{")) value = interpolate(value, base, ctx);
+        boolean templateExpanded = value.contains("{{");
+        if (templateExpanded) value = interpolate(value, base, ctx);
         // Legado 的 selector<js>...</js> / selector@js:... 表示先取值，再把结果作为
         // JS 的 result 执行。以前整串交给 JSON/CSS，bookUrl 这种规则永远为空。
         Matcher jsSuffix = JS_SUFFIX.matcher(value);
         if (jsSuffix.matches() && !jsSuffix.group(1).trim().isEmpty()) {
-            Object selected = firstOrString(selectOne(jsSuffix.group(1), base, ctx));
+            // 模板展开后的前缀是字面量，不能再当 CSS/JSON 规则求值，否则 kind 的 JS 收到空 result。
+            Object selected = templateExpanded
+                    ? jsSuffix.group(1)
+                    : firstOrString(selectOne(jsSuffix.group(1), base, ctx));
             return js(jsSuffix.group(2), selected, ctx);
         }
         Matcher atJsSuffix = AT_JS_SUFFIX.matcher(value);
         if (atJsSuffix.matches() && !atJsSuffix.group(1).trim().isEmpty()) {
-            Object selected = firstOrString(selectOne(atJsSuffix.group(1), base, ctx));
+            Object selected = templateExpanded
+                    ? atJsSuffix.group(1)
+                    : firstOrString(selectOne(atJsSuffix.group(1), base, ctx));
             return js(atJsSuffix.group(2), selected, ctx);
         }
         rule = value;
+        // 规则选择交给 Legado 内核；这里只保留 JS 后缀和模板展开。
+        if (isKernelJsonRule(rule, base, ctx)) {
+            List<Object> kernel = LegadoRuleEngine.jsonNodes(jsonRaw(base, ctx), rule);
+            if (!kernel.isEmpty()) return kernel;
+        }
+        if (isKernelHtmlRule(rule)) {
+            List<Object> kernel = LegadoRuleEngine.htmlNodes(base, rule);
+            if (!kernel.isEmpty()) return kernel;
+        }
         // JSON 书源的字段规则通常不带 $，例如 name:"title"、chapterName:"chapterName"。
         // 以前只把 $ 开头当 JSON，导致书名/章节名在 JSON 源上全部为空。
         if (base instanceof JsonElement && !rule.startsWith("/") && !rule.startsWith("@") && !rule.startsWith("$")) {
@@ -161,14 +196,58 @@ public final class LegadoRule {
         return out.toString();
     }
 
-    /** 后缀 JS 的 result 在 Legado 里是规则取到的文本；JSON 值保持原类型，数字才能参与运算。 */
+    /** 后缀 JS 的 result：单值保持原类型；多值必须传数组，否则目录规则只会拿到第一条。 */
     private static Object firstOrString(List<Object> nodes) {
         if (nodes == null || nodes.isEmpty()) return "";
-        Object node = nodes.get(0);
+        if (nodes.size() == 1) return jsBase(nodes.get(0));
+        JsonArray array = new JsonArray();
+        for (Object node : nodes) {
+            if (node instanceof JsonElement) array.add((JsonElement) node);
+            else if (node instanceof Element) array.add(((Element) node).text());
+            else if (node instanceof Document) array.add(((Document) node).text());
+            else array.add(value(node));
+        }
+        return array;
+    }
+
+    private static Object jsBase(Object node) {
         if (node instanceof Element) return ((Element) node).text();
         if (node instanceof Document) return ((Document) node).text();
         return node;
     }
+
+    private static boolean isKernelHtmlRule(String rule) {
+        if (rule == null || rule.isEmpty()) return false;
+        if (rule.startsWith("/") && rule.lastIndexOf('/') > 1) return false;
+        return !rule.contains("<js>") && !rule.contains("@js:") && !rule.contains("@JS:")
+                && !rule.contains("{{") && !rule.startsWith("$") && !rule.contains("://")
+                && !rule.startsWith("@json:") && !rule.startsWith("@JSON:")
+                && !rule.startsWith("@xpath:") && !rule.startsWith("@XPath:")
+                && !rule.startsWith("@css:") && !rule.contains("##");
+    }
+
+    private static boolean isKernelJsonRule(String rule, Object base, Context ctx) {
+        if (rule == null || rule.isEmpty()) return false;
+        if (rule.contains("<js>") || rule.contains("@js:") || rule.contains("@JS:") || rule.contains("{{")) return false;
+        if (rule.contains("||") || rule.contains("&&")) return false;
+        if (rule.startsWith("$") || base instanceof JsonElement) return true;
+        // 正文/目录接口直接返回 JSON 时，Legado 会把整页当 JsonPath 文档，而不是 HTML。
+        return ctx != null && isJsonText(ctx.raw) && !rule.startsWith("@");
+    }
+
+    private static boolean isJsonText(String text) {
+        if (TextUtils.isEmpty(text)) return false;
+        String value = text.trim();
+        return value.startsWith("{") || value.startsWith("[");
+    }
+
+    private static String jsonRaw(Object base, Context ctx) {
+        if (base instanceof JsonElement) return base.toString();
+        if (ctx != null && !TextUtils.isEmpty(ctx.raw)) return ctx.raw;
+        String text = asText(base);
+        return text == null ? "" : text;
+    }
+
 
     private static String valueOfAttribute(String name, Object base) {
         if (base instanceof Element) {
