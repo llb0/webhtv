@@ -19,18 +19,24 @@ public final class LegadoTrace {
     }
 
     public static void stage(String stage, LegadoSource source, String message) {
-        Log.d(TAG, "[" + (source == null ? "?" : source.displayName()) + "] " + stage + " " + cut(message));
+        write(Log.DEBUG, "[" + (source == null ? "?" : source.displayName()) + "] " + stage + " " + cut(message));
     }
 
     public static void rule(String stage, LegadoSource source, String rule, String message) {
-        Log.d(TAG, "[" + (source == null ? "?" : source.displayName()) + "] " + stage
+        write(Log.DEBUG, "[" + (source == null ? "?" : source.displayName()) + "] " + stage
                 + " rule=" + cut(rule) + " " + cut(message));
     }
 
     public static void fail(String stage, LegadoSource source, String rule, Throwable error) {
-        Log.w(TAG, "[" + (source == null ? "?" : source.displayName()) + "] " + stage
+        write(Log.WARN, "[" + (source == null ? "?" : source.displayName()) + "] " + stage
                 + " rule=" + cut(rule) + " error=" + (error == null ? "empty" : error.getClass().getSimpleName()
                 + ": " + error.getMessage()));
+    }
+
+    private static void write(int level, String line) {
+        if (level == Log.WARN) Log.w(TAG, line); else Log.d(TAG, line);
+        // release 包里 Log.d 可能被裁掉，诊断导出只认真实写入 SpiderDebug 的记录。
+        com.github.catvod.crawler.SpiderDebug.log(TAG, "%s", line);
     }
 
     private static String cut(String value) {

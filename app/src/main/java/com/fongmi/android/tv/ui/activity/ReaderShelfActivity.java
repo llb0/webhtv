@@ -22,7 +22,11 @@ import com.fongmi.android.tv.ui.novel.ReaderHistory;
 import com.fongmi.android.tv.ui.web.WebReaderActivity;
 import com.fongmi.android.tv.theme.WebHtvAlertDialogBuilder;
 
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -35,6 +39,10 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
 
     private ActivityReaderShelfBinding mBinding;
     private ReaderBookAdapter mAdapter;
+    private final List<ReaderBook> allBooks = new ArrayList<>();
+    private final Set<String> selectedIds = new LinkedHashSet<>();
+    private boolean selectionMode;
+    private String filterText = "";
     private int importPercent = -1;
     private volatile boolean caching;
 
@@ -53,6 +61,18 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
         mBinding.importBook.setOnClickListener(v -> pickFile());
         mBinding.sources.setOnClickListener(v -> openSources());
         mBinding.sourceSearch.setOnClickListener(v -> openSearch());
+        mBinding.filter.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            @Override public void afterTextChanged(android.text.Editable s) {
+                filterText = s == null ? "" : s.toString().trim().toLowerCase(Locale.getDefault());
+                applyFilter();
+            }
+        });
+        mBinding.selectMode.setOnClickListener(v -> setSelectionMode(!selectionMode));
+        mBinding.selectAll.setOnClickListener(v -> selectAllVisible());
+        mBinding.invert.setOnClickListener(v -> invertVisible());
+        mBinding.deleteSelected.setOnClickListener(v -> deleteSelected());
         refresh();
     }
 
@@ -65,11 +85,14 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
 
     private void refresh() {
         List<ReaderBook> books = ReaderBookStore.get().recent(500);
-        mAdapter.setItems(books);
-        mBinding.empty.setVisibility(books.isEmpty() ? View.VISIBLE : View.GONE);
+        allBooks.clear();
+        allBooks.addAll(books);
+        selectedIds.retainAll(bookIds(books));
+        applyFilter();
         mBinding.loading.setVisibility(View.GONE);
+        if (selectionMode && allBooks.isEmpty()) setSelectionMode(false);
         mBinding.recycler.post(() -> {
-            if (!books.isEmpty()) {
+            if (!allBooks.isEmpty()) {
                 View first = mBinding.recycler.getLayoutManager() == null ? null
                         : ((LinearLayoutManager) mBinding.recycler.getLayoutManager()).findViewByPosition(0);
                 if (first != null) first.requestFocus();
@@ -77,6 +100,109 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
                 mBinding.importBook.requestFocus();
             }
         });
+    }
+
+    private static Set<String> bookIds(List<ReaderBook> books) {
+        Set<String> ids = new LinkedHashSet<>();
+        for (ReaderBook book : books) if (book != null && book.id != null) ids.add(book.id);
+        return ids;
+    }
+
+    private void applyFilter() {
+        List<ReaderBook> visible = new ArrayList<>();
+        for (ReaderBook book : allBooks) {
+            if (book == null) continue;
+            if (filterText.isEmpty() || matches(book, filterText)) visible.add(book);
+        }
+        mAdapter.setSelectionMode(selectionMode);
+        mAdapter.setSelectedIds(selectedIds);
+        mAdapter.setItems(visible);
+        if (visible.isEmpty()) {
+            mBinding.empty.setText(allBooks.isEmpty() ? R.string.reader_shelf_empty_title : R.string.reader_shelf_filter_empty);
+            mBinding.empty.setVisibility(View.VISIBLE);
+        } else {
+            mBinding.empty.setVisibility(View.GONE);
+        }
+        updateBatchBar();
+    }
+
+    private boolean matches(ReaderBook book, String keyword) {
+        return contains(book.title, keyword) || contains(book.author, keyword);
+    }
+
+    private boolean contains(String value, String keyword) {
+        return value != null && value.toLowerCase(Locale.getDefault()).contains(keyword);
+    }
+
+    private void setSelectionMode(boolean enabled) {
+        selectionMode = enabled;
+        if (!enabled) selectedIds.clear();
+        mAdapter.setSelectionMode(selectionMode);
+        mAdapter.setSelectedIds(selectedIds);
+        mBinding.selectMode.setText(selectionMode ? R.string.reader_source_select_done : R.string.reader_source_select_mode);
+        updateBatchBar();
+    }
+
+    private void updateBatchBar() {
+        mBinding.batchBar.setVisibility(selectionMode ? View.VISIBLE : View.GONE);
+        mBinding.batchCount.setText(getString(R.string.reader_source_batch_count, selectedIds.size(), allBooks.size()));
+        mBinding.selectAll.setText(R.string.reader_source_select_all);
+    }
+
+    private void toggleSelected(ReaderBook book) {
+        if (book == null || book.id == null) return;
+        if (!selectedIds.remove(book.id)) selectedIds.add(book.id);
+        setSelectionMode(true);
+        mAdapter.setSelectedIds(selectedIds);
+    }
+
+    private List<ReaderBook> visibleBooks() {
+        List<ReaderBook> visible = new ArrayList<>();
+        for (ReaderBook book : allBooks) {
+            if (book != null && (filterText.isEmpty() || matches(book, filterText))) visible.add(book);
+        }
+        return visible;
+    }
+
+    private void selectAllVisible() {
+        for (ReaderBook book : visibleBooks()) if (book.id != null) selectedIds.add(book.id);
+        setSelectionMode(true);
+        mAdapter.setSelectedIds(selectedIds);
+    }
+
+    private void invertVisible() {
+        for (ReaderBook book : visibleBooks()) {
+            if (book == null || book.id == null) continue;
+            if (!selectedIds.remove(book.id)) selectedIds.add(book.id);
+        }
+        setSelectionMode(true);
+        mAdapter.setSelectedIds(selectedIds);
+    }
+
+    private void deleteSelected() {
+        if (selectedIds.isEmpty()) {
+            Toast.makeText(this, R.string.reader_shelf_select_none, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        List<ReaderBook> targets = new ArrayList<>();
+        for (ReaderBook book : allBooks) {
+            if (book != null && book.id != null && selectedIds.contains(book.id)) targets.add(book);
+        }
+        new WebHtvAlertDialogBuilder(this)
+                .setTitle(R.string.reader_shelf_delete)
+                .setMessage(getString(R.string.reader_shelf_batch_delete_message, targets.size()))
+                .setNegativeButton(R.string.dialog_cancel, null)
+                .setPositiveButton(R.string.reader_shelf_delete, (dialog, which) -> IMPORT_EXECUTOR.execute(() -> {
+                    for (ReaderBook book : targets) ReaderHistory.deleteBook(book);
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        selectedIds.clear();
+                        selectionMode = false;
+                        refresh();
+                        Toast.makeText(this, R.string.reader_shelf_deleted, Toast.LENGTH_SHORT).show();
+                    });
+                }))
+                .show();
     }
 
     private void pickFile() {
@@ -231,10 +357,19 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
     @Override
     public void onItemClick(ReaderBook book) {
         if (book == null) return;
+        if (selectionMode) {
+            toggleSelected(book);
+            return;
+        }
         ReaderBookStore.get().markOpen(book.id);
         Intent intent = new Intent(this, WebReaderActivity.class);
         intent.putExtra(WebReaderActivity.EXTRA_READER_BOOK_ID, book.id);
         intent.putExtra(WebReaderActivity.EXTRA_READER_CHAPTER, book.lastChapter);
         startActivity(intent);
+    }
+
+    @Override
+    public void onSelectClick(ReaderBook book) {
+        toggleSelected(book);
     }
 }

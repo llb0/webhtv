@@ -217,7 +217,8 @@ public final class LegadoBookService {
     public static String chapterContent(ReaderBook book, int index) throws Exception {
         if (book == null || index < 0 || index >= book.chapterCount()) throw new IllegalArgumentException("章节不存在");
         String cached = LegadoOfflineCache.read(book.id, index);
-        if (!TextUtils.isEmpty(cached)) return cached;
+        // 旧版本可能把只含 <br>/空白的内容写进缓存；这种缓存必须丢弃重拉，否则永远显示空白。
+        if (!blankContent(cached)) return cached;
         String content = downloadChapter(book, index);
         // 在线阅读顺手保留最近一章，断网后至少能重看当前章；整本缓存则必须由用户触发。
         LegadoOfflineCache.write(book.id, index, content);
@@ -238,7 +239,7 @@ public final class LegadoBookService {
         LegadoTrace.stage("content-response", source, "len=" + (raw == null ? 0 : raw.length()) + " " + tag);
         Page page = new Page(raw, Jsoup.parse(raw), chapterUrl);
         LegadoRule.Context ctx = new LegadoRule.Context(source, raw, chapterUrl, bookMap(null, title, chapterUrl));
-        String content = LegadoRule.html(source.contentRules().content, page.doc, ctx);
+        String content = trimContent(LegadoRule.html(source.contentRules().content, page.doc, ctx));
         LegadoTrace.rule("content", source, source.contentRules().content, "len=" + (content == null ? 0 : content.length()));
         String next = source.contentRules().nextContentUrl;
         for (int i = 0; i < 4 && !TextUtils.isEmpty(next); i++) {
@@ -249,23 +250,53 @@ public final class LegadoBookService {
             String nextRaw = LegadoHttp.get(source, nextUrl);
             Page nextPage = new Page(nextRaw, Jsoup.parse(nextRaw), nextUrl);
             LegadoRule.Context nextCtx = new LegadoRule.Context(source, nextRaw, nextUrl, ctx.book);
-            String part = LegadoRule.html(source.contentRules().content, nextPage.doc, nextCtx);
-            if (!TextUtils.isEmpty(part)) content = content + "\n" + part;
+            String part = trimContent(LegadoRule.html(source.contentRules().content, nextPage.doc, nextCtx));
+            if (!blankContent(part)) content = content + "\n" + part;
             page = nextPage;
             ctx = nextCtx;
             next = LegadoRule.string(source.contentRules().nextContentUrl, nextPage.doc, nextCtx);
         }
-        if (TextUtils.isEmpty(content)) {
-            LegadoTrace.rule("content-fallback", source, source.contentRules().content, "rule empty, use body html");
+        if (blankContent(content)) {
+            LegadoTrace.rule("content-fallback", source, source.contentRules().content, "rule blank, use body html");
             Element body = page.doc.body();
             if (body != null) {
                 body.select("script,style,nav,header,footer").remove();
-                content = body.html();
+                content = trimContent(fallbackBody(body));
             }
         }
         LegadoTrace.stage("content-result", source, "len=" + (content == null ? 0 : content.length()) + " " + tag);
-        if (TextUtils.isEmpty(content)) throw new IllegalStateException("正文为空" + tag);
+        if (blankContent(content)) throw new IllegalStateException("正文为空" + tag);
         return content;
+    }
+
+    /** 正文规则没命中时，优先取页面里最大的正文容器；实在找不到再退回整个 body。 */
+    private static String fallbackBody(Element body) {
+        Element best = null;
+        int bestLength = 0;
+        for (Element candidate : body.select("article, main, .content, #content, .read-content, #chaptercontent,"
+                + " .chapter-content, .novel-content, .article-content, .post-content")) {
+            int length = candidate.text() == null ? 0 : candidate.text().trim().length();
+            if (length > bestLength) {
+                best = candidate;
+                bestLength = length;
+            }
+        }
+        return best != null && bestLength >= 20 ? best.html() : body.html();
+    }
+
+    private static String trimContent(String value) {
+        return value == null ? "" : value.trim();
+    }
+
+    /** 规则命中但只拿到 <br>、空白或空壳节点时，也必须走 body 兜底，不能当正文返回。 */
+    private static boolean blankContent(String value) {
+        if (TextUtils.isEmpty(value)) return true;
+        String plain = value.replaceAll("<[^>]+>", "")
+                .replace("&nbsp;", " ")
+                .replace("\u00A0", " ")
+                .replace("\u3000", " ")
+                .trim();
+        return plain.isEmpty();
     }
 
     private static List<ReaderChapter> toc(LegadoSource source, String tocUrl, String bookUrl, Page detail) throws Exception {

@@ -3490,6 +3490,10 @@
     <string name="reader_shelf_sources">书源</string>
     <string name="reader_shelf_source_search">找书</string>
     <string name="reader_shelf_cache">缓存</string>
+    <string name="reader_shelf_filter_hint">搜索书名或作者</string>
+    <string name="reader_shelf_filter_empty">没有匹配的书</string>
+    <string name="reader_shelf_select_none">请先选择书籍</string>
+    <string name="reader_shelf_batch_delete_message">删除选中的 %1$d 本书？阅读进度也会一并删除。</string>
     <string name="reader_source_title">书源</string>
     <string name="reader_source_import">导入书源</string>
     <string name="reader_source_empty">还没有书源</string>

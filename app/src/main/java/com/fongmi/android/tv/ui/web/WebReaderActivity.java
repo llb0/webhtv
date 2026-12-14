@@ -224,11 +224,12 @@ public class WebReaderActivity extends AppCompatActivity {
         setContentView(R.layout.activity_web_reader);
         applyImmersive();
 
-        // 兼容 Android 13+ enableOnBackInvokedCallback：无论手势返回还是系统返回键，都直接关闭阅读页
+        // Android 13+ 开了 enableOnBackInvokedCallback 后，系统手势/返回键走这个回调，
+        // 不会再调用 Activity.onBackPressed()。这里必须先交给 HTML 收浮层，浮层关完才退出阅读。
         getOnBackPressedDispatcher().addCallback(this, new androidx.activity.OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
-                finish();
+                handleReaderBack();
             }
         });
 
@@ -1904,7 +1905,11 @@ public class WebReaderActivity extends AppCompatActivity {
 
     @Override
     public void onBackPressed() {
-        // 先让 HTML 关闭已打开的设置/目录/书签等浮层；没有浮层时才退出阅读。
+        handleReaderBack();
+    }
+
+    /** 先让 HTML 关闭已打开的设置/目录/书签等浮层；没有浮层时才退出阅读。 */
+    private void handleReaderBack() {
         if (webView == null) {
             finish();
             return;
@@ -1915,6 +1920,7 @@ public class WebReaderActivity extends AppCompatActivity {
                     // evaluateJavascript 返回的是 JSON 字面量，布尔 true 会带引号（"true"）。
                     // 直接和 "true" 比较永远不成立，导致有浮层时也退出阅读。
                     String result = value == null ? "" : value.replace("\"", "").trim();
+                    SpiderDebug.log(TAG, "readerBack result=%s", result);
                     if (!"true".equals(result)) finish();
                 });
     }

@@ -940,7 +940,7 @@ $('btnKeep').addEventListener('click', function(){
 
 /* ---------- 上一章 / 下一章 ---------- */
 $('btnPrevChapter').addEventListener('click', function(){
-    if(DATA.current > 0) goChapter(DATA.current - 1);
+    if(DATA.current > 0) goChapter(DATA.current - 1, -1);
 });
 $('btnNextChapter').addEventListener('click', function(){
     if(DATA.current < DATA.chapters.length - 1) goChapter(DATA.current + 1);
@@ -1519,8 +1519,8 @@ function pagePrev(){
         return;
     }
     if(currentPage > 0){ showPage(currentPage - 1, pageAnim); return; }
-    // 章节首页再往前 → 上一章
-    if(DATA.current > 0) goChapter(DATA.current - 1);
+    // 章节首页再往前 → 上一章最后一页，而不是上一章第一页
+    if(DATA.current > 0) goChapter(DATA.current - 1, -1);
     else showToast('已是第一章');
 }
 function pageNext(){
@@ -1697,7 +1697,7 @@ function swipeFinish(dir){
     if(tIdx < 0 || tIdx >= pages.length){
         // 章节边界：最后一页继续左滑 → 加载下一章；第一页继续右滑 → 上一章（影视+行为）
         if(dir === 1 && DATA.current < DATA.chapters.length - 1){ goChapter(DATA.current + 1); return; }
-        if(dir === -1 && DATA.current > 0){ goChapter(DATA.current - 1); return; }
+        if(dir === -1 && DATA.current > 0){ goChapter(DATA.current - 1, -1); return; }
         swipeBounce();
         return;
     }
@@ -2325,7 +2325,8 @@ var pendingBookmark = null;
 function bookmarkGoTo(b){
     if(!b) return;
     closeAllPanels();
-    showUI();
+    // 书签跳转后保持沉浸，不拉起底栏；底栏按钮可能和书签项落点重叠，避免误触设置面板。
+    hideUI();
     var targetChapter = (b.chapterIndex == null) ? -1 : (b.chapterIndex | 0);
     if(targetChapter >= 0 && targetChapter !== (DATA.current | 0)){
         // 先切章，等 __updateChapter 渲染完成后再定位页。
@@ -2377,7 +2378,7 @@ function renderBookmarks(){
         var del = document.createElement('button'); del.className = 'bm-del'; del.textContent = '✕';
         del.addEventListener('click', function(ev){ ev.stopPropagation(); bookmarkDelete(b.id); });
         item.appendChild(inner); item.appendChild(del);
-        item.addEventListener('click', function(){ bookmarkGoTo(b); });
+        item.addEventListener('click', function(ev){ ev.stopPropagation(); bookmarkGoTo(b); });
         box.appendChild(item);
     });
 }
@@ -2459,6 +2460,7 @@ var DATA = { kind:1, title:'', content:'', images:[], chapters:[], current:0, vo
 var BATCH = 5;
 var prevChapterIndex = 0;
 var switchWatchdog = null;
+var pendingChapterPage = null;
 
 function __injectReader(data){
     novelChapterLoading = false;
@@ -2501,6 +2503,7 @@ function __updateChapter(data){
     setTitle(DATA.title || DATA.vodName || '阅读');
     renderContent();
     window.scrollTo(0, 0);
+    applyPendingChapterPage();
     updatePageInfo();
     applyPendingBookmark();
     updateCharCount();
@@ -2509,6 +2512,15 @@ function __updateChapter(data){
     switchingChapter = false;
     reportProgress();
     if(typeof ttsContinueAfterChapter === 'function') ttsContinueAfterChapter();
+}
+function applyPendingChapterPage(){
+    if(pendingChapterPage == null) return;
+    var target = pendingChapterPage;
+    pendingChapterPage = null;
+    if(!pageMode || pages.length === 0) return;
+    if(target < 0) target = pages.length + target;
+    target = Math.max(0, Math.min(pages.length - 1, target));
+    if(target !== currentPage) showPage(target, 'none');
 }
 function setTitle(t){
     document.title = t || '阅读';
@@ -2864,7 +2876,7 @@ function appendComicChapterNav(){
     nav.className = 'comic-chapter-nav';
     var prevBtn = document.createElement('button');
     prevBtn.textContent = '◀ 上一章';
-    prevBtn.onclick = function(){ if(DATA.current > 0) goChapter(DATA.current - 1); };
+    prevBtn.onclick = function(){ if(DATA.current > 0) goChapter(DATA.current - 1, -1); };
     var nextBtn = document.createElement('button');
     nextBtn.textContent = '下一章 ▶';
     nextBtn.onclick = function(){ if(DATA.current < DATA.chapters.length - 1) goChapter(DATA.current + 1); };
@@ -2874,7 +2886,7 @@ function appendComicChapterNav(){
 }
 
 /* ---------- 漫画底部控制栏 ---------- */
-function comicPrevChapter(){ if(DATA.current > 0) goChapter(DATA.current - 1); else showToast('已是第一章'); }
+function comicPrevChapter(){ if(DATA.current > 0) goChapter(DATA.current - 1, -1); else showToast('已是第一章'); }
 function comicNextChapter(){ if(DATA.current < DATA.chapters.length - 1) goChapter(DATA.current + 1); else showToast('已是最后一章'); }
 function toggleComicMode(){
     comicMode = comicMode === 'h' ? 'v' : 'h';
@@ -3004,9 +3016,12 @@ function renderPdfPage(n){
 function showLoading(v){ $('loadingOverlay').hidden = !v; }
 
 /* ===================== 章节切换 ===================== */
-function goChapter(i){
+function goChapter(i, targetPage){
     if(i < 0){ showToast('已是第一章'); return; }
     if(i >= DATA.chapters.length){ showToast('已到最终章'); stopAuto(); return; }
+    // 从目录/书签切章时，抽屉和遮罩必须先收起；否则切完还停在浮层里。
+    closeAllPanels();
+    pendingChapterPage = (targetPage == null) ? null : (targetPage | 0);
     reportProgress();
     // 朗读中手动切章（或章末续读）：新章内容注入后从下一段继续朗读
     if(typeof ttsOnChapterSwitching === 'function') ttsOnChapterSwitching();
@@ -3023,6 +3038,7 @@ function goChapter(i){
     AndroidReader.loadChapter(ch.url);
 }
 function __chapterFailed(){
+    pendingChapterPage = null;
     restoreGen++;
     restoringPage = false;
     // 无缝衔接加载失败：解锁，允许下次滚动再试（不打断阅读）

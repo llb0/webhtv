@@ -21,10 +21,14 @@ public class ReaderBookAdapter extends RecyclerView.Adapter<ReaderBookAdapter.Ho
         void onDeleteClick(ReaderBook book);
 
         void onCacheClick(ReaderBook book);
+
+        void onSelectClick(ReaderBook book);
     }
 
     private final List<ReaderBook> items = new ArrayList<>();
+    private final java.util.Set<String> selected = new java.util.LinkedHashSet<>();
     private final OnClickListener listener;
+    private boolean selectionMode;
 
     public ReaderBookAdapter(OnClickListener listener) {
         this.listener = listener;
@@ -33,6 +37,18 @@ public class ReaderBookAdapter extends RecyclerView.Adapter<ReaderBookAdapter.Ho
     public void setItems(List<ReaderBook> books) {
         items.clear();
         if (books != null) items.addAll(books);
+        notifyDataSetChanged();
+    }
+
+    public void setSelectionMode(boolean enabled) {
+        if (selectionMode == enabled) return;
+        selectionMode = enabled;
+        notifyDataSetChanged();
+    }
+
+    public void setSelectedIds(java.util.Collection<String> ids) {
+        selected.clear();
+        if (ids != null) selected.addAll(ids);
         notifyDataSetChanged();
     }
 
@@ -58,14 +74,27 @@ public class ReaderBookAdapter extends RecyclerView.Adapter<ReaderBookAdapter.Ho
         else meta.append("无目录");
         if (book.isLegado() && book.cachedChapters > 0) meta.append("  ·  缓存 ").append(Math.min(book.cachedChapters, count)).append("/").append(count);
         holder.binding.meta.setText(meta.toString());
+        holder.binding.check.setVisibility(selectionMode ? View.VISIBLE : View.GONE);
+        holder.binding.check.setChecked(selected.contains(book.id));
         holder.binding.getRoot().setOnClickListener(v -> {
-            if (listener != null) listener.onItemClick(book);
+            if (listener == null) return;
+            if (selectionMode) listener.onSelectClick(book);
+            else listener.onItemClick(book);
+        });
+        holder.binding.getRoot().setOnLongClickListener(v -> {
+            if (listener == null) return false;
+            listener.onSelectClick(book);
+            return true;
+        });
+        holder.binding.check.setOnClickListener(v -> {
+            if (listener != null) listener.onSelectClick(book);
         });
         holder.binding.delete.setOnClickListener(v -> {
             if (listener != null) listener.onDeleteClick(book);
         });
         boolean online = book.isLegado();
-        holder.binding.cache.setVisibility(online ? View.VISIBLE : View.GONE);
+        holder.binding.cache.setVisibility(online && !selectionMode ? View.VISIBLE : View.GONE);
+        holder.binding.delete.setVisibility(selectionMode ? View.GONE : View.VISIBLE);
         holder.binding.cache.setText(book.cachedChapters > 0 ? "继续缓存" : "缓存");
         holder.binding.cache.setOnClickListener(v -> {
             if (listener != null && online) listener.onCacheClick(book);

@@ -11,6 +11,16 @@
     android:paddingHorizontal="24dp"
     android:paddingVertical="12dp">
 
+    <CheckBox
+        android:id="@+id/check"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:buttonTint="?attr/colorPrimary"
+        android:clickable="true"
+        android:focusable="false"
+        android:gravity="center"
+        android:visibility="gone" />
+
     <ImageView
         android:layout_width="40dp"
         android:layout_height="40dp"
