@@ -14,10 +14,18 @@ import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParser;
+
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** 暴露给书源 JS 的最小 API，不开放文件、进程、反射等能力。 */
 public class LegadoJsApi {
+
+    // Legado 的 java.put/java.get 是书源级临时变量，搜索/浏览的 bookUrl JS 会先 put('bid')
+    // 再拼详情地址，详情 init 里再用 get('bid') 取。之前只有同名的 HTTP get，导致脚本直接报错。
+    private static final Map<String, Map<String, String>> VARIABLES = new ConcurrentHashMap<>();
 
     private final LegadoSource source;
     private final Map<String, String> book;
@@ -124,8 +132,37 @@ public class LegadoJsApi {
         return Base64.encodeToString(text.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
     }
 
-    public String get(String url) {
-        return ajax(url);
+    /** java.get(key) 取书源变量；兼容旧源把 http 地址传给 java.get 当作请求。 */
+    public String get(String key) {
+        if (TextUtils.isEmpty(key)) return "";
+        if (key.startsWith("http://") || key.startsWith("https://")) return ajax(key);
+        String value = variables().get(key);
+        return value == null ? "" : value;
+    }
+
+    public void put(String key, Object value) {
+        if (TextUtils.isEmpty(key)) return;
+        variables().put(key, valueText(value));
+    }
+
+    public void remove(String key) {
+        if (!TextUtils.isEmpty(key)) variables().remove(key);
+    }
+
+    /** Rhino 传进来的 JS 数字是 Double，直接 toString 会把 bid 变成 7866495.0。 */
+    private static String valueText(Object value) {
+        if (value == null) return "";
+        if (value instanceof Number) {
+            double d = ((Number) value).doubleValue();
+            if (d == Math.rint(d) && Math.abs(d) <= 9_007_199_254_740_991d) return String.valueOf((long) d);
+            return String.valueOf(d);
+        }
+        return String.valueOf(value);
+    }
+
+    private Map<String, String> variables() {
+        String id = source == null || TextUtils.isEmpty(source.id()) ? "_" : source.id();
+        return VARIABLES.computeIfAbsent(id, key -> new ConcurrentHashMap<>());
     }
 
     /**
@@ -144,7 +181,17 @@ public class LegadoJsApi {
             String raw = TextUtils.isEmpty(sourceHtml) ? html : sourceHtml;
             Object baseValue = TextUtils.isEmpty(sourceHtml) ? base : sourceHtml;
             LegadoRule.Context ctx = new LegadoRule.Context(source, raw, baseUrl, book);
-            return LegadoRule.string(rule, baseValue, ctx).trim();
+            String valueOnBase = LegadoRule.string(rule, baseValue, ctx).trim();
+            if (!valueOnBase.isEmpty()) return valueOnBase;
+            // chapterList 的 JS 会拿当前章节节点当 result，但 java.getString('$.data.xxx')
+            // 取的是整页 JSON；当前节点取不到时再对整页 JSON 求一次。
+            JsonElement pageJson = null;
+            String trimmed = raw == null ? "" : raw.trim();
+            if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+                try { pageJson = JsonParser.parseString(trimmed); } catch (Throwable ignore) { }
+            }
+            if (pageJson != null) return LegadoRule.string(rule, pageJson, ctx).trim();
+            return "";
         } catch (Throwable e) {
             return "";
         }

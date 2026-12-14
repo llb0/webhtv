@@ -367,7 +367,14 @@ public final class LegadoBookService {
         String cover = LegadoRule.string(rules.coverUrl, page.doc, ctx);
         detail.coverUrl = TextUtils.isEmpty(cover) ? "" : LegadoHttp.resolve(page.url, cover);
         detail.intro = LegadoRule.string(rules.intro, page.doc, ctx);
-        detail.tocUrl = LegadoRule.string(rules.tocUrl, page.doc, ctx);
+        java.util.Map<String, String> initVars = evalInit(source, rules.init, page, ctx);
+        String tocRule = rules.tocUrl == null ? "" : rules.tocUrl.trim();
+        if (tocRule.matches("[A-Za-z_][A-Za-z0-9_]*") && initVars.containsKey(tocRule)) {
+            detail.tocUrl = initVars.get(tocRule);
+            LegadoTrace.rule("detail-init-toc", source, tocRule, "value=" + detail.tocUrl);
+        } else {
+            detail.tocUrl = LegadoRule.string(rules.tocUrl, page.doc, ctx);
+        }
         if (TextUtils.isEmpty(detail.tocUrl)) {
             detail.tocUrl = item.bookUrl;
             LegadoTrace.rule("detail-toc-fallback", source, rules.tocUrl, "use bookUrl");
@@ -375,6 +382,27 @@ public final class LegadoBookService {
         detail.tocUrl = LegadoHttp.resolve(page.url, detail.tocUrl);
         LegadoTrace.rule("detail-info", source, rules.name, "name=" + detail.name + " toc=" + detail.tocUrl);
         return detail;
+    }
+
+    /** Legado 的 ruleBookInfo.init 返回一个 JSON 对象，tocUrl 可以直接写对象里的字段名。 */
+    private static java.util.Map<String, String> evalInit(LegadoSource source, String init, Page page,
+                                                          LegadoRule.Context ctx) {
+        java.util.Map<String, String> out = new java.util.LinkedHashMap<>();
+        if (TextUtils.isEmpty(init)) return out;
+        try {
+            String raw = LegadoJs.eval(init, source, ctx.book, page.url, page.doc, ctx.keyword, ctx.page, page.raw);
+            if (TextUtils.isEmpty(raw)) return out;
+            JsonElement parsed = JsonParser.parseString(raw);
+            if (!parsed.isJsonObject()) return out;
+            for (java.util.Map.Entry<String, JsonElement> entry : parsed.getAsJsonObject().entrySet()) {
+                JsonElement value = entry.getValue();
+                if (value != null && value.isJsonPrimitive()) out.put(entry.getKey(), value.getAsString());
+            }
+            LegadoTrace.rule("detail-init", source, init, "keys=" + out.keySet());
+        } catch (Throwable e) {
+            LegadoTrace.fail("detail-init", source, init, e);
+        }
+        return out;
     }
 
     private static List<BookItem> parseList(LegadoSource source, Page page, LegadoSource.RuleSet rules,

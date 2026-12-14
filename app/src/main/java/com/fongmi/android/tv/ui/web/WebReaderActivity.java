@@ -347,7 +347,9 @@ public class WebReaderActivity extends AppCompatActivity {
                 if (pendingJson != null) {
                     inject(pendingJson);
                     pendingJson = null;
-                } else if (!localPath.isEmpty()) {
+                } else if (readerBook != null || !localPath.isEmpty()) {
+                    // 书架书目必须走 buildReaderBookJson：它按目录一章一章取正文。
+                    // 以前 readerBook 的 localPath 为空，会误走 payload 分支，chapters 直接为空。
                     loadLocalFileAsync();
                 } else {
                     buildDataJsonAsync();
@@ -716,9 +718,17 @@ public class WebReaderActivity extends AppCompatActivity {
             data.put("current", safe);
             data.put("chapters", buildBookChaptersJson(book));
             data.put("title", safe < book.chapterCount() ? chapterName(safe) : (book.title == null ? "" : book.title));
-            data.put("content", book.isLegado()
-                    ? LegadoBookService.chapterContent(book, safe)
-                    : LocalBookContent.chapter(book, safe));
+            // 正文失败不能把整本书的目录一起丢掉：读者至少还能看到章节并手动切章。
+            String content = "";
+            try {
+                content = book.isLegado()
+                        ? LegadoBookService.chapterContent(book, safe)
+                        : LocalBookContent.chapter(book, safe);
+            } catch (Throwable e) {
+                SpiderDebug.log(TAG, "readerBookContent failed id=%s at=%d", book.id, safe);
+                SpiderDebug.log(TAG, e);
+            }
+            data.put("content", content);
             data.put("restore", restoreAnchor > 0);
             return data.toString();
         } catch (Throwable e) {

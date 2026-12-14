@@ -33,6 +33,9 @@ public final class LegadoRule {
     private static final Pattern TEXT_SUFFIX = Pattern.compile("(.*)/text\\(\\)$", Pattern.DOTALL);
     // Legado 的 class.xxx.0 / tag.a.0 是索引选择，不是 CSS 类名，jsoup 不认这种写法。
     private static final Pattern CSS_INDEX = Pattern.compile("(.+)\\.(-?\\d+)$");
+    private static final Pattern JS_SUFFIX = Pattern.compile("^(.*?)<js>(.*)</js>$", Pattern.DOTALL);
+    private static final Pattern AT_JS_SUFFIX = Pattern.compile("^(.*?)@js:(.*)$", Pattern.DOTALL | Pattern.CASE_INSENSITIVE);
+    private static final Pattern TEMPLATE = Pattern.compile("\\{\\{(.*?)\\}\\}", Pattern.DOTALL);
 
     private LegadoRule() {
     }
@@ -93,6 +96,28 @@ public final class LegadoRule {
 
     private static List<Object> selectOne(String rule, Object base, Context ctx) {
         if (base == null) return Collections.emptyList();
+        String value = rule == null ? "" : rule.trim();
+        // 先展开 {{规则}} 模板；Legado 常见于 kind/书址这类“模板 + <js>后处理”的写法。
+        if (value.contains("{{")) value = interpolate(value, base, ctx);
+        // Legado 的 selector<js>...</js> / selector@js:... 表示先取值，再把结果作为
+        // JS 的 result 执行。以前整串交给 JSON/CSS，bookUrl 这种规则永远为空。
+        Matcher jsSuffix = JS_SUFFIX.matcher(value);
+        if (jsSuffix.matches() && !jsSuffix.group(1).trim().isEmpty()) {
+            Object selected = firstOrString(selectOne(jsSuffix.group(1), base, ctx));
+            return js(jsSuffix.group(2), selected, ctx);
+        }
+        Matcher atJsSuffix = AT_JS_SUFFIX.matcher(value);
+        if (atJsSuffix.matches() && !atJsSuffix.group(1).trim().isEmpty()) {
+            Object selected = firstOrString(selectOne(atJsSuffix.group(1), base, ctx));
+            return js(atJsSuffix.group(2), selected, ctx);
+        }
+        rule = value;
+        // JSON 书源的字段规则通常不带 $，例如 name:"title"、chapterName:"chapterName"。
+        // 以前只把 $ 开头当 JSON，导致书名/章节名在 JSON 源上全部为空。
+        if (base instanceof JsonElement && !rule.startsWith("/") && !rule.startsWith("@") && !rule.startsWith("$")) {
+            List<Object> jsonNodes = json(rule, base, ctx);
+            if (!jsonNodes.isEmpty()) return jsonNodes;
+        }
         // @tag.xxx 是选择子节点，不是属性；必须排在单属性规则之前。
         if (rule.startsWith("@tag.")) return css(rule, base);
         // 单独的 @text/@html/@href/@src：Legado 表示直接取 base 自身，不能再走 css 选择器。
@@ -122,6 +147,27 @@ public final class LegadoRule {
         List<Object> out = new ArrayList<>();
         out.add(valueOfAttribute(name, base));
         return out;
+    }
+
+    /** 模板变量取值；模板本身没有命中时保留空串，避免把 {{x}} 当 CSS 类名。 */
+    private static String interpolate(String rule, Object base, Context ctx) {
+        Matcher matcher = TEMPLATE.matcher(rule);
+        StringBuffer out = new StringBuffer();
+        while (matcher.find()) {
+            String value = string(matcher.group(1), base, ctx);
+            matcher.appendReplacement(out, Matcher.quoteReplacement(value));
+        }
+        matcher.appendTail(out);
+        return out.toString();
+    }
+
+    /** 后缀 JS 的 result 在 Legado 里是规则取到的文本；JSON 值保持原类型，数字才能参与运算。 */
+    private static Object firstOrString(List<Object> nodes) {
+        if (nodes == null || nodes.isEmpty()) return "";
+        Object node = nodes.get(0);
+        if (node instanceof Element) return ((Element) node).text();
+        if (node instanceof Document) return ((Document) node).text();
+        return node;
     }
 
     private static String valueOfAttribute(String name, Object base) {
