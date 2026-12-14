@@ -28,7 +28,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -44,7 +44,8 @@ public class LegadoSearchActivity extends BaseActivity implements LegadoBookAdap
     public static final String EXTRA_BROWSE = "legadoBrowse";
 
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
-    private static final ExecutorService SEARCH_POOL = Executors.newFixedThreadPool(4);
+    // 书源搜索是网络请求集合，4 个线程会被几百个源拖死；提高到 24 个并改为“完成一个收一个”。
+    private static final ExecutorService SEARCH_POOL = Executors.newFixedThreadPool(24);
 
     private ActivityLegadoSearchBinding mBinding;
     private LegadoBookAdapter mAdapter;
@@ -196,28 +197,50 @@ public class LegadoSearchActivity extends BaseActivity implements LegadoBookAdap
                 finishLoad(gen, reset, new ArrayList<>(), "没有启用的书源", false);
                 return;
             }
-            List<Callable<SearchResult>> tasks = new ArrayList<>();
+
+            // 之前 invokeAll(tasks, 30s) 是“所有书源合计 30 秒”，排在后面的几百个源会被直接取消。
+            // 现在改成完成队列：哪个源先返回就先收，给整体搜索一个时间预算，未完成的源单独取消。
+            ExecutorCompletionService<SearchResult> completion =
+                    new ExecutorCompletionService<>(SEARCH_POOL);
+            List<Future<SearchResult>> futures = new ArrayList<>();
+            int skipped = 0;
             for (LegadoSource source : sources) {
-                tasks.add(() -> {
+                if (source == null || TextUtils.isEmpty(source.searchUrl)) {
+                    skipped++;
+                    continue;
+                }
+                futures.add(completion.submit(() -> {
                     try {
                         return new SearchResult(source, LegadoBookService.search(source, keyword, next), null);
                     } catch (Throwable e) {
                         return new SearchResult(source, new ArrayList<>(), message(e));
                     }
-                });
+                }));
             }
-            List<Future<SearchResult>> futures;
-            try {
-                futures = SEARCH_POOL.invokeAll(tasks, 30, TimeUnit.SECONDS);
-            } catch (Throwable e) {
-                finishLoad(gen, reset, new ArrayList<>(), message(e), false);
+            if (futures.isEmpty()) {
+                finishLoad(gen, reset, new ArrayList<>(),
+                        skipped + " 个书源没有搜索地址", false);
                 return;
             }
+
             List<LegadoBookService.BookItem> books = new ArrayList<>();
             int failed = 0;
-            for (Future<SearchResult> future : futures) {
+            int completed = 0;
+            long deadline = System.currentTimeMillis() + 25_000L;
+            for (int i = 0; i < futures.size(); i++) {
+                long remain = deadline - System.currentTimeMillis();
+                if (remain <= 0) {
+                    failed += futures.size() - i;
+                    break;
+                }
                 try {
+                    Future<SearchResult> future = completion.poll(remain, TimeUnit.MILLISECONDS);
+                    if (future == null) {
+                        failed += futures.size() - i;
+                        break;
+                    }
                     SearchResult result = future.get();
+                    completed++;
                     if (result == null) continue;
                     if (result.error != null) failed++;
                     books.addAll(result.items);
@@ -225,7 +248,17 @@ public class LegadoSearchActivity extends BaseActivity implements LegadoBookAdap
                     failed++;
                 }
             }
-            finishLoad(gen, reset, dedupe(books), failed > 0 ? failed + " 个书源失败" : null, books.size() > 0);
+            for (Future<SearchResult> future : futures) {
+                if (!future.isDone()) future.cancel(true);
+            }
+            String note = null;
+            if (skipped > 0 || failed > 0) {
+                note = "已处理 " + completed + " 个，"
+                        + (skipped > 0 ? skipped + " 个无搜索地址" : "")
+                        + (skipped > 0 && failed > 0 ? "，" : "")
+                        + (failed > 0 ? failed + " 个超时或失败" : "");
+            }
+            finishLoad(gen, reset, dedupe(books), note, books.size() > 0);
         });
     }
 

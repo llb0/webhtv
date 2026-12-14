@@ -9,6 +9,9 @@ import com.fongmi.android.tv.reader.ReaderChapter;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -29,7 +32,7 @@ public final class LegadoBookService {
         Request request = buildRequest(source.searchUrl, keyword, page);
         String raw = request(source, request);
         Page pageData = new Page(raw, Jsoup.parse(raw), request.url);
-        return parseList(source, pageData, source.searchRules());
+        return parseList(source, pageData, source.searchRules(), keyword, page);
     }
 
     public static List<BookItem> explore(LegadoSource source, String categoryUrl, int page) throws Exception {
@@ -38,27 +41,96 @@ public final class LegadoBookService {
         String url = LegadoHttp.resolve(source.url, replacePage(categoryUrl, page));
         String raw = LegadoHttp.get(source, url);
         Page pageData = new Page(raw, Jsoup.parse(raw), url);
-        return parseList(source, pageData, source.exploreRules());
+        LegadoSource.RuleSet rules = source.exploreRules();
+        // 有些源只配了 ruleSearch，exploreUrl 仍可用；列表规则为空时借用搜索规则，避免分类能点开却全是空。
+        if (TextUtils.isEmpty(rules.bookList) && TextUtils.isEmpty(rules.name)
+                && !TextUtils.isEmpty(source.searchRules().bookList)) {
+            rules = source.searchRules();
+        }
+        return parseList(source, pageData, rules, "", page);
     }
 
     public static List<Category> categories(LegadoSource source) {
         List<Category> out = new ArrayList<>();
         if (source == null || TextUtils.isEmpty(source.exploreUrl)) return out;
-        String raw = source.exploreUrl.replace("\r", "\n");
-        for (String group : raw.split("&&|\\n")) {
-            String item = group == null ? "" : group.trim();
-            if (item.isEmpty()) continue;
-            String name = "浏览";
-            String url = item;
-            int split = item.indexOf("::");
-            if (split > 0) {
-                name = item.substring(0, split).trim();
-                url = item.substring(split + 2).trim();
+        String raw = source.exploreUrl.replace("\r", "\n").trim();
+        // 新版 Legado 允许 exploreUrl 直接写 JSON 数组/对象；先按 JSON 解析，失败再按行解析。
+        if (raw.startsWith("[") || raw.startsWith("{")) {
+            try {
+                collectExplore(JsonParser.parseString(raw), out, source);
+            } catch (Throwable ignore) {
             }
-            if (TextUtils.isEmpty(url)) continue;
-            out.add(new Category(name, url));
+        }
+        if (out.isEmpty()) {
+            for (String group : raw.split("&&|\\n")) {
+                String item = group == null ? "" : group.trim();
+                if (item.isEmpty()) continue;
+                String name = "";
+                String url = item;
+                int split = item.indexOf("::");
+                if (split > 0) {
+                    name = item.substring(0, split).trim();
+                    url = item.substring(split + 2).trim();
+                }
+                if (TextUtils.isEmpty(url)) continue;
+                addCategory(out, name, url, source);
+            }
         }
         return out;
+    }
+
+    private static void collectExplore(JsonElement element, List<Category> out, LegadoSource source) {
+        if (element == null || element.isJsonNull()) return;
+        if (element.isJsonArray()) {
+            for (JsonElement child : element.getAsJsonArray()) collectExplore(child, out, source);
+        } else if (element.isJsonObject()) {
+            JsonObject object = element.getAsJsonObject();
+            String name = first(text(object, "name"), text(object, "title"), text(object, "group"));
+            String url = first(text(object, "url"), text(object, "link"));
+            if (!TextUtils.isEmpty(url)) addCategory(out, name, url, source);
+            // 兼容 {group:[{name,url}]} / {data:[...]} 这类包装。
+            for (String key : new String[]{"list", "data", "groups", "items", "children"}) {
+                JsonElement child = object.get(key);
+                if (child != null && (child.isJsonArray() || child.isJsonObject())) collectExplore(child, out, source);
+            }
+        }
+    }
+
+    private static String text(JsonObject object, String key) {
+        JsonElement element = object == null ? null : object.get(key);
+        if (element == null || element.isJsonNull()) return "";
+        return element.isJsonPrimitive() ? element.getAsString() : "";
+    }
+
+    private static void addCategory(List<Category> out, String name, String url, LegadoSource source) {
+        String cleanUrl = url == null ? "" : url.trim();
+        if (TextUtils.isEmpty(cleanUrl)) return;
+        for (Category category : out) {
+            if (cleanUrl.equals(category.url)) return;
+        }
+        String cleanName = name == null ? "" : name.trim();
+        if (TextUtils.isEmpty(cleanName)) cleanName = fallbackCategoryName(cleanUrl, out.size() + 1, source);
+        // 很多源把分类名留空或都写成“浏览”，直接显示会变成一长排同名标签；同名时补序号。
+        if (hasCategoryName(out, cleanName)) cleanName = cleanName + " " + (out.size() + 1);
+        out.add(new Category(cleanName, cleanUrl));
+    }
+
+    private static boolean hasCategoryName(List<Category> out, String name) {
+        for (Category category : out) {
+            if (category != null && name.equals(category.name)) return true;
+        }
+        return false;
+    }
+
+    private static String fallbackCategoryName(String url, int index, LegadoSource source) {
+        try {
+            String absolute = LegadoHttp.resolve(source == null ? "" : source.url, url);
+            android.net.Uri uri = android.net.Uri.parse(absolute);
+            String host = uri.getHost();
+            if (!TextUtils.isEmpty(host)) return host;
+        } catch (Throwable ignore) {
+        }
+        return "分类 " + index;
     }
 
     public static ReaderBook findShelf(LegadoSource source, BookItem item) {
@@ -194,13 +266,14 @@ public final class LegadoBookService {
         return detail;
     }
 
-    private static List<BookItem> parseList(LegadoSource source, Page page, LegadoSource.RuleSet rules) {
-        LegadoRule.Context ctx = page.ctx(source, page.url);
+    private static List<BookItem> parseList(LegadoSource source, Page page, LegadoSource.RuleSet rules,
+                                           String keyword, int pageNo) {
+        LegadoRule.Context ctx = page.ctx(source, page.url, keyword, pageNo);
         List<Object> nodes = LegadoRule.nodes(rules.bookList, page.doc, ctx);
         if (nodes.isEmpty()) nodes = java.util.Collections.singletonList((Object) page.doc);
         List<BookItem> out = new ArrayList<>();
         for (Object node : nodes) {
-            LegadoRule.Context childCtx = page.ctx(source, page.url);
+            LegadoRule.Context childCtx = page.ctx(source, page.url, keyword, pageNo);
             String name = LegadoRule.string(rules.name, node, childCtx);
             String bookUrl = LegadoRule.string(rules.bookUrl, node, childCtx);
             if (TextUtils.isEmpty(bookUrl)) continue;
@@ -350,9 +423,13 @@ public final class LegadoBookService {
         }
 
         LegadoRule.Context ctx(LegadoSource source, String bookUrl) {
+            return ctx(source, bookUrl, "", 1);
+        }
+
+        LegadoRule.Context ctx(LegadoSource source, String bookUrl, String keyword, int pageNo) {
             java.util.Map<String, String> book = new java.util.LinkedHashMap<>();
             book.put("bookUrl", bookUrl == null ? "" : bookUrl);
-            return new LegadoRule.Context(source, raw, url, book);
+            return new LegadoRule.Context(source, raw, url, book, keyword, pageNo);
         }
     }
 }

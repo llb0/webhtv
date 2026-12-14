@@ -19,6 +19,16 @@ public final class LegadoJs {
     }
 
     public static String eval(String script, LegadoSource source, Map<String, String> book, String baseUrl) {
+        return eval(script, source, book, baseUrl, null, "", 1);
+    }
+
+    public static String eval(String script, LegadoSource source, Map<String, String> book, String baseUrl,
+                              Object base, String keyword, int page) {
+        return eval(script, source, book, baseUrl, base, keyword, page, "");
+    }
+
+    public static String eval(String script, LegadoSource source, Map<String, String> book, String baseUrl,
+                              Object base, String keyword, int page, String html) {
         Context cx = Context.enter();
         try {
             cx.setOptimizationLevel(-1);
@@ -42,6 +52,11 @@ public final class LegadoJs {
             ScriptableObject.putProperty(scope, "source", jsSource);
             ScriptableObject.putProperty(scope, "book", jsBook);
             ScriptableObject.putProperty(scope, "baseUrl", baseUrl == null ? "" : baseUrl);
+            ScriptableObject.putProperty(scope, "base", baseUrl == null ? "" : baseUrl);
+            ScriptableObject.putProperty(scope, "key", keyword == null ? "" : keyword);
+            ScriptableObject.putProperty(scope, "page", page);
+            ScriptableObject.putProperty(scope, "html", html == null ? "" : html);
+            ScriptableObject.putProperty(scope, "result", jsValue(cx, scope, base));
             ScriptableObject.putProperty(scope, "java", Context.javaToJS(new LegadoJsApi(source, book, baseUrl), scope));
             if (source != null && source.jsLib != null && !source.jsLib.trim().isEmpty()) {
                 cx.evaluateString(scope, source.jsLib, "legado-jsLib", 1, null);
@@ -66,6 +81,26 @@ public final class LegadoJs {
 
     private static void put(Scriptable scope, String key, String value) {
         ScriptableObject.putProperty(scope, key, value == null ? "" : value);
+    }
+
+    /**
+     * Legado 的 @js 规则里 result 通常是上一条规则得到的 HTML 字符串；JSON 书源则直接是对象。
+     * 这里把 Jsoup 节点转成 outerHtml，把 JSON 解析成 JS 对象，避免脚本访问 result.xxx 时全是 undefined。
+     */
+    private static Object jsValue(Context cx, Scriptable scope, Object base) {
+        if (base == null) return "";
+        if (base instanceof org.jsoup.nodes.Element) return ((org.jsoup.nodes.Element) base).outerHtml();
+        if (base instanceof org.jsoup.nodes.Document) return ((org.jsoup.nodes.Document) base).outerHtml();
+        if (base instanceof com.google.gson.JsonElement) {
+            String json = base.toString();
+            try {
+                return cx.evaluateString(scope, "(" + json + ")", "legado-js-base", 1, null);
+            } catch (Throwable ignore) {
+                return json;
+            }
+        }
+        if (base instanceof String) return base;
+        return String.valueOf(base);
     }
 
     private static final class SafeShutter implements ClassShutter {

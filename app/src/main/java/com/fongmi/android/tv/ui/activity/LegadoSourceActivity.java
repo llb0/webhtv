@@ -17,7 +17,11 @@ import com.fongmi.android.tv.ui.adapter.ReaderSourceAdapter;
 import com.fongmi.android.tv.ui.base.BaseActivity;
 import com.fongmi.android.tv.theme.WebHtvAlertDialogBuilder;
 
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -29,6 +33,10 @@ public class LegadoSourceActivity extends BaseActivity implements ReaderSourceAd
 
     private ActivityReaderSourceBinding mBinding;
     private ReaderSourceAdapter mAdapter;
+    private final List<LegadoSource> allSources = new ArrayList<>();
+    private final Set<String> selectedIds = new LinkedHashSet<>();
+    private boolean selectionMode;
+    private String filterText = "";
 
     @Override
     protected ViewBinding getBinding() {
@@ -43,6 +51,18 @@ public class LegadoSourceActivity extends BaseActivity implements ReaderSourceAd
         mBinding.recycler.setAdapter(mAdapter);
         mBinding.back.setOnClickListener(v -> finish());
         mBinding.importSource.setOnClickListener(v -> startActivityForResult(new Intent(this, FileActivity.class), REQUEST_PICK_SOURCE));
+        mBinding.filter.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            @Override public void afterTextChanged(android.text.Editable s) {
+                filterText = s == null ? "" : s.toString().trim().toLowerCase(Locale.getDefault());
+                applyFilter();
+            }
+        });
+        mBinding.selectMode.setOnClickListener(v -> setSelectionMode(!selectionMode));
+        mBinding.selectAll.setOnClickListener(v -> selectAllVisible());
+        mBinding.invert.setOnClickListener(v -> invertVisible());
+        mBinding.deleteSelected.setOnClickListener(v -> deleteSelected());
         refresh();
     }
 
@@ -54,11 +74,113 @@ public class LegadoSourceActivity extends BaseActivity implements ReaderSourceAd
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 mBinding.loading.setVisibility(View.GONE);
-                mAdapter.setItems(sources);
-                mBinding.empty.setVisibility(sources.isEmpty() ? View.VISIBLE : View.GONE);
-                if (sources.isEmpty()) mBinding.importSource.requestFocus();
+                allSources.clear();
+                allSources.addAll(sources);
+                selectedIds.retainAll(sourceIds(sources));
+                applyFilter();
+                if (allSources.isEmpty()) mBinding.importSource.requestFocus();
             });
         });
+    }
+
+    private static Set<String> sourceIds(List<LegadoSource> sources) {
+        Set<String> ids = new LinkedHashSet<>();
+        for (LegadoSource source : sources) if (source != null) ids.add(source.id());
+        return ids;
+    }
+
+    private void applyFilter() {
+        List<LegadoSource> visible = new ArrayList<>();
+        for (LegadoSource source : allSources) {
+            if (source == null) continue;
+            if (filterText.isEmpty() || matches(source, filterText)) visible.add(source);
+        }
+        mAdapter.setSelectionMode(selectionMode);
+        mAdapter.setSelectedIds(selectedIds);
+        mAdapter.setItems(visible);
+        if (visible.isEmpty()) {
+            mBinding.empty.setText(allSources.isEmpty() ? R.string.reader_source_empty : R.string.reader_source_filter_empty);
+            mBinding.empty.setVisibility(View.VISIBLE);
+        } else {
+            mBinding.empty.setVisibility(View.GONE);
+        }
+        updateBatchBar();
+    }
+
+    private boolean matches(LegadoSource source, String keyword) {
+        return contains(source.name, keyword) || contains(source.url, keyword) || contains(source.group, keyword);
+    }
+
+    private boolean contains(String value, String keyword) {
+        return value != null && value.toLowerCase(Locale.getDefault()).contains(keyword);
+    }
+
+    private void setSelectionMode(boolean enabled) {
+        selectionMode = enabled;
+        if (!enabled) selectedIds.clear();
+        mAdapter.setSelectionMode(selectionMode);
+        mAdapter.setSelectedIds(selectedIds);
+        mBinding.selectMode.setText(selectionMode ? R.string.reader_source_select_done : R.string.reader_source_select_mode);
+        updateBatchBar();
+    }
+
+    private void updateBatchBar() {
+        mBinding.batchBar.setVisibility(selectionMode ? View.VISIBLE : View.GONE);
+        mBinding.batchCount.setText(getString(R.string.reader_source_batch_count, selectedIds.size(), allSources.size()));
+        mBinding.selectAll.setText(R.string.reader_source_select_all);
+    }
+
+    private void toggleSelected(LegadoSource source) {
+        if (source == null) return;
+        String id = source.id();
+        if (!selectedIds.remove(id)) selectedIds.add(id);
+        setSelectionMode(true);
+        mAdapter.setSelectedIds(selectedIds);
+    }
+
+    private List<LegadoSource> visibleSources() {
+        List<LegadoSource> visible = new ArrayList<>();
+        for (LegadoSource source : allSources) {
+            if (source != null && (filterText.isEmpty() || matches(source, filterText))) visible.add(source);
+        }
+        return visible;
+    }
+
+    private void selectAllVisible() {
+        for (LegadoSource source : visibleSources()) selectedIds.add(source.id());
+        setSelectionMode(true);
+        mAdapter.setSelectedIds(selectedIds);
+    }
+
+    private void invertVisible() {
+        for (LegadoSource source : visibleSources()) {
+            String id = source.id();
+            if (!selectedIds.remove(id)) selectedIds.add(id);
+        }
+        setSelectionMode(true);
+        mAdapter.setSelectedIds(selectedIds);
+    }
+
+    private void deleteSelected() {
+        if (selectedIds.isEmpty()) {
+            Toast.makeText(this, R.string.reader_source_select_none, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        List<String> ids = new ArrayList<>(selectedIds);
+        new WebHtvAlertDialogBuilder(this)
+                .setTitle(R.string.reader_source_delete_selected)
+                .setMessage(getString(R.string.reader_source_batch_delete_message, ids.size()))
+                .setNegativeButton(R.string.dialog_cancel, null)
+                .setPositiveButton(R.string.reader_source_delete, (dialog, which) -> IO.execute(() -> {
+                    LegadoSourceStore.get().removeAll(ids);
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        selectedIds.clear();
+                        selectionMode = false;
+                        refresh();
+                    });
+                }))
+                .show();
     }
 
     @Override
@@ -98,11 +220,20 @@ public class LegadoSourceActivity extends BaseActivity implements ReaderSourceAd
     @Override
     public void onItemClick(LegadoSource source) {
         if (source == null) return;
+        if (selectionMode) {
+            toggleSelected(source);
+            return;
+        }
         if (!source.enabled) {
-            Toast.makeText(this, "书源已停用", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, R.string.reader_source_disabled, Toast.LENGTH_SHORT).show();
             return;
         }
         startActivity(LegadoSearchActivity.browseIntent(this, source.id()));
+    }
+
+    @Override
+    public void onSelectClick(LegadoSource source) {
+        toggleSelected(source);
     }
 
     @Override
@@ -119,6 +250,7 @@ public class LegadoSourceActivity extends BaseActivity implements ReaderSourceAd
                 .setNegativeButton(R.string.dialog_cancel, null)
                 .setPositiveButton(R.string.reader_source_delete, (dialog, which) -> {
                     LegadoSourceStore.get().remove(source.id());
+                    selectedIds.remove(source.id());
                     refresh();
                 })
                 .show();

@@ -3528,6 +3528,17 @@
     <string name="reader_cache_failed">Cache failed: %1$s</string>
     <string name="reader_cache_manual_only">Offline cache is kept until you delete this book from the bookshelf</string>
     <string name="reader_source_more">Load more</string>
+    <string name="reader_source_select_done">Done</string>
+    <string name="reader_source_filter_empty">No matching book sources</string>
+    <string name="reader_source_select_none">Select book sources first</string>
+    <string name="reader_source_disabled">This book source is disabled</string>
+    <string name="reader_source_filter_hint">Filter by name or URL</string>
+    <string name="reader_source_select_mode">Select</string>
+    <string name="reader_source_select_all">Select all</string>
+    <string name="reader_source_invert">Invert</string>
+    <string name="reader_source_delete_selected">Delete selected</string>
+    <string name="reader_source_batch_count">Selected %1$d / %2$d</string>
+    <string name="reader_source_batch_delete_message">Delete %1$d selected sources? Their bookshelf books stay, but opening them will fail.</string>
     <string name="reader_source_add">Add</string>
     <string name="reader_source_loading_book">Loading book…</string>
     <string name="reader_source_in_shelf">Already in bookshelf</string>

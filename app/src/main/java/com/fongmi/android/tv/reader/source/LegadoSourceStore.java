@@ -90,6 +90,22 @@ public final class LegadoSourceStore {
         scheduleSave();
     }
 
+    /** 批量删除只落一次盘，避免几百个书源删除时产生几百次文件写入。 */
+    public int removeAll(java.util.Collection<String> ids) {
+        if (ids == null || ids.isEmpty()) return 0;
+        int removed;
+        synchronized (this) {
+            ensureLoaded();
+            int before = data.sources.size();
+            data.sources.removeIf(source -> source != null && ids.contains(source.id()));
+            removed = before - data.sources.size();
+            if (removed == 0) return 0;
+            dirty = true;
+        }
+        scheduleSave();
+        return removed;
+    }
+
     /** 导入 JSON 文件；文件可能来自系统文件选择器路径。 */
     public ImportResult importFile(String path) throws Exception {
         File f = new File(path);

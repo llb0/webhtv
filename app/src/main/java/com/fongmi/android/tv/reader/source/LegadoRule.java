@@ -23,7 +23,7 @@ import java.util.regex.Pattern;
 /**
  * Legado 规则求值器。
  *
- * <p>支持 {@code @css:}、{@code @xpath:}、{@code @json:}、{@code @js:}、正则和默认 XPath；
+ * <p>支持 {@code @css:}、{@code @xpath:}、{@code @json:}、{@code @js:}、正则和默认 CSS；
  * 支持 {@code ##} 串联与 {@code ||} 兜底。只实现阅读链路需要的选择/取值，不复制 Legado
  * 的规则引擎。</p>
  */
@@ -100,12 +100,19 @@ public final class LegadoRule {
             if (flags.matches("[imsu]*")) return regex(rule, base);
         }
         if (rule.startsWith("$")) return json(rule, base, ctx);
-        // Legado 未写前缀的规则默认按 XPath 处理。
+        // Legado 未写前缀的规则默认是它自己的 CSS 简写（class.foo、tag.a、@text 等），不是 XPath。
+        // 先按 CSS 求值；明显是 XPath 或 CSS 没有命中时再回退 XPath，兼容两类老源。
+        if (!rule.startsWith("/") && !rule.startsWith("(")) {
+            List<Object> cssNodes = css(rule, base);
+            if (!cssNodes.isEmpty()) return cssNodes;
+        }
         return xpath(rule, base);
     }
 
     private static List<Object> css(String selectorRule, Object base) {
         String selector = selectorRule == null ? "" : selectorRule.trim();
+        // Legado 的 @tag.xxx 表示“取子节点”，不是属性；必须先换掉，否则会被当成属性名截断。
+        selector = selector.replace("@tag.", " ");
         String attr = null;
         int at = selector.lastIndexOf('@');
         if (at > 0) {
@@ -207,8 +214,14 @@ public final class LegadoRule {
         if (TextUtils.isEmpty(script)) return Collections.emptyList();
         String result;
         try {
-            result = LegadoJs.eval(script, ctx == null ? null : ctx.source,
-                    ctx == null ? null : ctx.book, ctx == null ? "" : ctx.baseUrl);
+            result = LegadoJs.eval(script,
+                    ctx == null ? null : ctx.source,
+                    ctx == null ? null : ctx.book,
+                    ctx == null ? "" : ctx.baseUrl,
+                    base,
+                    ctx == null ? "" : ctx.keyword,
+                    ctx == null ? 1 : ctx.page,
+                    ctx == null ? "" : ctx.raw);
         } catch (Throwable e) {
             return Collections.emptyList();
         }
@@ -391,16 +404,24 @@ public final class LegadoRule {
         public final String raw;
         public final String baseUrl;
         public final Map<String, String> book;
+        public final String keyword;
+        public final int page;
 
         public Context(LegadoSource source, String raw, String baseUrl, Map<String, String> book) {
+            this(source, raw, baseUrl, book, "", 1);
+        }
+
+        public Context(LegadoSource source, String raw, String baseUrl, Map<String, String> book, String keyword, int page) {
             this.source = source;
             this.raw = raw == null ? "" : raw;
             this.baseUrl = baseUrl == null ? "" : baseUrl;
             this.book = book;
+            this.keyword = keyword == null ? "" : keyword;
+            this.page = page;
         }
 
         public Context withBook(Map<String, String> book) {
-            return new Context(source, raw, baseUrl, book);
+            return new Context(source, raw, baseUrl, book, keyword, page);
         }
     }
 }

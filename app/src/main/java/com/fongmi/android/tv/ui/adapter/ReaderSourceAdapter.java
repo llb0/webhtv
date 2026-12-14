@@ -22,10 +22,14 @@ public class ReaderSourceAdapter extends RecyclerView.Adapter<ReaderSourceAdapte
         void onToggleClick(LegadoSource source);
 
         void onDeleteClick(LegadoSource source);
+
+        void onSelectClick(LegadoSource source);
     }
 
     private final List<LegadoSource> items = new ArrayList<>();
+    private final java.util.Set<String> selected = new java.util.LinkedHashSet<>();
     private final OnClickListener listener;
+    private boolean selectionMode;
 
     public ReaderSourceAdapter(OnClickListener listener) {
         this.listener = listener;
@@ -34,6 +38,18 @@ public class ReaderSourceAdapter extends RecyclerView.Adapter<ReaderSourceAdapte
     public void setItems(List<LegadoSource> sources) {
         items.clear();
         if (sources != null) items.addAll(sources);
+        notifyDataSetChanged();
+    }
+
+    public void setSelectionMode(boolean enabled) {
+        if (selectionMode == enabled) return;
+        selectionMode = enabled;
+        notifyDataSetChanged();
+    }
+
+    public void setSelectedIds(java.util.Collection<String> ids) {
+        selected.clear();
+        if (ids != null) selected.addAll(ids);
         notifyDataSetChanged();
     }
 
@@ -57,8 +73,20 @@ public class ReaderSourceAdapter extends RecyclerView.Adapter<ReaderSourceAdapte
         holder.binding.meta.setText(meta.toString());
         holder.binding.getRoot().setAlpha(source.enabled ? 1f : 0.5f);
         holder.binding.toggle.setText(source.enabled ? "停用" : "启用");
+        holder.binding.check.setVisibility(selectionMode ? View.VISIBLE : View.GONE);
+        holder.binding.check.setChecked(selected.contains(source.id()));
         holder.binding.getRoot().setOnClickListener(v -> {
-            if (listener != null) listener.onItemClick(source);
+            if (listener == null) return;
+            if (selectionMode) listener.onSelectClick(source);
+            else listener.onItemClick(source);
+        });
+        holder.binding.getRoot().setOnLongClickListener(v -> {
+            if (listener == null) return false;
+            listener.onSelectClick(source);
+            return true;
+        });
+        holder.binding.check.setOnClickListener(v -> {
+            if (listener != null) listener.onSelectClick(source);
         });
         holder.binding.toggle.setOnClickListener(v -> {
             if (listener != null) listener.onToggleClick(source);
