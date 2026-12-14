@@ -118,7 +118,7 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
         mAdapter.setSelectedIds(selectedIds);
         mAdapter.setItems(visible);
         if (visible.isEmpty()) {
-            mBinding.empty.setText(allBooks.isEmpty() ? R.string.reader_shelf_empty_title : R.string.reader_shelf_filter_empty);
+            mBinding.emptyText.setText(allBooks.isEmpty() ? R.string.reader_shelf_empty_title : R.string.reader_shelf_filter_empty);
             mBinding.empty.setVisibility(View.VISIBLE);
         } else {
             mBinding.empty.setVisibility(View.GONE);
