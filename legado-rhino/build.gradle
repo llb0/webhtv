@@ -19,6 +19,7 @@ android {
 
 dependencies {
     implementation libs.kotlin.stdlib
-    implementation files("rhino-1.7.14.jar")
+    // 运行期 Rhino 由 app 统一提供（newpipe 依赖 1.8.x），这里只编译期引用，避免重复类
+    compileOnly libs.rhino
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1'
 }
