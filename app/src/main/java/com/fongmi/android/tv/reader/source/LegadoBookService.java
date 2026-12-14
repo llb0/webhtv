@@ -284,6 +284,10 @@ public final class LegadoBookService {
         return text.trim();
     }
 
+    private static String trimContent(String value) {
+        return value == null ? "" : value.trim();
+    }
+
     private static boolean blankContent(String value) {
         if (TextUtils.isEmpty(value)) return true;
         String plain = value.replaceAll("<[^>]+>", "")
