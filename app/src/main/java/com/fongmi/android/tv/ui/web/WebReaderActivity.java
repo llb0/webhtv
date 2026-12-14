@@ -1,6 +1,8 @@
 package com.fongmi.android.tv.ui.web;
 
 import android.annotation.SuppressLint;
+import android.app.AlertDialog;
+import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Bitmap;
@@ -32,6 +34,8 @@ import com.fongmi.android.tv.reader.LocalBookContent;
 import com.fongmi.android.tv.reader.ReaderBook;
 import com.fongmi.android.tv.reader.ReaderBookStore;
 import com.fongmi.android.tv.reader.source.LegadoBookService;
+import com.fongmi.android.tv.reader.source.LegadoSearchSession;
+import com.fongmi.android.tv.reader.source.LegadoSourceStore;
 import com.github.catvod.crawler.SpiderDebug;
 
 import org.json.JSONArray;
@@ -47,7 +51,7 @@ import java.util.List;
  * 加载本地 assets/reader.html 阅读器模板（自带小说翻页 / 漫画瀑布流 / 目录 / 主题 / 自动滚动 UI），
  * 把 spider 返回的 novel://{title,content} 或 pics://{图片URL列表} JSON 数据注入到模板渲染，全屏沉浸。
  */
-public class WebReaderActivity extends AppCompatActivity {
+public class WebReaderActivity extends AppCompatActivity implements LegadoSearchSession.Listener {
 
     private static final String TAG = "TV-reader";
 
@@ -63,7 +67,22 @@ public class WebReaderActivity extends AppCompatActivity {
     public static final String EXTRA_LOCAL_PATH = "localPath"; // 本地文件绝对路径（本地阅读模式）
     public static final String EXTRA_READER_BOOK_ID = "readerBookId"; // 书架书目 id
     public static final String EXTRA_READER_CHAPTER = "readerChapter"; // 书架打开时的章节下标
+    public static final String EXTRA_PREVIEW_BOOK = "previewBook"; // 详情页读取但未收藏的临时书目
     public static final String EXTRA_CACHE_KEY = "cacheKey";   // 大数据经静态缓存传递，避开 Binder 1MB 限制
+
+    /** 未加入书架的阅读只活在进程内，退出阅读时再询问是否收藏。 */
+    private static final java.util.concurrent.ConcurrentHashMap<String, ReaderBook> PREVIEW_BOOKS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    public static void startPreview(Context context, ReaderBook book) {
+        if (book == null) return;
+        String key = "preview_" + System.nanoTime();
+        PREVIEW_BOOKS.put(key, book);
+        Intent intent = new Intent(context, WebReaderActivity.class);
+        intent.putExtra(EXTRA_PREVIEW_BOOK, key);
+        intent.putExtra(EXTRA_READER_CHAPTER, 0);
+        context.startActivity(intent);
+    }
 
     /**
      * 章节列表 / 正文 payload 经进程内静态缓存传递，不走 Intent。
@@ -145,6 +164,11 @@ public class WebReaderActivity extends AppCompatActivity {
     private volatile int index = 0;               // volatile：JS 桥线程与主线程都会写读
     private String localPath = "";
     private ReaderBook readerBook;
+    private boolean previewBook;
+    private boolean addShelfAsked;
+    private LegadoSearchSession sourceSearchSession;
+    private AlertDialog sourceSearchDialog;
+    private boolean searchingSources;
     private String cacheKey = "";
     private boolean pageFinished = false;
     private String pendingJson = null;
@@ -259,7 +283,23 @@ public class WebReaderActivity extends AppCompatActivity {
         if (localPath == null) localPath = "";
         String readerBookId = it.getStringExtra(EXTRA_READER_BOOK_ID);
         if (readerBookId == null) readerBookId = "";
-        if (!readerBookId.isEmpty()) {
+        String previewKey = it.getStringExtra(EXTRA_PREVIEW_BOOK);
+        if (previewKey == null) previewKey = "";
+        if (!previewKey.isEmpty()) {
+            readerBook = PREVIEW_BOOKS.get(previewKey);
+            if (readerBook != null) {
+                // 用户可能刚在详情页收藏过：书架里已有同 id 就按书架书读，不再提示收藏。
+                ReaderBook stored = ReaderBookStore.get().find(readerBook.id);
+                if (stored != null) readerBook = stored;
+                else previewBook = true;
+                localPath = readerBook.path == null ? "" : readerBook.path;
+                index = it.getIntExtra(EXTRA_READER_CHAPTER, 0);
+                siteKey = readerBook.siteKey();
+                vodId = readerBook.vodId();
+                vodName = readerBook.title == null ? "" : readerBook.title;
+                vodPic = readerBook.cover == null ? "" : readerBook.cover;
+            }
+        } else if (!readerBookId.isEmpty()) {
             readerBook = ReaderBookStore.get().find(readerBookId);
             if (readerBook != null) {
                 localPath = readerBook.path == null ? "" : readerBook.path;
@@ -291,6 +331,11 @@ public class WebReaderActivity extends AppCompatActivity {
         webView = findViewById(R.id.web_view);
         progress = findViewById(R.id.progress);
         loading = findViewById(R.id.loading);
+        TextView switchSource = findViewById(R.id.switch_source);
+        if (switchSource != null) {
+            switchSource.setVisibility(readerBook != null && readerBook.isLegado() ? View.VISIBLE : View.GONE);
+            switchSource.setOnClickListener(v -> switchSource());
+        }
         TextView loadingText = findViewById(R.id.loading_text);
         loadingText.setText(vodName.isEmpty()
                 ? getString(R.string.reader_opening_default)
@@ -1206,7 +1251,7 @@ public class WebReaderActivity extends AppCompatActivity {
 
     @JavascriptInterface
     public void back() {
-        runOnUiThread(this::finish);
+        runOnUiThread(this::confirmExit);
     }
 
     /** 跟随系统深浅色：与系统夜间模式保持一致（reader.html 轮询调用）。 */
@@ -1921,7 +1966,7 @@ public class WebReaderActivity extends AppCompatActivity {
     /** 先让 HTML 关闭已打开的设置/目录/书签等浮层；没有浮层时才退出阅读。 */
     private void handleReaderBack() {
         if (webView == null) {
-            finish();
+            confirmExit();
             return;
         }
         webView.evaluateJavascript(
@@ -1931,14 +1976,175 @@ public class WebReaderActivity extends AppCompatActivity {
                     // 直接和 "true" 比较永远不成立，导致有浮层时也退出阅读。
                     String result = value == null ? "" : value.replace("\"", "").trim();
                     SpiderDebug.log(TAG, "readerBack result=%s", result);
-                    if (!"true".equals(result)) finish();
+                    if (!"true".equals(result)) confirmExit();
                 });
+    }
+
+    /** 未收藏的临时阅读退出前询问一次；确认后才落书架，阅读本身不自动收藏。 */
+    private void confirmExit() {
+        if (!previewBook || addShelfAsked || isFinishing()) {
+            finish();
+            return;
+        }
+        addShelfAsked = true;
+        new AlertDialog.Builder(this)
+                .setTitle("加入书架")
+                .setMessage("这本书还没有加入书架，是否加入？")
+                .setPositiveButton("加入书架", (d, w) -> addPreviewToShelf())
+                .setNegativeButton("不加入", (d, w) -> finish())
+                .setOnCancelListener(d -> finish())
+                .show();
+    }
+
+    private void addPreviewToShelf() {
+        try {
+            if (readerBook == null) {
+                finish();
+                return;
+            }
+            LegadoBookService.saveToShelf(readerBook);
+            Progress p = lastProgress;
+            if (!p.chapterUrl.isEmpty()) {
+                ReaderBookStore.get().updateProgress(readerBook.id, index, p.anchor, p.total);
+            }
+            previewBook = false;
+            ReaderToast.show(this, "已加入书架");
+        } catch (Throwable e) {
+            ReaderToast.show(this, e.getMessage() == null ? "加入书架失败" : e.getMessage());
+        }
+        finish();
+    }
+
+    /* ---------------- 书源切换 ---------------- */
+
+    private void switchSource() {
+        if (readerBook == null || !readerBook.isLegado()) return;
+        if (sourceSearchSession == null) sourceSearchSession = LegadoSearchSession.get();
+        LegadoSearchSession.Group group = sourceSearchSession.findGroup(readerBook.title, readerBook.author);
+        if (group != null && group.sourceCount() > 1) {
+            showSourceChooser(group);
+            return;
+        }
+        searchOtherSources();
+    }
+
+    private void showSourceChooser(LegadoSearchSession.Group group) {
+        List<LegadoBookService.BookItem> sources = group.sources();
+        if (sources.size() <= 1) {
+            ReaderToast.show(this, "没有找到其他书源");
+            return;
+        }
+        String[] names = new String[sources.size()];
+        for (int i = 0; i < sources.size(); i++) {
+            LegadoBookService.BookItem item = sources.get(i);
+            names[i] = item.sourceName + (TextUtils.isEmpty(item.lastChapter) ? "" : "  ·  " + item.lastChapter);
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("选择书源")
+                .setItems(names, (d, which) -> {
+                    LegadoBookService.BookItem item = sources.get(which);
+                    if (readerBook != null && TextUtils.equals(item.bookUrl, readerBook.bookUrl)) return;
+                    loadOtherSource(item);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** App 重启后搜索缓存没了：按书名 + 作者重搜，停止/换源都在阅读页完成。 */
+    private void searchOtherSources() {
+        if (searchingSources || readerBook == null) return;
+        if (sourceSearchSession == null) sourceSearchSession = LegadoSearchSession.get();
+        searchingSources = true;
+        sourceSearchSession.addListener(this);
+        sourceSearchDialog = new AlertDialog.Builder(this)
+                .setTitle("正在搜索其他书源")
+                .setMessage("按书名和作者重新搜索，可随时停止。")
+                .setCancelable(false)
+                .setNegativeButton("停止", (d, w) -> sourceSearchSession.stop())
+                .show();
+        sourceSearchSession.search(readerBook.title, LegadoSourceStore.get().enabled());
+    }
+
+    @Override
+    public void onSearchChanged(LegadoSearchSession.Snapshot snapshot) {
+        if (!searchingSources || readerBook == null) return;
+        if (snapshot.running) return;
+        searchingSources = false;
+        sourceSearchSession.removeListener(this);
+        if (sourceSearchDialog != null) {
+            if (sourceSearchDialog.isShowing()) sourceSearchDialog.dismiss();
+            sourceSearchDialog = null;
+        }
+        LegadoSearchSession.Group group = sourceSearchSession.findGroup(readerBook.title, readerBook.author);
+        if (group != null) showSourceChooser(group);
+        else ReaderToast.show(this, "没有找到其他书源");
+    }
+
+    private void loadOtherSource(LegadoBookService.BookItem item) {
+        if (loading != null) {
+            loading.setVisibility(View.VISIBLE);
+            TextView text = findViewById(R.id.loading_text);
+            if (text != null) text.setText("正在切换书源");
+        }
+        RESOLVE_EXECUTOR.execute(() -> {
+            try {
+                com.fongmi.android.tv.reader.source.LegadoSource source =
+                        LegadoSourceStore.get().find(item.sourceId);
+                LegadoBookService.BookDetail detail = LegadoBookService.loadDetail(source, item);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    switchBook(detail.book);
+                });
+            } catch (Throwable e) {
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    hideLoading();
+                    ReaderToast.show(WebReaderActivity.this,
+                            e.getMessage() == null ? "换源失败" : e.getMessage());
+                });
+            }
+        });
+    }
+
+    private void switchBook(ReaderBook book) {
+        if (book == null || book.chapterCount() == 0) {
+            hideLoading();
+            ReaderToast.show(this, "目录为空，换源失败");
+            return;
+        }
+        // 先在旧书落一次进度，再整本替换；优先按当前章节名对齐，找不到再沿用章节序号。
+        persistProgress();
+        String oldChapter = readerBook != null && readerBook.chapters != null
+                && index >= 0 && index < readerBook.chapters.size()
+                ? readerBook.chapters.get(index).title() : "";
+        int keep = Math.max(0, Math.min(index, book.chapterCount() - 1));
+        if (!TextUtils.isEmpty(oldChapter)) {
+            for (int i = 0; i < book.chapters.size(); i++) {
+                if (TextUtils.equals(oldChapter, book.chapters.get(i).title())) {
+                    keep = i;
+                    break;
+                }
+            }
+        }
+        readerBook = book;
+        ReaderBook stored = ReaderBookStore.get().find(book.id);
+        previewBook = stored == null;
+        if (stored != null) readerBook = stored;
+        siteKey = readerBook.siteKey();
+        vodId = readerBook.vodId();
+        vodName = readerBook.title == null ? "" : readerBook.title;
+        vodPic = readerBook.cover == null ? "" : readerBook.cover;
+        index = keep;
+        restoreAnchor = 0;
+        restoreTotal = 0;
+        pendingRestoreUrl = null;
+        record = new ReaderHistory.Record(siteKey, vodId, flag, vodName, vodPic);
+        loadLocalFileAsync();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        // 重新登记：onPause 里交还前台时会把注册清掉（见 markClosed 的注释），
         // 只在 onCreate 注册的话，两个阅读器叠栈时下层那个再次回到前台就永久失去注册，
         // 之后它自己的切章会另起一个阅读器实例压在自己上面。
         NovelRouter.currentReader = this;
@@ -1975,6 +2181,7 @@ public class WebReaderActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         persistProgress();
+        if (sourceSearchSession != null) sourceSearchSession.removeListener(this);
         // 清理阅读器静态引用 + 标记关闭时间，避免残留的 playerContent 回调在返回后重新拉起阅读器。
         // 只在自己仍是「当前阅读器」时清：两个阅读器叠栈时，旧实例销毁不能把前台新实例的注册抹掉。
         // onPause 已处理返回场景，这里兜住系统回收等不经过 finish() 的销毁。

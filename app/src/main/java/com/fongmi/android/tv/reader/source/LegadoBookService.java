@@ -34,7 +34,7 @@ public final class LegadoBookService {
         String raw = request(source, request);
         LegadoTrace.stage("search-response", source, "len=" + (raw == null ? 0 : raw.length()));
         Page pageData = new Page(raw, Jsoup.parse(raw), request.url);
-        List<BookItem> books = parseList(source, pageData, source.searchRules(), keyword, page, "search");
+        List<BookItem> books = parseList(source, pageData, source.searchRules(), keyword, page, true, "search");
         LegadoTrace.stage("search-result", source, "books=" + books.size());
         return books;
     }
@@ -46,27 +46,22 @@ public final class LegadoBookService {
         if (isJsRule(category)) {
             category = LegadoJs.eval(jsBody(category), source, null, source.url, null, "", page, "");
         }
-        String url = LegadoHttp.resolve(source.url, replacePage(category, page));
+        // 和 Legado AnalyzeUrl 一致：分类地址同样可能带 POST 参数，页号由规则模板替换。
+        Request request = buildRequest(source, category, "", page);
+        String url = LegadoHttp.resolve(source.url, request.url);
         LegadoTrace.rule("explore-url", source, categoryUrl, "page=" + page + " url=" + url);
-        String raw = LegadoHttp.get(source, url);
+        String raw = request(source, request);
         LegadoTrace.stage("explore-response", source, "len=" + (raw == null ? 0 : raw.length()));
         Page pageData = new Page(raw, Jsoup.parse(raw), url);
+        // Legado BookList：只有浏览规则为空时才借用搜索规则；写了浏览规则但结果为空，
+        // 不再自行重试搜索规则，而是按 Legado 把当前页当详情页解析。
         LegadoSource.RuleSet rules = source.exploreRules();
-        // 有些源只配了 ruleSearch，exploreUrl 仍可用；列表规则为空时借用搜索规则，避免分类能点开却全是空。
-        boolean borrowed = false;
-        if (TextUtils.isEmpty(rules.bookList) && !TextUtils.isEmpty(source.searchRules().bookList)) {
+        boolean borrowed = TextUtils.isEmpty(rules.bookList);
+        if (borrowed) {
             rules = source.searchRules();
-            borrowed = true;
         }
-        List<BookItem> books = parseList(source, pageData, rules, "", page, borrowed ? "explore-search-rules" : "explore");
-        // Legado 的浏览规则经常只写部分字段；ruleExplore 命中为空时再用 ruleSearch 兜底，而不是直接当没内容。
-        if (books.isEmpty() && !borrowed) {
-            LegadoSource.RuleSet fallback = source.searchRules();
-            if (!TextUtils.isEmpty(fallback.bookList)) {
-                LegadoTrace.rule("explore-fallback", source, fallback.bookList, "ruleExplore empty, retry ruleSearch");
-                books = parseList(source, pageData, fallback, "", page, "explore-fallback-search");
-            }
-        }
+        List<BookItem> books = parseList(source, pageData, rules, "", page, false,
+                borrowed ? "explore-search-rules" : "explore");
         LegadoTrace.stage("explore-result", source, "books=" + books.size());
         return books;
     }
@@ -179,19 +174,19 @@ public final class LegadoBookService {
         return LegadoSource.hash(source.id() + "|" + item.bookUrl);
     }
 
-    public static ReaderBook addToShelf(LegadoSource source, BookItem item) throws Exception {
+    /**
+     * 只抓详情和目录，不落书架。搜索结果/浏览列表点进来先走这里；
+     * 是否收藏由用户在详情页决定，阅读过不等于收藏。
+     */
+    public static BookDetail loadDetail(LegadoSource source, BookItem item) throws Exception {
         if (source == null || item == null || TextUtils.isEmpty(item.bookUrl)) {
             throw new IllegalArgumentException("书籍地址为空");
         }
-        ReaderBook existing = findShelf(source, item);
-        if (existing != null) return existing;
         Page detail = page(source, item.bookUrl);
         Detail info = parseDetail(source, detail, item);
-        String tocUrl = info.tocUrl;
-        if (TextUtils.isEmpty(tocUrl)) throw new IllegalStateException("目录地址为空，书源规则可能不兼容");
+        String tocUrl = TextUtils.isEmpty(info.tocUrl) ? item.bookUrl : info.tocUrl;
         List<ReaderChapter> chapters = toc(source, tocUrl, item.bookUrl, detail);
         LegadoTrace.stage("detail", source, "name=" + info.name + " toc=" + tocUrl + " chapters=" + chapters.size());
-        if (chapters.isEmpty()) throw new IllegalStateException("目录为空，书源规则可能不兼容");
 
         ReaderBook book = new ReaderBook();
         book.type = ReaderBook.TYPE_LEGADO;
@@ -207,8 +202,21 @@ public final class LegadoBookService {
         book.updatedAt = System.currentTimeMillis();
         book.chapters = chapters;
         book.lastChapter = 0;
+        return new BookDetail(book, chapters);
+    }
+
+    /** 把已经加载好的详情/目录落书架，不再重复请求源站。 */
+    public static ReaderBook saveToShelf(ReaderBook book) {
+        if (book == null || TextUtils.isEmpty(book.id)) throw new IllegalArgumentException("书目为空");
+        if (book.chapters == null || book.chapters.isEmpty()) throw new IllegalStateException("目录为空，书源规则可能不兼容");
         ReaderBookStore.get().upsert(book);
         return book;
+    }
+
+    public static ReaderBook addToShelf(LegadoSource source, BookItem item) throws Exception {
+        ReaderBook existing = findShelf(source, item);
+        if (existing != null) return existing;
+        return saveToShelf(loadDetail(source, item).book);
     }
 
     public static String chapterContent(ReaderBook book, int index) throws Exception {
@@ -236,22 +244,22 @@ public final class LegadoBookService {
         LegadoTrace.stage("content-response", source, "len=" + (raw == null ? 0 : raw.length()) + " " + tag);
         Page page = new Page(raw, Jsoup.parse(raw), chapterUrl);
         LegadoRule.Context ctx = new LegadoRule.Context(source, raw, chapterUrl, bookMap(null, title, chapterUrl));
-        String content = trimContent(LegadoRule.html(source.contentRules().content, page.doc, ctx));
+        String content = trimContent(LegadoRule.html(source.contentRules().content, page.raw, ctx));
         LegadoTrace.rule("content", source, source.contentRules().content, "len=" + (content == null ? 0 : content.length()));
         String next = source.contentRules().nextContentUrl;
         for (int i = 0; i < 4 && !TextUtils.isEmpty(next); i++) {
-            String nextUrl = LegadoRule.string(next, page.doc, ctx);
+            String nextUrl = LegadoRule.string(next, page.raw, ctx);
             if (TextUtils.isEmpty(nextUrl)) break;
             nextUrl = LegadoHttp.resolve(chapterUrl, nextUrl);
             if (nextUrl.equals(chapterUrl)) break;
             String nextRaw = LegadoHttp.get(source, nextUrl);
             Page nextPage = new Page(nextRaw, Jsoup.parse(nextRaw), nextUrl);
             LegadoRule.Context nextCtx = new LegadoRule.Context(source, nextRaw, nextUrl, ctx.book);
-            String part = trimContent(LegadoRule.html(source.contentRules().content, nextPage.doc, nextCtx));
+            String part = trimContent(LegadoRule.html(source.contentRules().content, nextRaw, nextCtx));
             if (!blankContent(part)) content = content + "\n" + part;
             page = nextPage;
             ctx = nextCtx;
-            next = LegadoRule.string(source.contentRules().nextContentUrl, nextPage.doc, nextCtx);
+            next = LegadoRule.string(source.contentRules().nextContentUrl, nextRaw, nextCtx);
         }
         if (blankContent(content)) {
             LegadoTrace.rule("content-empty", source, source.contentRules().content, "rule returned blank");
@@ -305,7 +313,7 @@ public final class LegadoBookService {
         } else {
             page = page(source, tocUrl);
         }
-        List<Object> list = LegadoRule.nodes(source.tocRules().chapterList, page.doc, page.ctx(source, bookUrl));
+        List<Object> list = LegadoRule.nodes(source.tocRules().chapterList, page.raw, page.ctx(source, bookUrl));
         // 有些源只写 chapterList[0].volumeList，但接口实际是多卷；Legado 原规则也只会命中第一卷。
         // 这里按卷展开，避免多卷书只剩开头 1 章。只在规则显式使用 volumeList 时启用。
         String chapterRule = source.tocRules().chapterList == null ? "" : source.tocRules().chapterList;
@@ -336,12 +344,12 @@ public final class LegadoBookService {
                 if (out.size() >= MAX_CHAPTERS) return out;
             }
             if (TextUtils.isEmpty(nextRule)) break;
-            String next = LegadoRule.string(nextRule, page.doc, page.ctx(source, bookUrl));
+            String next = LegadoRule.string(nextRule, page.raw, page.ctx(source, bookUrl));
             if (TextUtils.isEmpty(next)) break;
             next = LegadoHttp.resolve(page.url, next);
             if (next.equals(page.url)) break;
             page = page(source, next);
-            list = LegadoRule.nodes(source.tocRules().chapterList, page.doc, page.ctx(source, bookUrl));
+            list = LegadoRule.nodes(source.tocRules().chapterList, page.raw, page.ctx(source, bookUrl));
             if (list.isEmpty()) break;
         }
         return out;
@@ -352,21 +360,23 @@ public final class LegadoBookService {
                 bookMap(item, item == null ? "" : item.name, item == null ? "" : item.bookUrl));
         Detail detail = new Detail();
         LegadoSource.RuleSet rules = source.bookInfoRules();
-        detail.name = first(LegadoRule.string(rules.name, page.doc, ctx), item.name);
-        detail.author = first(LegadoRule.string(rules.author, page.doc, ctx), item.author);
-        String cover = LegadoRule.string(rules.coverUrl, page.doc, ctx);
+        detail.name = first(LegadoRule.string(rules.name, page.raw, ctx), item.name);
+        detail.author = first(LegadoRule.string(rules.author, page.raw, ctx), item.author);
+        String cover = LegadoRule.string(rules.coverUrl, page.raw, ctx);
         detail.coverUrl = TextUtils.isEmpty(cover) ? "" : LegadoHttp.resolve(page.url, cover);
-        detail.intro = LegadoRule.string(rules.intro, page.doc, ctx);
+        detail.intro = LegadoRule.string(rules.intro, page.raw, ctx);
         java.util.Map<String, String> initVars = evalInit(source, rules.init, page, ctx);
         String tocRule = rules.tocUrl == null ? "" : rules.tocUrl.trim();
         if (tocRule.matches("[A-Za-z_][A-Za-z0-9_]*") && initVars.containsKey(tocRule)) {
             detail.tocUrl = initVars.get(tocRule);
             LegadoTrace.rule("detail-init-toc", source, tocRule, "value=" + detail.tocUrl);
         } else {
-            detail.tocUrl = LegadoRule.string(rules.tocUrl, page.doc, ctx);
+            detail.tocUrl = LegadoRule.string(rules.tocUrl, page.raw, ctx);
         }
         if (TextUtils.isEmpty(detail.tocUrl)) {
-            LegadoTrace.rule("detail-toc-empty", source, rules.tocUrl, "no toc url");
+            // Legado BookInfo：tocUrl 为空时回退详情页地址；若两者相同，目录解析复用详情响应。
+            detail.tocUrl = page.url;
+            LegadoTrace.rule("detail-toc-empty", source, rules.tocUrl, "fallback=" + detail.tocUrl);
         }
         detail.tocUrl = LegadoHttp.resolve(page.url, detail.tocUrl);
         LegadoTrace.rule("detail-info", source, rules.name, "name=" + detail.name + " toc=" + detail.tocUrl);
@@ -381,7 +391,7 @@ public final class LegadoBookService {
         try {
             // init 规则本身通常是 <js>...</js>；不能把标签原样丢给 Rhino，
             // 否则第 1 行就是语法错误，tocUrl 会静默退回书页，最后只剩页面里的几个推荐链接。
-            String raw = LegadoRule.string(init, page.doc, ctx);
+            String raw = LegadoRule.string(init, page.raw, ctx);
             if (TextUtils.isEmpty(raw)) return out;
             JsonElement parsed = JsonParser.parseString(raw);
             if (!parsed.isJsonObject()) return out;
@@ -397,33 +407,40 @@ public final class LegadoBookService {
     }
 
     private static List<BookItem> parseList(LegadoSource source, Page page, LegadoSource.RuleSet rules,
-                                           String keyword, int pageNo, String stage) {
+                                           String keyword, int pageNo, boolean search, String stage) {
+        // Legado BookList：先看 bookUrlPattern，命中说明当前地址已经是详情页，只产出一条。
+        if (search && source != null && !TextUtils.isEmpty(source.bookUrlPattern)) {
+            try {
+                if (page.url.matches(source.bookUrlPattern)) {
+                    LegadoTrace.rule(stage + "-detail-page", source, source.bookUrlPattern, "url=" + page.url);
+                    BookItem one = detailAsItem(source, page, keyword, pageNo, stage);
+                    if (one != null) return java.util.Collections.singletonList(one);
+                }
+            } catch (Throwable ignore) {
+            }
+        }
         LegadoRule.Context ctx = page.ctx(source, page.url, keyword, pageNo);
-        List<Object> nodes = LegadoRule.nodes(rules.bookList, page.doc, ctx);
+        // 关键：Legado AnalyzeRule.setContent(body) 收到的是原始响应。JSON 源必须让
+        // AnalyzeByJSonPath 读原文；先 Jsoup.parse 会把 JSON 包成 HTML，$.data 必然为空。
+        List<Object> nodes = LegadoRule.nodes(rules.bookList, page.raw, ctx);
         LegadoTrace.rule(stage + "-bookList", source, rules.bookList, "nodes=" + nodes.size());
         if (nodes.isEmpty()) {
-            // bookList 规则写了却没命中，说明规则与页面不兼容；不能拿整个页面当一本书，
-            // 否则会出现“一条未命名、点开没目录”的假结果。只有规则本身为空时才退回整页。
-            if (!TextUtils.isEmpty(rules.bookList)) {
-                LegadoTrace.rule(stage + "-bookList-empty", source, rules.bookList, "no node matched");
-                return new ArrayList<>();
-            }
-            nodes = java.util.Collections.singletonList((Object) page.doc);
+            // Legado 原语义：列表为空就把当前页当详情页解析一条，而不是直接判空。
+            LegadoTrace.rule(stage + "-bookList-empty", source, rules.bookList, "no node, parse as detail");
+            BookItem one = detailAsItem(source, page, keyword, pageNo, stage);
+            return one == null ? new ArrayList<>() : java.util.Collections.singletonList(one);
         }
         List<BookItem> out = new ArrayList<>();
         for (Object node : nodes) {
             LegadoRule.Context childCtx = page.ctx(source, page.url, keyword, pageNo);
             String name = LegadoRule.string(rules.name, node, childCtx);
-            String bookUrl = LegadoRule.string(rules.bookUrl, node, childCtx);
-            // 书址只认 ruleSearch.bookUrl；不再从节点里猜链接，避免把作者页/推荐位当书。
-            if (TextUtils.isEmpty(bookUrl)) {
-                LegadoTrace.rule(stage + "-url-empty", source, rules.bookUrl, "node=" + nodePreview(node));
-                continue;
-            }
             if (TextUtils.isEmpty(name)) {
                 LegadoTrace.rule(stage + "-name-empty", source, rules.name, "node=" + nodePreview(node));
                 continue;
             }
+            String bookUrl = LegadoRule.string(rules.bookUrl, node, childCtx);
+            // Legado：bookUrl 为空时回退列表页地址，由详情页规则继续解析。
+            if (TextUtils.isEmpty(bookUrl)) bookUrl = page.url;
             BookItem item = new BookItem();
             item.name = name.trim();
             item.bookUrl = LegadoHttp.resolve(page.url, bookUrl);
@@ -439,9 +456,31 @@ public final class LegadoBookService {
             out.add(item);
             if (out.size() <= 3) LegadoTrace.rule(stage + "-item", source, rules.name, "name=" + item.name + " url=" + item.bookUrl);
             if (out.size() <= 3) LegadoTrace.rule(stage + "-bookUrl", source, rules.bookUrl, "url=" + item.bookUrl);
-            if (out.size() >= 100) break;
+            if (out.size() >= 1000) break;
         }
         return out;
+    }
+
+    /** 列表规则为空时按详情页解析；这是 Legado BookList 的兜底，不是 webhtv 自造。 */
+    private static BookItem detailAsItem(LegadoSource source, Page page, String keyword, int pageNo, String stage) {
+        BookItem seed = new BookItem();
+        seed.bookUrl = page.url;
+        seed.sourceId = source.id();
+        seed.sourceName = source.displayName();
+        Detail info = parseDetail(source, page, seed);
+        if (TextUtils.isEmpty(info.name)) {
+            LegadoTrace.rule(stage + "-detail-empty", source, source.bookInfoRules().name, "url=" + page.url);
+            return null;
+        }
+        BookItem item = new BookItem();
+        item.name = info.name;
+        item.author = info.author;
+        item.bookUrl = page.url;
+        item.coverUrl = info.coverUrl;
+        item.intro = info.intro;
+        item.sourceId = source.id();
+        item.sourceName = source.displayName();
+        return item;
     }
 
     private static String nodePreview(Object node) {
@@ -577,6 +616,16 @@ public final class LegadoBookService {
         public String updateTime = "";
         public String sourceId = "";
         public String sourceName = "";
+    }
+
+    public static final class BookDetail {
+        public final ReaderBook book;
+        public final List<ReaderChapter> chapters;
+
+        BookDetail(ReaderBook book, List<ReaderChapter> chapters) {
+            this.book = book;
+            this.chapters = chapters == null ? new ArrayList<>() : chapters;
+        }
     }
 
     private static final class Detail {

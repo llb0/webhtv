@@ -33,6 +33,8 @@ public class LegadoSource {
     public String header = "";
     @SerializedName("searchUrl")
     public String searchUrl = "";
+    @SerializedName("bookUrlPattern")
+    public String bookUrlPattern = "";
     @SerializedName(value = "exploreUrl", alternate = {"findUrl"})
     public String exploreUrl = "";
     @SerializedName("ruleSearch")

@@ -3532,6 +3532,7 @@
     <string name="reader_cache_failed">Cache failed: %1$s</string>
     <string name="reader_cache_manual_only">Offline cache is kept until you delete this book from the bookshelf</string>
     <string name="reader_source_more">Load more</string>
+    <string name="reader_source_stop">Stop</string>
     <string name="reader_source_select_done">Done</string>
     <string name="reader_source_filter_empty">No matching book sources</string>
     <string name="reader_source_select_none">Select book sources first</string>

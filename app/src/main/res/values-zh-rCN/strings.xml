@@ -3521,6 +3521,7 @@
     <string name="reader_cache_failed">缓存失败：%1$s</string>
     <string name="reader_cache_manual_only">离线缓存一直保留，只有从书架删除这本书才会清除</string>
     <string name="reader_source_more">加载更多</string>
+    <string name="reader_source_stop">停止搜索</string>
     <string name="reader_source_select_done">完成</string>
     <string name="reader_source_filter_empty">没有匹配的书源</string>
     <string name="reader_source_select_none">请先选择书源</string>
