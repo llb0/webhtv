@@ -66,6 +66,12 @@ public final class LegadoJs {
 
             Object result = cx.evaluateString(scope, script, "legado-source", 1, null);
             if (result == null || result instanceof org.mozilla.javascript.Undefined) return "";
+            // 只声明了 function 却没调用时，Rhino 返回的是函数对象；直接 toString 会把整段
+            // 函数源码当成“分类地址”或“搜索地址”，这就是页面里出现 function getU(...) 的原因。
+            if (result instanceof org.mozilla.javascript.Function) {
+                LegadoTrace.rule("js-function-result", source, script, "script returned function, not value");
+                return "";
+            }
             // @js 规则经常直接返回 URL、书名、正文等字符串。以前对返回值统一 JSON.stringify，
             // 字符串会被包成 "https://..."（带引号），后续请求和相对地址解析全部失效。
             if (result instanceof CharSequence) return result.toString();
@@ -80,6 +86,7 @@ public final class LegadoJs {
             }
             return text == null ? "" : text;
         } catch (Throwable e) {
+            LegadoTrace.fail("js-eval", source, script, e);
             return "";
         } finally {
             Context.exit();

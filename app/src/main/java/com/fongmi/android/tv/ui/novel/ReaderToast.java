@@ -11,6 +11,8 @@ import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 
+import com.fongmi.android.tv.R;
+
 /**
  * 应用内高对比提示。
  *
@@ -44,7 +46,7 @@ public final class ReaderToast {
             }
             final TextView target = view;
             target.animate().cancel();
-            Object old = target.getTag(android.R.id.content);
+            Object old = target.getTag(R.id.reader_toast_timer);
             if (old instanceof Runnable) target.removeCallbacks((Runnable) old);
             target.setText(message);
             target.setVisibility(View.VISIBLE);
@@ -54,7 +56,7 @@ public final class ReaderToast {
                 target.animate().alpha(0f).setDuration(160)
                         .withEndAction(() -> target.setVisibility(View.GONE)).start();
             };
-            target.setTag(android.R.id.content, hide);
+            target.setTag(R.id.reader_toast_timer, hide);
             target.postDelayed(hide, 1800);
         });
     }

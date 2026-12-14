@@ -31,12 +31,16 @@ public final class LegadoRule {
 
     private static final Pattern ATTR_SUFFIX = Pattern.compile("(.*)/@([A-Za-z0-9_:.-]+)$", Pattern.DOTALL);
     private static final Pattern TEXT_SUFFIX = Pattern.compile("(.*)/text\\(\\)$", Pattern.DOTALL);
+    // Legado 的 class.xxx.0 / tag.a.0 是索引选择，不是 CSS 类名，jsoup 不认这种写法。
+    private static final Pattern CSS_INDEX = Pattern.compile("(.+)\\.(-?\\d+)$");
 
     private LegadoRule() {
     }
 
     public static List<Object> nodes(String rule, Object base, Context ctx) {
-        if (TextUtils.isEmpty(rule)) return base == null ? Collections.emptyList() : Collections.singletonList(base);
+        // 空规则在 Legado 里返回空，而不是把整个节点当结果。以前这里返回 base，
+        // 会让详情/正文的空规则直接拿到整页文本（甚至整页 HTML）。
+        if (TextUtils.isEmpty(rule)) return Collections.emptyList();
         String value = rule.trim();
         // @js 里可能出现 || 和 ##，不做拆分。
         if (!value.startsWith("@js:") && !value.startsWith("<js>") && value.contains("||")) {
@@ -161,6 +165,16 @@ public final class LegadoRule {
         }
         if (TextUtils.isEmpty(selector)) return Collections.emptyList();
         selector = normalizeCss(selector);
+        int index = Integer.MIN_VALUE;
+        Matcher indexMatcher = CSS_INDEX.matcher(selector);
+        if (indexMatcher.matches()) {
+            selector = indexMatcher.group(1).trim();
+            try {
+                index = Integer.parseInt(indexMatcher.group(2));
+            } catch (Throwable ignore) {
+                index = Integer.MIN_VALUE;
+            }
+        }
         Element root = asElement(base);
         if (root == null) return Collections.emptyList();
         Elements elements;
@@ -168,6 +182,11 @@ public final class LegadoRule {
             elements = root.select(selector);
         } catch (Throwable e) {
             return Collections.emptyList();
+        }
+        if (index != Integer.MIN_VALUE && !elements.isEmpty()) {
+            int at = index < 0 ? elements.size() + index : index;
+            if (at < 0 || at >= elements.size()) return Collections.emptyList();
+            elements = new Elements(elements.get(at));
         }
         List<Object> out = new ArrayList<>();
         for (Element element : elements) {
@@ -260,9 +279,11 @@ public final class LegadoRule {
                     ctx == null ? 1 : ctx.page,
                     ctx == null ? "" : ctx.raw);
         } catch (Throwable e) {
+            LegadoTrace.fail("rule-js", ctx == null ? null : ctx.source, script, e);
             return Collections.emptyList();
         }
         if (result == null || result.isEmpty() || "undefined".equals(result) || "null".equals(result)) {
+            LegadoTrace.rule("rule-js-empty", ctx == null ? null : ctx.source, script, "empty result");
             return Collections.emptyList();
         }
         String trimmed = result.trim();
@@ -426,12 +447,14 @@ public final class LegadoRule {
         if (node instanceof JsonPrimitive) return ((JsonPrimitive) node).getAsString();
         if (node instanceof JsonElement) return node.toString();
         if (node instanceof Element) return ((Element) node).text();
+        if (node instanceof Document) return ((Document) node).text();
         return String.valueOf(node);
     }
 
     private static String htmlValue(Object node) {
         if (node == null) return "";
         if (node instanceof Element) return ((Element) node).html();
+        if (node instanceof Document) return ((Document) node).html();
         if (node instanceof String) return (String) node;
         return value(node);
     }

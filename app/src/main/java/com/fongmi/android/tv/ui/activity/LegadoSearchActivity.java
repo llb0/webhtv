@@ -20,6 +20,7 @@ import com.fongmi.android.tv.reader.ReaderBook;
 import com.fongmi.android.tv.reader.source.LegadoBookService;
 import com.fongmi.android.tv.reader.source.LegadoSource;
 import com.fongmi.android.tv.reader.source.LegadoSourceStore;
+import com.fongmi.android.tv.reader.source.LegadoTrace;
 import com.fongmi.android.tv.ui.adapter.LegadoBookAdapter;
 import com.fongmi.android.tv.ui.base.BaseActivity;
 import com.fongmi.android.tv.ui.web.WebReaderActivity;
@@ -55,6 +56,12 @@ public class LegadoSearchActivity extends BaseActivity implements LegadoBookAdap
     private int page;
     private int generation;
     private volatile boolean loading;
+    // 全源搜索不能每次“加载更多”都从第一个源重跑，否则 25 秒预算每次都会停在同一批快源上。
+    private final List<LegadoSource> searchSources = new ArrayList<>();
+    private final java.util.Set<String> resultKeys = new java.util.LinkedHashSet<>();
+    private int searchCursor;
+    private String searchKeyword = "";
+    private static final int SEARCH_BATCH = 32;
 
     public static Intent browseIntent(Context context, String sourceId) {
         Intent intent = new Intent(context, LegadoSearchActivity.class);
@@ -156,6 +163,7 @@ public class LegadoSearchActivity extends BaseActivity implements LegadoBookAdap
         }
         if (load) {
             page = 0;
+            resultKeys.clear();
             mAdapter.clear();
             loadPage(true);
         }
@@ -168,6 +176,11 @@ public class LegadoSearchActivity extends BaseActivity implements LegadoBookAdap
             ReaderToast.show(this, getString(R.string.reader_source_search_hint));
             return;
         }
+        searchKeyword = keyword;
+        searchSources.clear();
+        searchSources.addAll(LegadoSourceStore.get().enabled());
+        searchCursor = 0;
+        resultKeys.clear();
         page = 0;
         mAdapter.clear();
         loadPage(true);
@@ -184,17 +197,30 @@ public class LegadoSearchActivity extends BaseActivity implements LegadoBookAdap
     }
 
     private void loadSearchPage(boolean reset) {
-        String keyword = mBinding.query.getText() == null ? "" : mBinding.query.getText().toString().trim();
+        String keyword = searchKeyword;
         if (TextUtils.isEmpty(keyword)) return;
         loading = true;
         int gen = ++generation;
-        int next = reset ? 1 : page + 1;
-        page = next;
-        prepareLoading();
+        if (reset) {
+            searchCursor = 0;
+            page = 1;
+        }
+        prepareLoading(reset);
+        final int batchStart = searchCursor;
+        final int batchEnd = Math.min(searchSources.size(), batchStart + SEARCH_BATCH);
+        if (batchStart >= searchSources.size()) {
+            loading = false;
+            mBinding.loading.setVisibility(View.GONE);
+            mBinding.more.setVisibility(View.GONE);
+            return;
+        }
+        searchCursor = batchEnd;
+        final int requestPage = page;
+        LegadoTrace.stage("search-batch", null, "range=" + batchStart + "-" + batchEnd + "/" + searchSources.size() + " page=" + requestPage);
         IO.execute(() -> {
-            List<LegadoSource> sources = LegadoSourceStore.get().enabled();
+            List<LegadoSource> sources = new ArrayList<>(searchSources.subList(batchStart, batchEnd));
             if (sources.isEmpty()) {
-                finishLoad(gen, reset, new ArrayList<>(), "没有启用的书源", false);
+                finishLoad(gen, reset, new ArrayList<>(), "没有启用的书源", searchCursor < searchSources.size());
                 return;
             }
 
@@ -211,7 +237,7 @@ public class LegadoSearchActivity extends BaseActivity implements LegadoBookAdap
                 }
                 futures.add(completion.submit(() -> {
                     try {
-                        return new SearchResult(source, LegadoBookService.search(source, keyword, next), null);
+                        return new SearchResult(source, LegadoBookService.search(source, keyword, requestPage), null);
                     } catch (Throwable e) {
                         return new SearchResult(source, new ArrayList<>(), message(e));
                     }
@@ -219,7 +245,7 @@ public class LegadoSearchActivity extends BaseActivity implements LegadoBookAdap
             }
             if (futures.isEmpty()) {
                 finishLoad(gen, reset, new ArrayList<>(),
-                        skipped + " 个书源没有搜索地址", false);
+                        skipped + " 个书源没有搜索地址", searchCursor < searchSources.size());
                 return;
             }
 
@@ -242,7 +268,10 @@ public class LegadoSearchActivity extends BaseActivity implements LegadoBookAdap
                     SearchResult result = future.get();
                     completed++;
                     if (result == null) continue;
-                    if (result.error != null) failed++;
+                    if (result.error != null) {
+                        failed++;
+                        LegadoTrace.fail("search-source", result.source, null, new IllegalStateException(result.error));
+                    }
                     books.addAll(result.items);
                 } catch (Throwable e) {
                     failed++;
@@ -258,7 +287,7 @@ public class LegadoSearchActivity extends BaseActivity implements LegadoBookAdap
                         + (skipped > 0 && failed > 0 ? "，" : "")
                         + (failed > 0 ? failed + " 个超时或失败" : "");
             }
-            finishLoad(gen, reset, dedupe(books), note, books.size() > 0);
+            finishLoad(gen, reset, dedupe(books), note, searchCursor < searchSources.size());
         });
     }
 
@@ -268,7 +297,7 @@ public class LegadoSearchActivity extends BaseActivity implements LegadoBookAdap
         int gen = ++generation;
         int next = reset ? 1 : page + 1;
         page = next;
-        prepareLoading();
+        prepareLoading(reset);
         IO.execute(() -> {
             try {
                 List<LegadoBookService.BookItem> books = LegadoBookService.explore(selectedSource, category.url, next);
@@ -279,8 +308,8 @@ public class LegadoSearchActivity extends BaseActivity implements LegadoBookAdap
         });
     }
 
-    private void prepareLoading() {
-        if (page == 1) {
+    private void prepareLoading(boolean reset) {
+        if (reset) {
             mAdapter.clear();
             mBinding.empty.setVisibility(View.GONE);
         }
@@ -295,12 +324,17 @@ public class LegadoSearchActivity extends BaseActivity implements LegadoBookAdap
             if (gen != generation || isFinishing() || isDestroyed()) return;
             loading = false;
             mBinding.loading.setVisibility(View.GONE);
-            mAdapter.append(books);
+            List<LegadoBookService.BookItem> fresh = new ArrayList<>();
+            for (LegadoBookService.BookItem item : books) {
+                if (item == null) continue;
+                if (resultKeys.add(item.sourceId + "|" + item.bookUrl)) fresh.add(item);
+            }
+            mAdapter.append(fresh);
             if (mAdapter.size() == 0) {
                 if (error == null) mBinding.empty.setText(R.string.reader_source_search_empty);
                 else mBinding.empty.setText(error);
                 mBinding.empty.setVisibility(View.VISIBLE);
-                mBinding.more.setVisibility(View.GONE);
+                mBinding.more.setVisibility(sourceHasMore ? View.VISIBLE : View.GONE);
             } else {
                 mBinding.empty.setVisibility(View.GONE);
                 mBinding.more.setVisibility(sourceHasMore ? View.VISIBLE : View.GONE);

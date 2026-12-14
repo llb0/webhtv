@@ -1912,7 +1912,10 @@ public class WebReaderActivity extends AppCompatActivity {
         webView.evaluateJavascript(
                 "(function(){try{return !!(window.readerHandleBack&&window.readerHandleBack())}catch(e){return false}})()",
                 value -> {
-                    if (!"true".equals(value)) finish();
+                    // evaluateJavascript 返回的是 JSON 字面量，布尔 true 会带引号（"true"）。
+                    // 直接和 "true" 比较永远不成立，导致有浮层时也退出阅读。
+                    String result = value == null ? "" : value.replace("\"", "").trim();
+                    if (!"true".equals(result)) finish();
                 });
     }
 
