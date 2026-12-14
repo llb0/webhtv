@@ -17,15 +17,11 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /** 书源业务层：搜索、进源浏览、详情、目录、正文、加书架。 */
 public final class LegadoBookService {
 
     private static final int MAX_CHAPTERS = 20000;
-
-    private static final Pattern ONCLICK_URL = Pattern.compile("['\"]([^'\"]+)['\"]");
 
     private LegadoBookService() {
     }
@@ -192,6 +188,7 @@ public final class LegadoBookService {
         Page detail = page(source, item.bookUrl);
         Detail info = parseDetail(source, detail, item);
         String tocUrl = info.tocUrl;
+        if (TextUtils.isEmpty(tocUrl)) throw new IllegalStateException("目录地址为空，书源规则可能不兼容");
         List<ReaderChapter> chapters = toc(source, tocUrl, item.bookUrl, detail);
         LegadoTrace.stage("detail", source, "name=" + info.name + " toc=" + tocUrl + " chapters=" + chapters.size());
         if (chapters.isEmpty()) throw new IllegalStateException("目录为空，书源规则可能不兼容");
@@ -257,38 +254,36 @@ public final class LegadoBookService {
             next = LegadoRule.string(source.contentRules().nextContentUrl, nextPage.doc, nextCtx);
         }
         if (blankContent(content)) {
-            LegadoTrace.rule("content-fallback", source, source.contentRules().content, "rule blank, use body html");
-            Element body = page.doc.body();
-            if (body != null) {
-                body.select("script,style,nav,header,footer").remove();
-                content = trimContent(fallbackBody(body));
-            }
+            LegadoTrace.rule("content-empty", source, source.contentRules().content, "rule returned blank");
+        } else {
+            content = legadoText(content);
         }
         LegadoTrace.stage("content-result", source, "len=" + (content == null ? 0 : content.length()) + " " + tag);
         if (blankContent(content)) throw new IllegalStateException("正文为空" + tag);
         return content;
     }
 
-    /** 正文规则没命中时，优先取页面里最大的正文容器；实在找不到再退回整个 body。 */
-    private static String fallbackBody(Element body) {
-        Element best = null;
-        int bestLength = 0;
-        for (Element candidate : body.select("article, main, .content, #content, .read-content, #chaptercontent,"
-                + " .chapter-content, .novel-content, .article-content, .post-content")) {
-            int length = candidate.text() == null ? 0 : candidate.text().trim().length();
-            if (length > bestLength) {
-                best = candidate;
-                bestLength = length;
-            }
+    /**
+     * Legado 阅读端最终展示的是排版后的文本，而不是原始 HTML。
+     * 这里只做展示层归一：保留段落/换行，去掉脚本样式和标签，避免阅读页出现 <br>、&nbsp; 明文。
+     */
+    private static String legadoText(String value) {
+        if (TextUtils.isEmpty(value)) return "";
+        if (value.indexOf('<') < 0 && value.indexOf('&') < 0) return value.trim();
+        Document doc = Jsoup.parseBodyFragment(value);
+        doc.select("script,style,iframe,noscript,object,embed").remove();
+        for (Element br : doc.select("br")) br.replaceWith(new org.jsoup.nodes.TextNode("\n"));
+        for (Element block : doc.select("p,div,section,article,blockquote,h1,h2,h3,h4,h5,h6,li,tr")) {
+            block.appendText("\n");
         }
-        return best != null && bestLength >= 20 ? best.html() : body.html();
+        String text = doc.body() == null ? "" : doc.body().wholeText();
+        text = org.jsoup.parser.Parser.unescapeEntities(text, false)
+                .replace('\u00A0', ' ')
+                .replace('\u3000', ' ');
+        text = text.replaceAll("[\\t ]+", " ").replaceAll(" *\\n *", "\n").replaceAll("\\n{3,}", "\n\n");
+        return text.trim();
     }
 
-    private static String trimContent(String value) {
-        return value == null ? "" : value.trim();
-    }
-
-    /** 规则命中但只拿到 <br>、空白或空壳节点时，也必须走 body 兜底，不能当正文返回。 */
     private static boolean blankContent(String value) {
         if (TextUtils.isEmpty(value)) return true;
         String plain = value.replaceAll("<[^>]+>", "")
@@ -304,13 +299,7 @@ public final class LegadoBookService {
         if (tocUrl.equals(bookUrl)) {
             page = detail;
         } else {
-            try {
-                page = page(source, tocUrl);
-            } catch (Throwable e) {
-                // 目录页单独请求失败时，退回详情页找目录链接，避免整本书直接打不开。
-                LegadoTrace.fail("toc-page-fallback", source, source.tocRules().chapterList, e);
-                page = detail;
-            }
+            page = page(source, tocUrl);
         }
         List<Object> list = LegadoRule.nodes(source.tocRules().chapterList, page.doc, page.ctx(source, bookUrl));
         // 有些源只写 chapterList[0].volumeList，但接口实际是多卷；Legado 原规则也只会命中第一卷。
@@ -324,42 +313,8 @@ public final class LegadoBookService {
             }
         }
         LegadoTrace.rule("toc-list", source, source.tocRules().chapterList, "nodes=" + list.size() + " toc=" + tocUrl);
-        // 详情页经常只放“最新章节”，完整目录在“查看完整目录”链接后面。
-        // 规则没命中或只拿到少量章节时，先跟这个明确链接走一次，再做 a[href] 兜底。
-        if (list.isEmpty() || list.size() < 20) {
-            String fullToc = findFullTocHref(page.doc, page.url);
-            if (!TextUtils.isEmpty(fullToc) && !fullToc.equals(page.url)) {
-                try {
-                    Page fullPage = page(source, fullToc);
-                    List<Object> fullList = LegadoRule.nodes(source.tocRules().chapterList, fullPage.doc,
-                            fullPage.ctx(source, bookUrl));
-                    if (!fullList.isEmpty()) {
-                        page = fullPage;
-                        list = fullList;
-                        LegadoTrace.rule("toc-full", source, source.tocRules().chapterList,
-                                "url=" + fullToc + " nodes=" + list.size());
-                    }
-                } catch (Throwable e) {
-                    LegadoTrace.fail("toc-full", source, source.tocRules().chapterList, e);
-                }
-            }
-        }
-        if (list.isEmpty() || TextUtils.isEmpty(source.tocRules().chapterList)) {
-            // 目录规则没命中时，至少给目录页里的章节链接一次机会；Legado 里大量源就是直接 tag.a@href。
-            // 过滤“首页/上一页/下一页”等导航链接，避免把翻页按钮当成章节。
-            list = new ArrayList<>();
-            for (Element link : page.doc.select("a[href]")) {
-                String href = link.attr("href");
-                String text = link.text();
-                if (TextUtils.isEmpty(href) || href.startsWith("#") || href.startsWith("javascript:")) continue;
-                if (TextUtils.isEmpty(text) || text.contains("首页") || text.contains("上一页") || text.contains("下一页")
-                        || text.contains("目录") || text.contains("返回") || text.contains("登录") || text.contains("注册")
-                        || text.contains("直达页面") || text.contains("页面底部") || text.contains("加入书签")
-                        || text.contains("我的书架")) continue;
-                list.add(link);
-            }
-            LegadoTrace.rule("toc-fallback", source, source.tocRules().chapterList, "a[href]=" + list.size());
-        }
+        // 目录只认书源规则，不再猜“完整目录”链接，也不再拿页面里的任意 a[href] 兜底。
+        // 兜底会把推荐位、导航和作者页当成章节，正是同页书内容相同的来源。
         if (list.isEmpty()) return new ArrayList<>();
         List<ReaderChapter> out = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
@@ -368,10 +323,9 @@ public final class LegadoBookService {
             for (Object node : list) {
                 LegadoRule.Context ctx = page.ctx(source, bookUrl);
                 String name = LegadoRule.string(source.tocRules().chapterName, node, ctx);
-                if (TextUtils.isEmpty(name)) name = defaultName(node);
                 String url = LegadoRule.string(source.tocRules().chapterUrl, node, ctx);
-                if (TextUtils.isEmpty(url)) url = defaultUrl(node);
-                if (TextUtils.isEmpty(url)) continue;
+                // 章节名/地址只认规则；空地址跳过，不拿目录页地址冒充章节。
+                if (TextUtils.isEmpty(name) || TextUtils.isEmpty(url)) continue;
                 url = LegadoHttp.resolve(page.url, url);
                 if (!seen.add(url)) continue;
                 out.add(new ReaderChapter(TextUtils.isEmpty(name) ? "第 " + (out.size() + 1) + " 章" : name.trim(), 0, 0, url));
@@ -387,21 +341,6 @@ public final class LegadoBookService {
             if (list.isEmpty()) break;
         }
         return out;
-    }
-
-    /** 只认明确的“完整目录”类入口，避免把普通“目录”导航当成目录页。 */
-    private static String findFullTocHref(Document doc, String baseUrl) {
-        if (doc == null) return "";
-        for (Element link : doc.select("a[href]")) {
-            String text = link.text() == null ? "" : link.text().trim();
-            String href = link.attr("href");
-            if (TextUtils.isEmpty(href) || href.startsWith("#") || href.startsWith("javascript:")) continue;
-            if (text.contains("完整目录") || text.contains("全部章节") || text.contains("全部目录")
-                    || text.contains("查看全部") || text.contains("完整章节")) {
-                return LegadoHttp.resolve(baseUrl, href);
-            }
-        }
-        return "";
     }
 
     private static Detail parseDetail(LegadoSource source, Page page, BookItem item) {
@@ -423,8 +362,7 @@ public final class LegadoBookService {
             detail.tocUrl = LegadoRule.string(rules.tocUrl, page.doc, ctx);
         }
         if (TextUtils.isEmpty(detail.tocUrl)) {
-            detail.tocUrl = item.bookUrl;
-            LegadoTrace.rule("detail-toc-fallback", source, rules.tocUrl, "use bookUrl");
+            LegadoTrace.rule("detail-toc-empty", source, rules.tocUrl, "no toc url");
         }
         detail.tocUrl = LegadoHttp.resolve(page.url, detail.tocUrl);
         LegadoTrace.rule("detail-info", source, rules.name, "name=" + detail.name + " toc=" + detail.tocUrl);
@@ -472,25 +410,12 @@ public final class LegadoBookService {
         for (Object node : nodes) {
             LegadoRule.Context childCtx = page.ctx(source, page.url, keyword, pageNo);
             String name = LegadoRule.string(rules.name, node, childCtx);
-            if (TextUtils.isEmpty(name)) name = defaultName(node);
             String bookUrl = LegadoRule.string(rules.bookUrl, node, childCtx);
-            if (TextUtils.isEmpty(bookUrl)) bookUrl = defaultUrl(node);
-            // 个别源把 bookUrl 写成了作者页；列表节点里通常还有一条 /book/ 详情链接。
-            // 只在规则结果明显是作者页、且节点里能找到更像书籍的链接时纠正。
-            if (bookUrl.contains("/author/") || bookUrl.contains("author.php")) {
-                String better = bestBookHref(node);
-                if (!TextUtils.isEmpty(better) && !better.equals(bookUrl)) {
-                    LegadoTrace.rule(stage + "-bookUrl-author", source, rules.bookUrl,
-                            "from=" + bookUrl + " to=" + better);
-                    bookUrl = better;
-                }
-            }
+            // 书址只认 ruleSearch.bookUrl；不再从节点里猜链接，避免把作者页/推荐位当书。
             if (TextUtils.isEmpty(bookUrl)) {
                 LegadoTrace.rule(stage + "-url-empty", source, rules.bookUrl, "node=" + nodePreview(node));
                 continue;
             }
-            // name 和 bookUrl 必须成对有效。以前 bookUrl 能从 <a> 兜底、name 却空着，
-            // 就会产出大量“未命名 + 能打开”的半条结果；Legado 不会把这种条目当成书。
             if (TextUtils.isEmpty(name)) {
                 LegadoTrace.rule(stage + "-name-empty", source, rules.name, "node=" + nodePreview(node));
                 continue;
@@ -500,7 +425,6 @@ public final class LegadoBookService {
             item.bookUrl = LegadoHttp.resolve(page.url, bookUrl);
             item.author = LegadoRule.string(rules.author, node, childCtx);
             item.coverUrl = LegadoRule.string(rules.coverUrl, node, childCtx);
-            if (TextUtils.isEmpty(item.coverUrl)) item.coverUrl = defaultImage(node);
             item.coverUrl = LegadoHttp.resolve(page.url, item.coverUrl);
             item.intro = LegadoRule.string(rules.intro, node, childCtx);
             item.kind = LegadoRule.string(rules.kind, node, childCtx);
@@ -598,86 +522,6 @@ public final class LegadoBookService {
         if (value.startsWith("@js:") || value.startsWith("@JS:")) return value.substring(4);
         if (value.startsWith("<js>") && value.endsWith("</js>")) return value.substring(4, value.length() - 5);
         return value;
-    }
-
-    private static String defaultName(Object node) {
-        if (node instanceof Document) return shorten(((Document) node).title(), 120);
-        if (node instanceof Element) {
-            Element element = (Element) node;
-            String attr = first(element.attr("title"), element.attr("data-title"), element.attr("aria-label"));
-            if (!TextUtils.isEmpty(attr)) return shorten(attr, 120);
-            Element link = element.selectFirst("a");
-            String text = link == null ? element.text() : link.text();
-            if (TextUtils.isEmpty(text)) {
-                Element image = element.selectFirst("img");
-                if (image != null) text = image.attr("alt");
-            }
-            return shorten(text, 120);
-        }
-        if (node instanceof com.google.gson.JsonObject) {
-            com.google.gson.JsonObject object = (com.google.gson.JsonObject) node;
-            return first(text(object, "name"), text(object, "title"), text(object, "bookName"),
-                    text(object, "book_name"), text(object, "chapterName"), text(object, "chapter_name"));
-        }
-        return "";
-    }
-
-    /** 在列表节点里挑最像书籍详情的链接，避开作者页、搜索页和导航。 */
-    private static String bestBookHref(Object node) {
-        if (!(node instanceof Element)) return "";
-        Element element = (Element) node;
-        String fallback = "";
-        for (Element link : element.select("a[href]")) {
-            String href = link.attr("href");
-            if (TextUtils.isEmpty(href) || href.startsWith("#") || href.startsWith("javascript:")) continue;
-            if (href.contains("/author/") || href.contains("author.php")) continue;
-            if (href.contains("/search") || href.contains("/tag/") || href.contains("/top")) continue;
-            if (href.contains("/book/") || href.contains("/novel/") || href.contains("/read/")
-                    || href.matches(".*/\\d{3,}(/|\\.html?)?$")) return href;
-            if (fallback.isEmpty()) fallback = href;
-        }
-        return fallback;
-    }
-
-    private static String defaultUrl(Object node) {
-        if (node instanceof Element) {
-            Element element = (Element) node;
-            String direct = first(element.attr("href"), element.attr("data-href"), element.attr("data-url"),
-                    element.attr("data-bookurl"), element.attr("data-origin"));
-            if (!TextUtils.isEmpty(direct)) return direct;
-            Element link = element.selectFirst("a");
-            if (link != null) {
-                String fromLink = first(link.attr("href"), link.attr("data-href"), link.attr("data-url"));
-                if (!TextUtils.isEmpty(fromLink)) {
-                    String better = bestBookHref(element);
-                    return TextUtils.isEmpty(better) ? fromLink : better;
-                }
-            }
-            String onclick = element.attr("onclick");
-            Matcher matcher = ONCLICK_URL.matcher(onclick);
-            if (matcher.find()) return matcher.group(1);
-            return "";
-        }
-        if (node instanceof com.google.gson.JsonObject) {
-            com.google.gson.JsonObject object = (com.google.gson.JsonObject) node;
-            return first(text(object, "bookUrl"), text(object, "book_url"), text(object, "url"),
-                    text(object, "link"), text(object, "chapterUrl"), text(object, "chapter_url"));
-        }
-        String value = node instanceof com.google.gson.JsonPrimitive
-                ? ((com.google.gson.JsonPrimitive) node).getAsString() : (node instanceof String ? (String) node : "");
-        return value.startsWith("http://") || value.startsWith("https://") || value.startsWith("/") ? value : "";
-    }
-
-    private static String defaultImage(Object node) {
-        if (node instanceof Element) {
-            Element image = ((Element) node).selectFirst("img");
-            return image == null ? "" : first(image.attr("data-src"), image.attr("src"));
-        }
-        if (node instanceof com.google.gson.JsonObject) {
-            com.google.gson.JsonObject object = (com.google.gson.JsonObject) node;
-            return first(text(object, "coverUrl"), text(object, "cover"), text(object, "pic"));
-        }
-        return "";
     }
 
     private static String shorten(String value, int max) {
