@@ -42,19 +42,20 @@ public final class ReaderToast {
                 params.topMargin = dp(activity, 92);
                 root.addView(view, params);
             }
-            view.animate().cancel();
-            Object old = view.getTag(android.R.id.content);
-            if (old instanceof Runnable) view.removeCallbacks((Runnable) old);
-            view.setText(message);
-            view.setVisibility(View.VISIBLE);
-            view.setAlpha(0f);
-            view.animate().alpha(1f).setDuration(120).start();
+            final TextView target = view;
+            target.animate().cancel();
+            Object old = target.getTag(android.R.id.content);
+            if (old instanceof Runnable) target.removeCallbacks((Runnable) old);
+            target.setText(message);
+            target.setVisibility(View.VISIBLE);
+            target.setAlpha(0f);
+            target.animate().alpha(1f).setDuration(120).start();
             final Runnable hide = () -> {
-                view.animate().alpha(0f).setDuration(160)
-                        .withEndAction(() -> view.setVisibility(View.GONE)).start();
+                target.animate().alpha(0f).setDuration(160)
+                        .withEndAction(() -> target.setVisibility(View.GONE)).start();
             };
-            view.setTag(android.R.id.content, hide);
-            view.postDelayed(hide, 1800);
+            target.setTag(android.R.id.content, hide);
+            target.postDelayed(hide, 1800);
         });
     }
 
