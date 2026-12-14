@@ -159,29 +159,33 @@ public final class LegadoSourceStore {
     /** 兼容单对象、数组、{sources:[...]}、{bookSources:[...]}，以及常见外包 data。 */
     private static List<JsonObject> collect(JsonElement root) {
         List<JsonObject> out = new ArrayList<>();
-        if (root == null || root.isJsonNull()) return out;
+        collectInto(root, out);
+        return out;
+    }
+
+    private static void collectInto(JsonElement root, List<JsonObject> out) {
+        if (root == null || root.isJsonNull()) return;
         if (root.isJsonArray()) {
             collectArray(root.getAsJsonArray(), out);
         } else if (root.isJsonObject()) {
             JsonObject object = root.getAsJsonObject();
             if (object.has("bookSourceUrl") || object.has("bookSourceName")) {
                 out.add(object);
-                return out;
+                return;
             }
             for (String key : new String[]{"sources", "bookSources", "bookSourceList", "data", "list"}) {
                 JsonElement child = object.get(key);
                 if (child == null) continue;
                 if (child.isJsonArray()) collectArray(child.getAsJsonArray(), out);
-                else if (child.isJsonObject()) collect(child, out);
+                else if (child.isJsonObject()) collectInto(child, out);
             }
             if (out.isEmpty()) {
                 // 有些导出格式把书源按 id 放进对象里。
                 for (Map.Entry<String, JsonElement> entry : object.entrySet()) {
-                    if (entry.getValue().isJsonObject()) collect(entry.getValue(), out);
+                    if (entry.getValue().isJsonObject()) collectInto(entry.getValue(), out);
                 }
             }
         }
-        return out;
     }
 
     private static void collectArray(JsonArray array, List<JsonObject> out) {
