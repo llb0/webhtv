@@ -526,7 +526,7 @@ body.comic-active .chapter-drawer .drawer-tab-content { color:var(--reader-color
 /* ===== Toast / Loading / 切换提示 ===== */
 .toast {
     position:fixed; left:50%; top:18%; transform:translateX(-50%); z-index:1200;
-    background:#1f1f24; color:var(--reader-color-50); padding:11px 22px; border-radius:22px;
+    background:#000; color:#fff; font-weight:600; padding:11px 22px; border-radius:22px;
     border:1px solid rgba(255,255,255,0.16); box-shadow:0 6px 24px rgba(0,0,0,0.36);
     font-size:13px; opacity:0; pointer-events:none; transition:opacity 0.25s; max-width:80vw; text-align:center;
 }
@@ -537,7 +537,7 @@ body.comic-active .chapter-drawer .drawer-tab-content { color:var(--reader-color
 @keyframes spin { to { transform:rotate(360deg); } }
 .chapter-switch-toast {
     position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); z-index:1150;
-    background:#1f1f24; color:var(--reader-color-50); padding:14px 22px; border-radius:16px; font-size:14px;
+    background:#000; color:#fff; font-weight:600; padding:14px 22px; border-radius:16px; font-size:14px;
     border:1px solid rgba(255,255,255,0.16); box-shadow:0 6px 24px rgba(0,0,0,0.4);
     display:flex; align-items:center; gap:10px; opacity:0; pointer-events:none; transition:opacity 0.2s;
 }

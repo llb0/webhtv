@@ -17,7 +17,6 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.ProgressBar;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import androidx.appcompat.app.AppCompatActivity;
 
@@ -26,6 +25,7 @@ import com.fongmi.android.tv.bean.Episode;
 import com.fongmi.android.tv.bean.History;
 import com.fongmi.android.tv.service.ReaderTtsService;
 import com.fongmi.android.tv.ui.novel.NovelReaderHost;
+import com.fongmi.android.tv.ui.novel.ReaderToast;
 import com.fongmi.android.tv.ui.novel.NovelRouter;
 import com.fongmi.android.tv.ui.novel.ReaderHistory;
 import com.fongmi.android.tv.reader.LocalBookContent;
@@ -1208,7 +1208,14 @@ public class WebReaderActivity extends AppCompatActivity {
 
     @JavascriptInterface
     public void toast(String msg) {
-        runOnUiThread(() -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show());
+        showContrastToast(msg);
+    }
+
+    /**
+     * 阅读页提示统一走应用内实底浮层，不再依赖系统 Toast 的半透明背景。
+     */
+    private void showContrastToast(CharSequence message) {
+        ReaderToast.show(this, message);
     }
 
     /**
@@ -1381,7 +1388,7 @@ public class WebReaderActivity extends AppCompatActivity {
     }
 
     private void chapterFailedWithToast(boolean ownHostRequest) {
-        Toast.makeText(this, R.string.reader_chapter_failed, Toast.LENGTH_SHORT).show();
+        showContrastToast(getString(R.string.reader_chapter_failed));
         chapterFailed(ownHostRequest);
     }
 

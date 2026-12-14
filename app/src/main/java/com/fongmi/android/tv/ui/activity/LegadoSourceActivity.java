@@ -4,12 +4,12 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.View;
-import android.widget.Toast;
 
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.viewbinding.ViewBinding;
 
 import com.fongmi.android.tv.R;
+import com.fongmi.android.tv.ui.novel.ReaderToast;
 import com.fongmi.android.tv.databinding.ActivityReaderSourceBinding;
 import com.fongmi.android.tv.reader.source.LegadoSource;
 import com.fongmi.android.tv.reader.source.LegadoSourceStore;
@@ -163,7 +163,7 @@ public class LegadoSourceActivity extends BaseActivity implements ReaderSourceAd
 
     private void deleteSelected() {
         if (selectedIds.isEmpty()) {
-            Toast.makeText(this, R.string.reader_source_select_none, Toast.LENGTH_SHORT).show();
+            ReaderToast.show(this, getString(R.string.reader_source_select_none));
             return;
         }
         List<String> ids = new ArrayList<>(selectedIds);
@@ -202,16 +202,16 @@ public class LegadoSourceActivity extends BaseActivity implements ReaderSourceAd
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) return;
                     mBinding.loading.setVisibility(View.GONE);
-                    Toast.makeText(this, getString(R.string.reader_source_import_result,
-                            result.added, result.updated, result.skipped), Toast.LENGTH_LONG).show();
+                    ReaderToast.show(this, getString(R.string.reader_source_import_result,
+                            result.added, result.updated, result.skipped));
                     refresh();
                 });
             } catch (Throwable e) {
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) return;
                     mBinding.loading.setVisibility(View.GONE);
-                    Toast.makeText(this, getString(R.string.reader_source_import_failed,
-                            e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()), Toast.LENGTH_LONG).show();
+                    ReaderToast.show(this, getString(R.string.reader_source_import_failed,
+                            e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
                 });
             }
         });
@@ -225,7 +225,7 @@ public class LegadoSourceActivity extends BaseActivity implements ReaderSourceAd
             return;
         }
         if (!source.enabled) {
-            Toast.makeText(this, R.string.reader_source_disabled, Toast.LENGTH_SHORT).show();
+            ReaderToast.show(this, getString(R.string.reader_source_disabled));
             return;
         }
         startActivity(LegadoSearchActivity.browseIntent(this, source.id()));

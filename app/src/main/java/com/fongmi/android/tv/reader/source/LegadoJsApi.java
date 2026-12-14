@@ -22,11 +22,19 @@ public class LegadoJsApi {
     private final LegadoSource source;
     private final Map<String, String> book;
     private final String baseUrl;
+    private final Object base;
+    private final String html;
 
     public LegadoJsApi(LegadoSource source, Map<String, String> book, String baseUrl) {
+        this(source, book, baseUrl, null, "");
+    }
+
+    public LegadoJsApi(LegadoSource source, Map<String, String> book, String baseUrl, Object base, String html) {
         this.source = source;
         this.book = book;
         this.baseUrl = baseUrl;
+        this.base = base;
+        this.html = html == null ? "" : html;
     }
 
     public String ajax(String url) {
@@ -120,9 +128,65 @@ public class LegadoJsApi {
         return ajax(url);
     }
 
-    /** 部分旧书源把取网页写成 java.getString(url)。 */
-    public String getString(String url) {
-        return ajax(url);
+    /**
+     * Legado 的 java.getString(rule) 是在当前 result/html 上执行规则，不是发请求。
+     * 书源正文、目录 JS 里大量使用这种写法；照 URL 处理会把整页 HTML 当正文。
+     */
+    public String getString(String rule) {
+        // 兼容少数把 java.getString 当取网页用的源；Legado 标准仍是规则求值。
+        String value = rule == null ? "" : rule.trim();
+        if (value.startsWith("http://") || value.startsWith("https://")) return ajax(value);
+        return getString(rule, null);
+    }
+
+    public String getString(String rule, String sourceHtml) {
+        try {
+            String raw = TextUtils.isEmpty(sourceHtml) ? html : sourceHtml;
+            Object baseValue = TextUtils.isEmpty(sourceHtml) ? base : sourceHtml;
+            LegadoRule.Context ctx = new LegadoRule.Context(source, raw, baseUrl, book);
+            return LegadoRule.string(rule, baseValue, ctx).trim();
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
+    /** Legado 的 java.getElements(rule)：正文/目录 JS 里常用 size()/get(i) 遍历。 */
+    public org.jsoup.select.Elements getElements(String rule) {
+        org.jsoup.select.Elements out = new org.jsoup.select.Elements();
+        try {
+            LegadoRule.Context ctx = new LegadoRule.Context(source, html, baseUrl, book);
+            java.util.List<Object> nodes = LegadoRule.nodes(rule, base, ctx);
+            for (Object node : nodes) {
+                if (node instanceof org.jsoup.nodes.Element) {
+                    out.add((org.jsoup.nodes.Element) node);
+                } else if (node != null) {
+                    org.jsoup.nodes.Element parsed = org.jsoup.Jsoup.parse(String.valueOf(node)).body();
+                    if (parsed != null) out.add(parsed);
+                }
+            }
+        } catch (Throwable ignore) {
+        }
+        return out;
+    }
+
+    public java.util.List<String> getStringList(String rule) {
+        try {
+            LegadoRule.Context ctx = new LegadoRule.Context(source, html, baseUrl, book);
+            java.util.List<Object> nodes = LegadoRule.nodes(rule, base, ctx);
+            java.util.List<String> out = new java.util.ArrayList<>();
+            for (Object node : nodes) {
+                String text = LegadoRule.string("", node, ctx);
+                if (!TextUtils.isEmpty(text)) out.add(text.trim());
+            }
+            return out;
+        } catch (Throwable e) {
+            return new java.util.ArrayList<>();
+        }
+    }
+
+    /** Legado 的 source.getKey()，部分源用它拼请求地址或缓存键。 */
+    public String getKey() {
+        return source == null ? "" : source.id();
     }
 
     public String get(String url, String headers) {

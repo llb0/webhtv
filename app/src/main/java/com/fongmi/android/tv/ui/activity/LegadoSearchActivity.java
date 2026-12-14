@@ -9,12 +9,12 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.viewbinding.ViewBinding;
 
 import com.fongmi.android.tv.R;
+import com.fongmi.android.tv.ui.novel.ReaderToast;
 import com.fongmi.android.tv.databinding.ActivityLegadoSearchBinding;
 import com.fongmi.android.tv.reader.ReaderBook;
 import com.fongmi.android.tv.reader.source.LegadoBookService;
@@ -90,7 +90,7 @@ public class LegadoSearchActivity extends BaseActivity implements LegadoBookAdap
         if (browse && !TextUtils.isEmpty(sourceId)) {
             selectedSource = LegadoSourceStore.get().find(sourceId);
             if (selectedSource == null) {
-                Toast.makeText(this, R.string.reader_source_no_source, Toast.LENGTH_SHORT).show();
+                ReaderToast.show(this, getString(R.string.reader_source_no_source));
                 finish();
                 return;
             }
@@ -165,7 +165,7 @@ public class LegadoSearchActivity extends BaseActivity implements LegadoBookAdap
         if (selectedSource != null) return;
         String keyword = mBinding.query.getText() == null ? "" : mBinding.query.getText().toString().trim();
         if (TextUtils.isEmpty(keyword)) {
-            Toast.makeText(this, R.string.reader_source_search_hint, Toast.LENGTH_SHORT).show();
+            ReaderToast.show(this, getString(R.string.reader_source_search_hint));
             return;
         }
         page = 0;
@@ -338,17 +338,17 @@ public class LegadoSearchActivity extends BaseActivity implements LegadoBookAdap
         if (item == null) return;
         LegadoSource source = LegadoSourceStore.get().find(item.sourceId);
         if (source == null) {
-            Toast.makeText(this, R.string.reader_source_no_source, Toast.LENGTH_SHORT).show();
+            ReaderToast.show(this, getString(R.string.reader_source_no_source));
             return;
         }
-        Toast.makeText(this, R.string.reader_source_loading_book, Toast.LENGTH_SHORT).show();
+        ReaderToast.show(this, getString(R.string.reader_source_loading_book));
         IO.execute(() -> {
             try {
                 ReaderBook existing = LegadoBookService.findShelf(source, item);
                 ReaderBook book = existing == null ? LegadoBookService.addToShelf(source, item) : existing;
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) return;
-                    Toast.makeText(this, existing == null ? R.string.reader_source_added : R.string.reader_source_in_shelf, Toast.LENGTH_SHORT).show();
+                    ReaderToast.show(this, getString(existing == null ? R.string.reader_source_added : R.string.reader_source_in_shelf));
                     if (open) {
                         Intent intent = new Intent(this, WebReaderActivity.class);
                         intent.putExtra(WebReaderActivity.EXTRA_READER_BOOK_ID, book.id);
@@ -359,7 +359,7 @@ public class LegadoSearchActivity extends BaseActivity implements LegadoBookAdap
             } catch (Throwable e) {
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) return;
-                    Toast.makeText(this, getString(R.string.reader_source_add_failed, message(e)), Toast.LENGTH_LONG).show();
+                    ReaderToast.show(this, getString(R.string.reader_source_add_failed, message(e)));
                 });
             }
         });

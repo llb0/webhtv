@@ -89,6 +89,10 @@ public final class LegadoRule {
 
     private static List<Object> selectOne(String rule, Object base, Context ctx) {
         if (base == null) return Collections.emptyList();
+        // @tag.xxx 是选择子节点，不是属性；必须排在单属性规则之前。
+        if (rule.startsWith("@tag.")) return css(rule, base);
+        // 单独的 @text/@html/@href/@src：Legado 表示直接取 base 自身，不能再走 css 选择器。
+        if (rule.matches("@[A-Za-z0-9_:.-]+")) return attribute(rule.substring(1), base);
         if (rule.startsWith("@css:")) return css(rule.substring(5), base);
         if (rule.startsWith("@xpath:") || rule.startsWith("@XPath:")) return xpath(rule.substring(7), base);
         if (rule.startsWith("@json:") || rule.startsWith("@JSON:")) return json(rule.substring(6), base, ctx);
@@ -107,6 +111,39 @@ public final class LegadoRule {
             if (!cssNodes.isEmpty()) return cssNodes;
         }
         return xpath(rule, base);
+    }
+
+    private static List<Object> attribute(String name, Object base) {
+        if (base == null || TextUtils.isEmpty(name)) return Collections.emptyList();
+        List<Object> out = new ArrayList<>();
+        out.add(valueOfAttribute(name, base));
+        return out;
+    }
+
+    private static String valueOfAttribute(String name, Object base) {
+        if (base instanceof Element) {
+            Element element = (Element) base;
+            if ("text".equals(name)) return element.text();
+            if ("html".equals(name)) return element.html();
+            return element.attr(name);
+        }
+        if (base instanceof Document) {
+            Element element = ((Document) base).body();
+            if (element == null) return "";
+            if ("text".equals(name)) return element.text();
+            if ("html".equals(name)) return element.html();
+            return element.attr(name);
+        }
+        if (base instanceof JsonElement) {
+            JsonElement element = (JsonElement) base;
+            if (element.isJsonObject()) {
+                JsonElement child = element.getAsJsonObject().get(name);
+                if (child != null && child.isJsonPrimitive()) return child.getAsString();
+            }
+        }
+        String text = value(base);
+        if ("text".equals(name) || "html".equals(name)) return text;
+        return "";
     }
 
     private static List<Object> css(String selectorRule, Object base) {

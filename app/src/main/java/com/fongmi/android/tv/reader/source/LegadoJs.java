@@ -44,6 +44,7 @@ public final class LegadoJs {
                 put(jsSource, "header", source.header);
                 put(jsSource, "searchUrl", source.searchUrl);
                 put(jsSource, "exploreUrl", source.exploreUrl);
+                put(jsSource, "key", source.id());
             }
             Scriptable jsBook = cx.newObject(scope);
             if (book != null) {
@@ -57,12 +58,18 @@ public final class LegadoJs {
             ScriptableObject.putProperty(scope, "page", page);
             ScriptableObject.putProperty(scope, "html", html == null ? "" : html);
             ScriptableObject.putProperty(scope, "result", jsValue(cx, scope, base));
-            ScriptableObject.putProperty(scope, "java", Context.javaToJS(new LegadoJsApi(source, book, baseUrl), scope));
+            ScriptableObject.putProperty(scope, "java",
+                    Context.javaToJS(new LegadoJsApi(source, book, baseUrl, base, html), scope));
             if (source != null && source.jsLib != null && !source.jsLib.trim().isEmpty()) {
                 cx.evaluateString(scope, source.jsLib, "legado-jsLib", 1, null);
             }
 
             Object result = cx.evaluateString(scope, script, "legado-source", 1, null);
+            if (result == null || result instanceof org.mozilla.javascript.Undefined) return "";
+            // @js 规则经常直接返回 URL、书名、正文等字符串。以前对返回值统一 JSON.stringify，
+            // 字符串会被包成 "https://..."（带引号），后续请求和相对地址解析全部失效。
+            if (result instanceof CharSequence) return result.toString();
+            if (result instanceof Number || result instanceof Boolean) return Context.toString(result);
             ScriptableObject.putProperty(scope, "__legado_result", result);
             Object json = cx.evaluateString(scope,
                     "(function(){try{return JSON.stringify(__legado_result);}catch(e){return null;}})()",
@@ -116,6 +123,9 @@ public final class LegadoJs {
                         && !fullClassName.equals("java.lang.ClassLoader");
             }
             if (fullClassName.startsWith("java.util.")) return true;
+            if (fullClassName.equals("org.jsoup.nodes.Element")
+                    || fullClassName.equals("org.jsoup.nodes.Document")
+                    || fullClassName.equals("org.jsoup.select.Elements")) return true;
             if (fullClassName.startsWith("java.text.")) return true;
             if (fullClassName.startsWith("java.math.")) return true;
             if (fullClassName.startsWith("java.time.")) return true;
