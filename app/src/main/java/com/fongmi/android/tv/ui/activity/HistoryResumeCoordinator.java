@@ -73,7 +73,7 @@ public final class HistoryResumeCoordinator {
         if (ReaderHistory.isLocalHistory(history)) return;
         REQUESTS.incrementAndGet();
         if (!Setting.isGlobalHistoryEnabled() || history.isCurrentSourceAvailable()) {
-            if (NovelRouter.openHistory(activity, history, VodConfig.getCid(), startVideo)) return;
+            if (NovelRouter.openHistory(activity, history, VodConfig.getCid(), startVideo::run)) return;
             startVideo.run();
             return;
         }
