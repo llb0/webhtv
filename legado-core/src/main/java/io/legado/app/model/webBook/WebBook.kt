@@ -6,7 +6,7 @@ import io.legado.app.data.entities.BookSource
 /** JS 里 reGetBook/refreshBook 的宿主入口；webhtv 不在这里重复实现书籍流程。 */
 object WebBook {
     suspend fun preciseSearchAwait(
-        rule: io.legado.app.model.analyzeRule.AnalyzeRule,
+        rule: kotlinx.coroutines.CoroutineScope,
         bookSource: BookSource,
         name: String,
         author: String,

@@ -20,6 +20,8 @@ fun Book.simulatedTotalChapterNum(): Int = totalChapterNum
 
 fun Book.getBookType(): Int = type
 
+fun BookSource.getBookType(): Int = 0
+
 fun BookChapter.getDisplayTitle(rules: Any?, useReplaceRule: Boolean): String = title
 
 fun BookChapter.getFileName(suffix: String): String =
