@@ -166,6 +166,8 @@ public class LegadoSource {
         public String webJs = "";
         @SerializedName("title")
         public String title = "";
+        @SerializedName("downloadUrls")
+        public String downloadUrls = "";
 
         public List<String> filledNames() {
             List<String> out = new ArrayList<>();
