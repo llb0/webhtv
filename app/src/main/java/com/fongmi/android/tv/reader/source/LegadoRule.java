@@ -1,31 +1,47 @@
 package com.fongmi.android.tv.reader.source;
 
-import io.legado.app.model.analyzeRule.LegadoAnalyzeRule;
+import com.google.gson.Gson;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import io.legado.app.data.entities.Book;
+import io.legado.app.model.analyzeRule.AnalyzeRule;
+
 /**
  * Legado 规则桥。
  *
- * 这里不再拆分或解释规则：所有规则交给 LegadoAnalyzeRule（Legado AnalyzeRule 的 JVM 版）。
- * 只保留 webhtv 的页面上下文（source/raw/baseUrl/book）和 JS 执行器注入。
+ * 规则解析不再由 webhtv 实现：所有 getString/getElements/getElement 都直接调用原版
+ * Legado AnalyzeRule。这里只负责把页面内容、书源和书籍变量送进去。
  */
 public final class LegadoRule {
 
     private LegadoRule() {
     }
 
-    private static LegadoAnalyzeRule analyzer(Object base, Context ctx) {
-        LegadoAnalyzeRule rule = new LegadoAnalyzeRule();
-        rule.setContent(base, ctx == null ? null : ctx.baseUrl);
-        if (ctx != null) {
-            // source/book/keyword/page 必须跟随本次规则求值，不能由全局静态执行器提供。
-            rule.setJsEvaluator((js, result, baseUrl) -> LegadoJs.eval(
-                    js, ctx.source, ctx.book, baseUrl == null ? "" : baseUrl,
-                    result, ctx.keyword, ctx.page, ctx.raw));
+    private static Book book(Context ctx) {
+        Book book = new Book();
+        if (ctx != null && ctx.book != null) {
+            book.setName(value(ctx.book, "name"));
+            book.setAuthor(value(ctx.book, "author"));
+            book.setBookUrl(value(ctx.book, "bookUrl"));
+            book.setVariable(new Gson().toJson(ctx.book));
         }
+        return book;
+    }
+
+    private static String value(Map<String, String> map, String key) {
+        String value = map == null ? null : map.get(key);
+        return value == null ? "" : value;
+    }
+
+    private static AnalyzeRule analyzer(Object base, Context ctx) {
+        Book book = book(ctx);
+        LegadoSourceAdapter source = ctx == null || ctx.source == null ? null : new LegadoSourceAdapter(ctx.source);
+        AnalyzeRule rule = new AnalyzeRule(book, source);
+        rule.setContent(base, ctx == null ? null : ctx.baseUrl);
+        if (ctx != null && ctx.baseUrl != null) rule.setRedirectUrl(ctx.baseUrl);
         return rule;
     }
 
@@ -42,7 +58,7 @@ public final class LegadoRule {
     public static String string(String rule, Object base, Context ctx) {
         if (rule == null || rule.isEmpty() || base == null) return "";
         try {
-            return analyzer(base, ctx).getString(rule);
+            return analyzer(base, ctx).getString(rule, null, false, true);
         } catch (Throwable e) {
             LegadoTrace.fail("rule-string", ctx == null ? null : ctx.source, rule, e);
             return "";
@@ -50,67 +66,40 @@ public final class LegadoRule {
     }
 
     public static String html(String rule, Object base, Context ctx) {
-        if (rule == null || rule.isEmpty() || base == null) return "";
-        try {
-            return analyzer(base, ctx).getString(rule);
-        } catch (Throwable e) {
-            LegadoTrace.fail("rule-html", ctx == null ? null : ctx.source, rule, e);
-            return "";
-        }
+        return string(rule, base, ctx);
     }
 
-    /**
-     * 一次规则求值会话。
-     *
-     * Legado 的 BookInfo/BookList/BookChapterList 各自复用一个 AnalyzeRule：
-     * init 的 @put 变量、setContent(item) 后的子规则都依赖同一个实例。
-     * 以前每个字段 new 一个 AnalyzeRule，规则虽然一样，变量和内容上下文却不连续。
-     */
+    /** 一次规则求值会话：与原版 BookInfo/BookChapterList 一致，复用同一个 AnalyzeRule。 */
     public static class Session {
-        private final LegadoAnalyzeRule rule;
+        private final AnalyzeRule rule;
         private Context ctx;
         private Object content;
 
         public Session(Object content, Context ctx) {
             this.ctx = ctx;
             this.content = content;
-            rule = analyzer(content, ctx);
+            this.rule = analyzer(content, ctx);
         }
 
         public Session setContent(Object content) {
             if (content != null) {
                 this.content = content;
-                rule.setContent(content, rule.getBaseUrl());
+                this.rule.setContent(content, this.rule.getBaseUrl());
             }
             return this;
         }
 
-        /** 换到下一页：内容、baseUrl、JS 里的页面原文一起更新，变量表继续沿用。 */
         public Session setPage(String raw, String baseUrl) {
-            ctx = ctx == null ? null : ctx.withPage(raw, baseUrl);
-            content = raw == null ? "" : raw;
-            rule.setContent(content, baseUrl);
-            if (ctx != null) {
-                rule.setJsEvaluator((js, result, base) -> LegadoJs.eval(
-                        js, ctx.source, ctx.book, base == null ? "" : base,
-                        result, ctx.keyword, ctx.page, ctx.raw));
-            }
+            this.ctx = this.ctx == null ? null : this.ctx.withPage(raw, baseUrl);
+            this.content = raw == null ? "" : raw;
+            this.rule.setContent(this.content, baseUrl);
+            if (baseUrl != null) this.rule.setRedirectUrl(baseUrl);
             return this;
         }
 
         public String string(String ruleStr) {
             try {
-                String value = rule.getString(ruleStr);
-                // Legado 的 JSON 规则允许直接写对象字段名（如 turl）。个别 JSONPath
-                // 实现对裸字段名兼容不同，规则求值为空时按 Legado 的 JSON 对象语义再取一次。
-                if (value == null || value.isEmpty()) {
-                    if (content instanceof com.google.gson.JsonObject && ruleStr != null
-                            && ruleStr.matches("[A-Za-z_][A-Za-z0-9_]*")) {
-                        com.google.gson.JsonElement node = ((com.google.gson.JsonObject) content).get(ruleStr);
-                        if (node != null && node.isJsonPrimitive()) return node.getAsString();
-                    }
-                }
-                return value == null ? "" : value;
+                return rule.getString(ruleStr, null, false, true);
             } catch (Throwable e) {
                 return "";
             }
@@ -132,29 +121,12 @@ public final class LegadoRule {
             }
         }
 
-        /** 等价于 Legado AnalyzeRule.getStringList：把规则结果按行/JSON 数组展开。 */
         public List<String> strings(String ruleStr) {
-            List<String> out = new ArrayList<>();
-            String value = string(ruleStr);
-            if (value == null) return out;
-            String text = value.trim();
-            if (text.isEmpty()) return out;
-            if (text.startsWith("[")) {
-                try {
-                    com.google.gson.JsonElement element = com.google.gson.JsonParser.parseString(text);
-                    if (element.isJsonArray()) {
-                        for (com.google.gson.JsonElement child : element.getAsJsonArray()) {
-                            if (child.isJsonPrimitive()) out.add(child.getAsString());
-                        }
-                        return out;
-                    }
-                } catch (Throwable ignore) {
-                }
+            try {
+                return rule.getStringList(ruleStr, null, false);
+            } catch (Throwable e) {
+                return new ArrayList<>();
             }
-            for (String line : text.split("\\r?\\n")) {
-                if (!line.trim().isEmpty()) out.add(line.trim());
-            }
-            return out;
         }
     }
 

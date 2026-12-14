@@ -17,6 +17,8 @@ public class ReaderBook {
     public String intro = "";
     public String title;
     public String author = "";
+    /** 书源详情/搜索给出的最新章节标题，不是阅读进度 lastChapter。 */
+    public String latestChapterTitle = "";
     public String path = "";
     public String entry = "";
     public String format = "";
@@ -75,6 +77,7 @@ public class ReaderBook {
         out.intro = intro;
         out.title = title;
         out.author = author;
+        out.latestChapterTitle = latestChapterTitle;
         out.path = path;
         out.entry = entry;
         out.format = format;

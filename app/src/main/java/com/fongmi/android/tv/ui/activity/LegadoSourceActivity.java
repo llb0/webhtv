@@ -51,6 +51,7 @@ public class LegadoSourceActivity extends BaseActivity implements ReaderSourceAd
         mBinding.recycler.setAdapter(mAdapter);
         mBinding.back.setOnClickListener(v -> finish());
         mBinding.importSource.setOnClickListener(v -> startActivityForResult(new Intent(this, FileActivity.class), REQUEST_PICK_SOURCE));
+        mBinding.replaceRule.setOnClickListener(v -> startActivity(new Intent(this, ReplaceRuleActivity.class)));
         mBinding.filter.addTextChangedListener(new android.text.TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }

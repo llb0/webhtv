@@ -1,5 +1,6 @@
 package io.legado.app.model.analyzeRule
 
+import androidx.annotation.Keep
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import org.jsoup.parser.Parser
@@ -12,6 +13,7 @@ import org.seimicrawler.xpath.JXNode
  * Created by GKF on 2018/1/25.
  * 书源规则解析
  */
+@Keep
 class AnalyzeByJSoup(doc: Any) {
 
     companion object {
@@ -374,8 +376,9 @@ class AnalyzeByJSoup(doc: Any) {
              * */
             if (split == '!') { //排除
 
-                val excluded = indexSet.map { elements[it] }
-                elements.removeAll(excluded)
+                for (pcInt in indexSet) elements[pcInt] = null
+
+                elements.removeAll(nullSet) //测试过，这样就行
 
             } else if (split == '.') { //选择
 

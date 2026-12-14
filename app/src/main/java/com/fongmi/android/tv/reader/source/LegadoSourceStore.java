@@ -32,6 +32,11 @@ public final class LegadoSourceStore {
 
     private static LegadoSourceStore instance;
 
+    static {
+        LegadoUrlHost.install();
+        LegadoReplaceRuleStore.get();
+    }
+
     private final File file;
     private StoreData data;
     private boolean dirty;

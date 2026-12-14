@@ -150,6 +150,22 @@ public class LegadoSource {
         public String sourceRegex = "";
         @SerializedName("replaceRegex")
         public String replaceRegex = "";
+        @SerializedName("concurrentRate")
+        public String concurrentRate = "";
+        @SerializedName("formatJs")
+        public String formatJs = "";
+        @SerializedName("preUpdateJs")
+        public String preUpdateJs = "";
+        @SerializedName("isVip")
+        public String isVip = "";
+        @SerializedName("isPay")
+        public String isPay = "";
+        @SerializedName("isVolume")
+        public String isVolume = "";
+        @SerializedName("webJs")
+        public String webJs = "";
+        @SerializedName("title")
+        public String title = "";
 
         public List<String> filledNames() {
             List<String> out = new ArrayList<>();

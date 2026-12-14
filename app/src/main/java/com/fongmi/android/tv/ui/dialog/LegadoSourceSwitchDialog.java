@@ -81,9 +81,11 @@ public final class LegadoSourceSwitchDialog implements LegadoSearchSession.Liste
                 .setTitle("换源")
                 .setView(root)
                 .setNegativeButton("取消", null)
-                .setNeutralButton("停止", (d, w) -> session.stop())
+                .setNeutralButton("停止", null)
                 .setOnDismissListener(d -> close())
                 .create();
+        dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+                .setOnClickListener(v -> session.stop()));
         dialog.show();
         list.setOnItemClickListener((parent, view, position, id) -> {
             if (position < 0 || position >= entries.size()) return;
@@ -105,20 +107,25 @@ public final class LegadoSourceSwitchDialog implements LegadoSearchSession.Liste
     private void update(LegadoSearchSession.Snapshot snapshot) {
         if (closed || snapshot == null) return;
         List<LegadoBookService.BookItem> next = new ArrayList<>();
-        Set<String> seenSources = new LinkedHashSet<>();
         String wanted = clean(bookName);
+        java.util.LinkedHashMap<String, LegadoBookService.BookItem> best = new java.util.LinkedHashMap<>();
         for (LegadoSearchSession.Group group : snapshot.groups) {
-            // 换源列表按“源”展示，不把找书页的聚合结果原样搬过来。
-            // 同名但明显不是当前书的条目（源站模糊搜索的其它结果）不能拿来换源。
+            // 换源按“源”展示：每个源保留与当前书名最接近的一条，源站模糊搜索的其它书不混进来。
             String groupName = clean(group.name);
-            if (!groupName.equals(wanted) && !groupName.contains(wanted)) continue;
+            int groupScore = groupName.equals(wanted) ? 3 : groupName.contains(wanted) ? 2 : 0;
             for (LegadoBookService.BookItem item : group.sources()) {
                 if (item == null || TextUtils.isEmpty(item.sourceName)) continue;
                 if (!TextUtils.isEmpty(currentBookUrl) && currentBookUrl.equals(item.bookUrl)) continue;
-                // 同一书源只保留一条，避免同一源多个同名条目重复出现在换源列表。
-                if (seenSources.add(item.sourceId)) next.add(item);
+                int score = groupScore;
+                String name = clean(item.name);
+                if (name.equals(wanted)) score = Math.max(score, 4);
+                else if (name.contains(wanted)) score = Math.max(score, 2);
+                if (score <= 0) continue;
+                LegadoBookService.BookItem old = best.get(item.sourceId);
+                if (old == null || score > bestScore(old, wanted)) best.put(item.sourceId, item);
             }
         }
+        next.addAll(best.values());
         entries.clear();
         entries.addAll(next);
         adapter.notifyDataSetChanged();
@@ -136,6 +143,14 @@ public final class LegadoSourceSwitchDialog implements LegadoSearchSession.Liste
 
     public void dismiss() {
         close();
+    }
+
+    private static int bestScore(LegadoBookService.BookItem item, String wanted) {
+        if (item == null) return 0;
+        String name = clean(item.name);
+        if (name.equals(wanted)) return 4;
+        if (name.contains(wanted)) return 2;
+        return 1;
     }
 
     private static String clean(String value) {

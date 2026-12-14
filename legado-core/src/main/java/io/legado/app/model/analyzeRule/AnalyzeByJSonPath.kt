@@ -1,10 +1,13 @@
 package io.legado.app.model.analyzeRule
 
+import androidx.annotation.Keep
 import com.jayway.jsonpath.JsonPath
 import com.jayway.jsonpath.ReadContext
+import io.legado.app.utils.printOnDebug
 
 
 @Suppress("RegExpRedundantEscape")
+@Keep
 class AnalyzeByJSonPath(json: Any) {
 
     companion object {
@@ -46,7 +49,7 @@ class AnalyzeByJSonPath(json: Any) {
                         ob.toString()
                     }
                 } catch (e: Exception) {
-                    e.printStackTrace()
+                    e.printOnDebug()
                 }
             }
             return result
@@ -83,7 +86,7 @@ class AnalyzeByJSonPath(json: Any) {
                         result.add(obj.toString())
                     }
                 } catch (e: Exception) {
-                    e.printStackTrace()
+                    e.printOnDebug()
                 }
             } else {
                 result.add(st)
@@ -133,7 +136,7 @@ class AnalyzeByJSonPath(json: Any) {
                 try {
                     return it.read<ArrayList<Any>>(rules[0])
                 } catch (e: Exception) {
-                    e.printStackTrace()
+                    e.printOnDebug()
                 }
             }
         } else {

@@ -3549,4 +3549,13 @@
     <string name="reader_source_in_shelf">Already in bookshelf</string>
     <string name="reader_cache_running_short">Caching…</string>
     <string name="reader_source_loading">Loading sources…</string>
+    <string name="replace_rule_title">替换净化</string>
+    <string name="replace_rule_import">导入</string>
+    <string name="replace_rule_export">导出</string>
+    <string name="replace_rule_add">新增</string>
+    <string name="replace_rule_empty">还没有替换规则，点右上角“新增”或“导入”</string>
+    <string name="replace_rule_enabled">启用</string>
+    <string name="replace_rule_edit">编辑</string>
+    <string name="replace_rule_delete">删除</string>
+    <string name="replace_rule_entry">替换净化</string>
 </resources>

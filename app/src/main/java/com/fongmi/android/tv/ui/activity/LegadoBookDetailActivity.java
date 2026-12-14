@@ -131,6 +131,8 @@ public class LegadoBookDetailActivity extends BaseActivity {
         mBinding.author.setText(TextUtils.isEmpty(book.author) ? "作者未知" : book.author);
         mBinding.intro.setText(TextUtils.isEmpty(book.intro) ? "暂无简介" : book.intro);
         mBinding.chapters.setText("共 " + book.chapterCount() + " 章");
+        mBinding.latestChapter.setText(TextUtils.isEmpty(book.latestChapterTitle)
+                ? "最新章节：暂无" : "最新章节：" + book.latestChapterTitle);
         LegadoSource source = LegadoSourceStore.get().find(book.sourceId);
         mBinding.source.setText(source == null ? "书源已删除" : source.displayName());
         if (!TextUtils.isEmpty(book.cover)) {
