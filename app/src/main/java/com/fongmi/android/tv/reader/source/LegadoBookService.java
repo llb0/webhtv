@@ -347,7 +347,7 @@ public final class LegadoBookService {
 
     private static List<ReaderChapter> toc(LegadoSource source, BookItem item, String tocUrl, Page detail, Detail info) throws Exception {
         Page page;
-        if (tocUrl.equals(bookUrl)) {
+        if (tocUrl.equals(item.bookUrl)) {
             page = detail;
         } else {
             page = page(source, tocUrl);
