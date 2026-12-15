@@ -208,6 +208,24 @@ public final class LegadoBookService {
         book.updatedAt = System.currentTimeMillis();
         book.chapters = chapters;
         book.lastChapter = 0;
+        // 书架里已有的同一本书：目录/变量/详情可能是旧版本留下的残缺数据（例如只有 1 章、
+        // 正文缓存是 ""），每次详情成功都必须整本刷新，只保留阅读进度。
+        ReaderBook existing = ReaderBookStore.get().find(book.id);
+        if (existing != null) {
+            existing.bookUrl = book.bookUrl;
+            existing.tocUrl = book.tocUrl;
+            existing.variable = book.variable;
+            existing.title = book.title;
+            existing.author = book.author;
+            existing.cover = book.cover;
+            existing.intro = book.intro;
+            existing.latestChapterTitle = book.latestChapterTitle;
+            existing.chapters = chapters;
+            existing.lastChapter = Math.max(0, Math.min(existing.lastChapter, chapters.size() - 1));
+            existing.updatedAt = book.updatedAt;
+            ReaderBookStore.get().upsert(existing);
+            return new BookDetail(existing, chapters);
+        }
         return new BookDetail(book, chapters);
     }
 
@@ -269,6 +287,9 @@ public final class LegadoBookService {
         if (!TextUtils.isEmpty(readerChapter.variable())) chapter.setVariable(readerChapter.variable());
         String next = TextUtils.isEmpty(nextChapterUrl) ? null : LegadoHttp.resolve(base, nextChapterUrl);
         String content = LegadoFlowFacade.content(bookSource, book, chapter, absoluteChapterUrl, response.url, response.body, next);
+        LegadoTrace.stage("content-raw", source, "len=" + (content == null ? 0 : content.length())
+                + " head=" + (content == null ? "" : content.substring(0, Math.min(24, content.length()))).replace("\n", "\\n")
+                + " url=" + absoluteChapterUrl);
         // 原版阅读端在这里再走 ContentProcessor：去重复标题、简繁转换、标题/正文替换净化。
         io.legado.app.data.entities.Book logicBook = LegadoMapper.book(source,
                 readerBook == null ? "" : readerBook.title,
@@ -342,7 +363,11 @@ public final class LegadoBookService {
                 .replace("\u00A0", " ")
                 .replace("\u3000", " ")
                 .trim();
-        return plain.isEmpty() && !value.toLowerCase(java.util.Locale.ROOT).contains("<img");
+        // 旧版本会把只剩引号的“正文”（两个引号）写进缓存，这种必须当成空白重拉。
+        plain = plain.replace("&quot;", "")
+                .replaceAll("[\\s\"'`\u2018\u2019\u201C\u201D\u300C\u300D\u300E\u300F\uFF02]", "");
+        if (plain.isEmpty()) return !value.toLowerCase(java.util.Locale.ROOT).contains("<img");
+        return false;
     }
 
     private static List<ReaderChapter> toc(LegadoSource source, BookItem item, String tocUrl, Page detail, Detail info) throws Exception {

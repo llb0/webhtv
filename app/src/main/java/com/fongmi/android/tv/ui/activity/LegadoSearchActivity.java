@@ -20,6 +20,7 @@ import com.fongmi.android.tv.reader.source.LegadoBookService;
 import com.fongmi.android.tv.reader.source.LegadoSearchSession;
 import com.fongmi.android.tv.reader.source.LegadoSource;
 import com.fongmi.android.tv.reader.source.LegadoSourceStore;
+import com.fongmi.android.tv.ui.adapter.LegadoBrowseAdapter;
 import com.fongmi.android.tv.ui.adapter.LegadoSearchGroupAdapter;
 import com.fongmi.android.tv.ui.base.BaseActivity;
 import com.fongmi.android.tv.ui.novel.ReaderToast;
@@ -53,6 +54,7 @@ public class LegadoSearchActivity extends BaseActivity
 
     private ActivityLegadoSearchBinding mBinding;
     private LegadoSearchGroupAdapter mAdapter;
+    private LegadoBrowseAdapter browseAdapter;
     private LegadoSource selectedSource;
     private List<LegadoBookService.Category> categories = new ArrayList<>();
     private AlertDialog categoryDialog;
@@ -81,6 +83,7 @@ public class LegadoSearchActivity extends BaseActivity
     @Override
     protected void initView(Bundle savedInstanceState) {
         mAdapter = new LegadoSearchGroupAdapter(this);
+        browseAdapter = new LegadoBrowseAdapter(this::openDetail);
         mBinding.recycler.setLayoutManager(new LinearLayoutManager(this));
         mBinding.recycler.setHasFixedSize(true);
         mBinding.recycler.setAdapter(mAdapter);
@@ -103,6 +106,8 @@ public class LegadoSearchActivity extends BaseActivity
         boolean browse = getIntent().getBooleanExtra(EXTRA_BROWSE, false);
         session.addListener(this);
         if (browse && !TextUtils.isEmpty(sourceId)) {
+            // 浏览只有当前这一个源，列表按 Legado 发现页展示书目，不再聚合“N 个书源”。
+            mBinding.recycler.setAdapter(browseAdapter);
             selectedSource = LegadoSourceStore.get().find(sourceId);
             if (selectedSource == null) {
                 ReaderToast.show(this, getString(R.string.reader_source_no_source));
@@ -272,7 +277,7 @@ public class LegadoSearchActivity extends BaseActivity
         int gen = ++generation;
         int next = reset ? 1 : page + 1;
         page = next;
-        if (reset) mAdapter.setItems(new ArrayList<>());
+        if (reset) browseAdapter.clear();
         mBinding.empty.setVisibility(View.GONE);
         mBinding.loading.setVisibility(View.VISIBLE);
         mBinding.loadingProgress.setIndeterminate(true);
@@ -285,13 +290,9 @@ public class LegadoSearchActivity extends BaseActivity
                     if (gen != generation || isFinishing() || isDestroyed()) return;
                     loading = false;
                     mBinding.loading.setVisibility(View.GONE);
-                    List<LegadoSearchSession.Group> groups = new ArrayList<>();
-                    for (LegadoBookService.BookItem item : books) {
-                        groups.add(LegadoSearchSession.groupOf(item));
-                    }
-                    mAdapter.setItems(groups);
+                    browseAdapter.append(books);
                     mBinding.empty.setText(R.string.reader_source_search_empty);
-                    mBinding.empty.setVisibility(groups.isEmpty() ? View.VISIBLE : View.GONE);
+                    mBinding.empty.setVisibility(browseAdapter.size() == 0 ? View.VISIBLE : View.GONE);
                     mBinding.more.setText(R.string.reader_source_more);
                     mBinding.more.setVisibility(books.isEmpty() ? View.GONE : View.VISIBLE);
                 });
@@ -425,16 +426,21 @@ public class LegadoSearchActivity extends BaseActivity
         if (group == null) return;
         LegadoBookService.BookItem item = group.primary();
         if (item == null) return;
+        openDetail(item);
+    }
+
+    private void openDetail(LegadoBookService.BookItem item) {
+        if (item == null) return;
         Intent intent = new Intent(this, LegadoBookDetailActivity.class);
         intent.putExtra(EXTRA_SOURCE_ID, item.sourceId);
         intent.putExtra(EXTRA_BOOK_URL, item.bookUrl);
-        intent.putExtra(EXTRA_BOOK_NAME, group.name);
-        intent.putExtra(EXTRA_BOOK_AUTHOR, group.author);
+        intent.putExtra(EXTRA_BOOK_NAME, item.name);
+        intent.putExtra(EXTRA_BOOK_AUTHOR, item.author);
         intent.putExtra(EXTRA_BOOK_COVER, item.coverUrl);
         intent.putExtra(EXTRA_BOOK_INTRO, item.intro);
         // 列表规则 put 的变量（UC 的 bid 等）必须跟着条目走，否则详情/目录地址缺参。
         intent.putExtra(EXTRA_BOOK_VARIABLE, item.variable);
-        intent.putExtra(EXTRA_GROUP_KEY, group.key);
+        intent.putExtra(EXTRA_GROUP_KEY, "");
         startActivity(intent);
     }
 

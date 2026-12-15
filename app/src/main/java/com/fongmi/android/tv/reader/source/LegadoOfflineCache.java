@@ -20,7 +20,8 @@ import java.nio.charset.StandardCharsets;
  */
 public final class LegadoOfflineCache {
 
-    private static final String ROOT_NAME = "reader_offline";
+    // v2：旧版本的 reader_offline 里可能存了 "" / 空白章节，换目录一次性作废旧缓存。
+    private static final String ROOT_NAME = "reader_offline_v2";
 
     private LegadoOfflineCache() {
     }
