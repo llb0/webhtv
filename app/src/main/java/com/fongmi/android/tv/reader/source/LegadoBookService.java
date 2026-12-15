@@ -300,7 +300,7 @@ public final class LegadoBookService {
             java.util.regex.Matcher matcher = LEGADO_IMG.matcher(paragraph);
             int last = 0;
             while (matcher.find()) {
-                out.append(escapeHtml(paragraph.substring(last, matcher.start()));
+                out.append(escapeHtml(paragraph.substring(last, matcher.start())));
                 out.append(matcher.group());
                 last = matcher.end();
             }
