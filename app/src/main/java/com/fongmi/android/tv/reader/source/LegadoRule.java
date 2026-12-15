@@ -97,6 +97,36 @@ public final class LegadoRule {
             return this;
         }
 
+        /**
+         * 在“整页内容”时先拆分规则：Legado 的 BookList 就是这么做的（ruleName 在切到列表项之前拆分），
+         * 裸键规则（如 title）在 JSON 页上会被判成 Json 模式；若等 setContent(列表项 Map) 之后再拆，
+         * 会被判成 JSoup 模式，$.data 出来的对象就取不到字段（浏览列表因此全空）。
+         */
+        public List<AnalyzeRule.SourceRule> split(String ruleStr) {
+            try {
+                return rule.splitSourceRule(ruleStr, false);
+            } catch (Throwable e) {
+                return new ArrayList<>();
+            }
+        }
+
+        public String string(List<AnalyzeRule.SourceRule> ruleList) {
+            try {
+                return rule.getString(ruleList, null, false, true);
+            } catch (Throwable e) {
+                return "";
+            }
+        }
+
+        public List<String> strings(List<AnalyzeRule.SourceRule> ruleList) {
+            try {
+                List<String> out = rule.getStringList(ruleList, null, false);
+                return out == null ? new ArrayList<>() : out;
+            } catch (Throwable e) {
+                return new ArrayList<>();
+            }
+        }
+
         public String string(String ruleStr) {
             try {
                 return rule.getString(ruleStr, null, false);

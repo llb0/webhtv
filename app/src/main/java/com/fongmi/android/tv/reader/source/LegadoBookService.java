@@ -420,29 +420,38 @@ public final class LegadoBookService {
             BookItem one = detailAsItem(source, page, keyword, pageNo, stage);
             return one == null ? new ArrayList<>() : java.util.Collections.singletonList(one);
         }
+        // 与 Legado BookList 一致：规则在整页内容上拆分一次，再对每个列表项求值。
+        java.util.List<io.legado.app.model.analyzeRule.AnalyzeRule.SourceRule> nameRules = session.split(rules.name);
+        java.util.List<io.legado.app.model.analyzeRule.AnalyzeRule.SourceRule> bookUrlRules = session.split(rules.bookUrl);
+        java.util.List<io.legado.app.model.analyzeRule.AnalyzeRule.SourceRule> authorRules = session.split(rules.author);
+        java.util.List<io.legado.app.model.analyzeRule.AnalyzeRule.SourceRule> coverRules = session.split(rules.coverUrl);
+        java.util.List<io.legado.app.model.analyzeRule.AnalyzeRule.SourceRule> introRules = session.split(rules.intro);
+        java.util.List<io.legado.app.model.analyzeRule.AnalyzeRule.SourceRule> kindRules = session.split(rules.kind);
+        java.util.List<io.legado.app.model.analyzeRule.AnalyzeRule.SourceRule> lastRules = session.split(rules.lastChapter);
+        java.util.List<io.legado.app.model.analyzeRule.AnalyzeRule.SourceRule> timeRules = session.split(rules.updateTime);
         List<BookItem> out = new ArrayList<>();
         for (Object node : nodes) {
             // 同一列表内复用同一个规则会话，bookList 规则里的 @put 变量对子规则继续有效。
             session.setContent(node);
-            String name = session.string(rules.name);
+            String name = session.string(nameRules);
             if (TextUtils.isEmpty(name)) {
                 LegadoTrace.rule(stage + "-name-empty", source, rules.name, "node=" + nodePreview(node));
                 continue;
             }
-            String bookUrl = session.string(rules.bookUrl);
+            String bookUrl = session.string(bookUrlRules);
             // Legado：bookUrl 为空时回退列表页地址，由详情页规则继续解析。
             if (TextUtils.isEmpty(bookUrl)) bookUrl = page.url;
             BookItem item = new BookItem();
             item.name = name.trim();
             item.bookUrl = LegadoHttp.resolve(page.url, bookUrl);
-            item.author = session.string(rules.author);
-            item.coverUrl = session.string(rules.coverUrl);
+            item.author = session.string(authorRules);
+            item.coverUrl = session.string(coverRules);
             item.coverUrl = LegadoHttp.resolve(page.url, item.coverUrl);
-            item.intro = legadoText(session.string(rules.intro));
-            List<String> kinds = session.strings(rules.kind);
+            item.intro = legadoText(session.string(introRules));
+            List<String> kinds = session.strings(kindRules);
             item.kind = TextUtils.join(",", kinds);
-            item.lastChapter = session.string(rules.lastChapter);
-            item.updateTime = session.string(rules.updateTime);
+            item.lastChapter = session.string(lastRules);
+            item.updateTime = session.string(timeRules);
             item.sourceId = source.id();
             item.sourceName = source.displayName();
             out.add(item);

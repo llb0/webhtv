@@ -113,36 +113,102 @@ public final class LegadoReplaceRuleStore {
         return GSON.toJson(root);
     }
 
-    /** 支持裸数组、{"replaceRules":[...]}、Legado 的 replaceRule.json。 */
+    /** 支持裸数组、{"replaceRules":[...]}、Legado 的 replaceRule.json，以及包里带包装的对象。 */
     private int readJson(String json, boolean merge) {
-        if (TextUtils.isEmpty(json)) return 0;
-        JsonElement root = JsonParser.parseString(json);
+        if (TextUtils.isEmpty(json)) {
+            android.util.Log.d("TV-legado", "replace-import empty");
+            return 0;
+        }
+        JsonElement root;
+        try {
+            root = JsonParser.parseString(json.trim());
+        } catch (Throwable e) {
+            android.util.Log.d("TV-legado", "replace-import parse-fail " + e);
+            return 0;
+        }
         List<JsonObject> objects = new ArrayList<>();
-        if (root.isJsonArray()) {
-            for (JsonElement item : root.getAsJsonArray()) if (item.isJsonObject()) objects.add(item.getAsJsonObject());
-        } else if (root.isJsonObject()) {
-            JsonObject obj = root.getAsJsonObject();
-            for (String key : new String[]{"replaceRules", "replaceRule", "data"}) {
-                JsonElement value = obj.get(key);
-                if (value != null && value.isJsonArray()) {
-                    for (JsonElement item : value.getAsJsonArray()) if (item.isJsonObject()) objects.add(item.getAsJsonObject());
-                    break;
-                }
-            }
-        }
-        if (objects.isEmpty()) return 0;
-        int added = 0;
+        collectRuleObjects(root, objects);
+        int added = 0, dup = 0, invalid = 0;
         for (JsonObject obj : objects) {
-            ReplaceRule rule = GSON.fromJson(obj, ReplaceRule.class);
-            if (rule == null || TextUtils.isEmpty(rule.getPattern())) continue;
-            if (!merge || find(rule) == null) {
-                if (rule.getId() <= 0) rule.setId(System.currentTimeMillis() + added);
-                rules.add(rule);
-                added++;
+            ReplaceRule rule = parseRule(obj);
+            if (rule == null || TextUtils.isEmpty(rule.getPattern())) {
+                invalid++;
+                continue;
             }
+            if (merge && find(rule) != null) {
+                dup++;
+                continue;
+            }
+            if (rule.getId() <= 0) rule.setId(System.currentTimeMillis() + added);
+            rules.add(rule);
+            added++;
         }
+        android.util.Log.d("TV-legado", "replace-import objects=" + objects.size()
+                + " added=" + added + " dup=" + dup + " invalid=" + invalid);
         if (added > 0) persist();
         return added;
+    }
+
+    /** 递归找出所有“像规则”的对象：有 pattern 字段的直接收，包装层继续往里找。 */
+    private void collectRuleObjects(JsonElement element, List<JsonObject> out) {
+        if (element == null || element.isJsonNull()) return;
+        if (element.isJsonArray()) {
+            for (JsonElement child : element.getAsJsonArray()) collectRuleObjects(child, out);
+            return;
+        }
+        if (!element.isJsonObject()) return;
+        JsonObject obj = element.getAsJsonObject();
+        if (obj.has("pattern")) {
+            out.add(obj);
+            return;
+        }
+        for (String key : obj.keySet()) collectRuleObjects(obj.get(key), out);
+    }
+
+    private ReplaceRule parseRule(JsonObject obj) {
+        try {
+            ReplaceRule rule = new ReplaceRule();
+            rule.setId(longValue(obj, "id", rule.getId()));
+            rule.setName(stringValue(obj, "name", ""));
+            rule.setGroup(stringValue(obj, "group", null));
+            rule.setPattern(stringValue(obj, "pattern", ""));
+            rule.setReplacement(stringValue(obj, "replacement", ""));
+            rule.setScope(stringValue(obj, "scope", null));
+            rule.setExcludeScope(stringValue(obj, "excludeScope", null));
+            rule.setScopeTitle(boolValue(obj, "scopeTitle", false));
+            rule.setScopeContent(boolValue(obj, "scopeContent", true));
+            rule.setEnabled(boolValue(obj, "isEnabled", true));
+            rule.setRegex(boolValue(obj, "isRegex", true));
+            rule.setTimeoutMillisecond(longValue(obj, "timeoutMillisecond", 3000L));
+            rule.setOrder((int) longValue(obj, "order", 0));
+            return rule;
+        } catch (Throwable e) {
+            android.util.Log.d("TV-legado", "replace-import rule-fail " + e);
+            return null;
+        }
+    }
+
+    private static String stringValue(JsonObject obj, String key, String def) {
+        JsonElement value = obj.get(key);
+        return value == null || value.isJsonNull() ? def : value.getAsString();
+    }
+
+    private static long longValue(JsonObject obj, String key, long def) {
+        JsonElement value = obj.get(key);
+        try {
+            return value == null || value.isJsonNull() ? def : value.getAsLong();
+        } catch (Throwable e) {
+            return def;
+        }
+    }
+
+    private static boolean boolValue(JsonObject obj, String key, boolean def) {
+        JsonElement value = obj.get(key);
+        try {
+            return value == null || value.isJsonNull() ? def : value.getAsBoolean();
+        } catch (Throwable e) {
+            return def;
+        }
     }
 
     private ReplaceRule find(ReplaceRule rule) {
@@ -177,7 +243,7 @@ public final class LegadoReplaceRuleStore {
                 added += readJson(ReaderText.decode(readAll(zip)), true);
             }
         }
-        if (added == 0) throw new IllegalArgumentException("备份里没有 replaceRule.json");
+        if (added == 0) throw new IllegalArgumentException("备份里没有可导入的替换规则");
         return added;
     }
 
