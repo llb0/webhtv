@@ -4,7 +4,6 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.graphics.Typeface;
 import android.text.TextUtils;
-import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -108,24 +107,27 @@ public final class LegadoSourceSwitchDialog implements LegadoSearchSession.Liste
         if (closed || snapshot == null) return;
         List<LegadoBookService.BookItem> next = new ArrayList<>();
         String wanted = clean(bookName);
+        // 与 Legado 换源一致：源返回了结果就展示这个源，用最接近当前书名的一条作为换源目标；
+        // 不再按书名相似度把源过滤掉，否则模糊搜索的书名和当前书名有出入时整张列表会是空的。
         java.util.LinkedHashMap<String, LegadoBookService.BookItem> best = new java.util.LinkedHashMap<>();
         for (LegadoSearchSession.Group group : snapshot.groups) {
-            // 换源按“源”展示：每个源保留与当前书名最接近的一条，源站模糊搜索的其它书不混进来。
-            String groupName = clean(group.name);
-            int groupScore = groupName.equals(wanted) ? 3 : groupName.contains(wanted) ? 2 : 0;
             for (LegadoBookService.BookItem item : group.sources()) {
                 if (item == null || TextUtils.isEmpty(item.sourceName)) continue;
                 if (!TextUtils.isEmpty(currentBookUrl) && currentBookUrl.equals(item.bookUrl)) continue;
-                int score = groupScore;
-                String name = clean(item.name);
-                if (name.equals(wanted)) score = Math.max(score, 4);
-                else if (name.contains(wanted)) score = Math.max(score, 2);
-                if (score <= 0) continue;
                 LegadoBookService.BookItem old = best.get(item.sourceId);
-                if (old == null || score > bestScore(old, wanted)) best.put(item.sourceId, item);
+                if (old == null || bestScore(item, wanted) > bestScore(old, wanted)) best.put(item.sourceId, item);
             }
         }
+        final String wantedFinal = wanted;
         next.addAll(best.values());
+        java.util.Collections.sort(next, (a, b) -> {
+            int sa = bestScore(a, wantedFinal);
+            int sb = bestScore(b, wantedFinal);
+            if (sa != sb) return sb - sa;
+            String na = a.sourceName == null ? "" : a.sourceName;
+            String nb = b.sourceName == null ? "" : b.sourceName;
+            return na.compareToIgnoreCase(nb);
+        });
         entries.clear();
         entries.addAll(next);
         adapter.notifyDataSetChanged();
@@ -147,6 +149,7 @@ public final class LegadoSourceSwitchDialog implements LegadoSearchSession.Liste
 
     private static int bestScore(LegadoBookService.BookItem item, String wanted) {
         if (item == null) return 0;
+        if (TextUtils.isEmpty(wanted)) return 1;
         String name = clean(item.name);
         if (name.equals(wanted)) return 4;
         if (name.contains(wanted)) return 2;
@@ -171,10 +174,16 @@ public final class LegadoSourceSwitchDialog implements LegadoSearchSession.Liste
         return (int) (value * context.getResources().getDisplayMetrics().density + 0.5f);
     }
 
-    private int themeColor(int attr) {
-        TypedValue value = new TypedValue();
-        if (context.getTheme().resolveAttribute(attr, value, true)) return value.data;
-        return attr == android.R.attr.textColorPrimary ? 0xFFFFFFFF : 0xFFAAAAAA;
+    private android.content.res.ColorStateList themeColor(int attr) {
+        android.content.res.TypedArray array = context.getTheme().obtainStyledAttributes(new int[]{attr});
+        try {
+            android.content.res.ColorStateList colors = array.getColorStateList(0);
+            if (colors != null) return colors;
+        } finally {
+            array.recycle();
+        }
+        return android.content.res.ColorStateList.valueOf(
+                attr == android.R.attr.textColorPrimary ? 0xFFFFFFFF : 0xFFAAAAAA);
     }
 
     private final class SourceAdapter extends ArrayAdapter<LegadoBookService.BookItem> {

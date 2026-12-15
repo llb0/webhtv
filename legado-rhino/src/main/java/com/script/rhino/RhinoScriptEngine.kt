@@ -315,7 +315,8 @@ object RhinoScriptEngine : AbstractScriptEngine(), Invocable, Compilable {
                 val cx = RhinoContext(this)
                 cx.languageVersion = Context.VERSION_ES6
                 cx.optimizationLevel = -1
-                cx.setClassShutter(RhinoClassShutter)
+                // 可见性由 RhinoWrapFactory 统一把关；Context 上的 ClassShutter 在 1.8.x 重复设置会抛
+                // "Cannot overwrite existing ClassShutter object"，导致所有 JS 规则直接失败。
                 cx.wrapFactory = RhinoWrapFactory
                 cx.instructionObserverThreshold = 10000
                 cx.maximumInterpreterStackDepth = 1000
