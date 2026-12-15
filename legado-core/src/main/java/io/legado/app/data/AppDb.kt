@@ -34,22 +34,34 @@ object appDb {
             allRules = allRules.map { if (it.id == item.id) item else it }
         }
 
+        /**
+         * 原版 ReplaceRuleDao 是 SQL LIKE，不是正则：
+         *   scope LIKE '%' || name || '%'            -> 规则 scope 里包含书名/源地址才命中
+         *   scope 为 null 或空串时无条件命中
+         *   excludeScope not LIKE '%name%' and not LIKE '%origin%' -> 两个都不包含才放行
+         * SQLite LIKE 只对 ASCII 大小写不敏感，这里按同样规则比较。
+         */
         private fun matchesScope(rule: ReplaceRule, bookName: String, bookOrigin: String): Boolean {
             val scope = rule.scope
-            if (!scope.isNullOrBlank()) {
-                val hit = runCatching {
-                    Regex(scope).containsMatchIn(bookName) || Regex(scope).containsMatchIn(bookOrigin)
-                }.getOrDefault(false)
-                if (!hit) return false
+            if (!scope.isNullOrEmpty()) {
+                if (!likeContains(scope, bookName) && !likeContains(scope, bookOrigin)) return false
             }
             val exclude = rule.excludeScope
-            if (!exclude.isNullOrBlank()) {
-                val hit = runCatching {
-                    Regex(exclude).containsMatchIn(bookName) || Regex(exclude).containsMatchIn(bookOrigin)
-                }.getOrDefault(false)
-                if (hit) return false
+            if (exclude != null) {
+                if (likeContains(exclude, bookName) || likeContains(exclude, bookOrigin)) return false
             }
             return true
+        }
+
+        private fun likeContains(subject: String, value: String): Boolean {
+            if (value.isEmpty()) return true
+            return subject.lowercaseAscii().contains(value.lowercaseAscii())
+        }
+
+        private fun String.lowercaseAscii(): String {
+            val out = StringBuilder(length)
+            for (ch in this) out.append(if (ch in 'A'..'Z') ch + 32 else ch)
+            return out.toString()
         }
     }
 }

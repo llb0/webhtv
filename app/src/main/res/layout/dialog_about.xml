@@ -79,6 +79,16 @@
             android:textColor="?attr/colorOnSurface"
             android:textSize="14sp" />
 
+        <com.google.android.material.textview.MaterialTextView
+            android:id="@+id/opensource"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:lineSpacingExtra="5dp"
+            android:text="@string/about_opensource"
+            android:textColor="?attr/colorOnSurfaceVariant"
+            android:textSize="12sp" />
+
     </com.fongmi.android.tv.ui.custom.CustomNestedScrollView>
 
     <androidx.appcompat.widget.LinearLayoutCompat

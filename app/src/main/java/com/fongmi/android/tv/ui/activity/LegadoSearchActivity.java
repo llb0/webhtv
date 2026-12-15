@@ -46,6 +46,7 @@ public class LegadoSearchActivity extends BaseActivity
     public static final String EXTRA_BOOK_AUTHOR = "legadoBookAuthor";
     public static final String EXTRA_BOOK_COVER = "legadoBookCover";
     public static final String EXTRA_BOOK_INTRO = "legadoBookIntro";
+    public static final String EXTRA_BOOK_VARIABLE = "legadoBookVariable";
     public static final String EXTRA_GROUP_KEY = "legadoGroupKey";
 
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
@@ -431,6 +432,8 @@ public class LegadoSearchActivity extends BaseActivity
         intent.putExtra(EXTRA_BOOK_AUTHOR, group.author);
         intent.putExtra(EXTRA_BOOK_COVER, item.coverUrl);
         intent.putExtra(EXTRA_BOOK_INTRO, item.intro);
+        // 列表规则 put 的变量（UC 的 bid 等）必须跟着条目走，否则详情/目录地址缺参。
+        intent.putExtra(EXTRA_BOOK_VARIABLE, item.variable);
         intent.putExtra(EXTRA_GROUP_KEY, group.key);
         startActivity(intent);
     }

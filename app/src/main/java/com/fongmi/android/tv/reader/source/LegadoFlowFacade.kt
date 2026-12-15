@@ -6,6 +6,7 @@ import io.legado.app.data.entities.ReplaceRule
 import io.legado.app.data.entities.BookSource
 import io.legado.app.model.webBook.BookChapterList
 import io.legado.app.model.webBook.BookContent
+import io.legado.app.help.book.ContentProcessor
 import io.legado.app.data.appDb
 import io.legado.app.help.config.AppConfig
 import io.legado.app.model.webBook.BookInfo
@@ -33,7 +34,10 @@ object LegadoFlowFacade {
     @JvmStatic
     fun chineseConverterType(): Int = AppConfig.chineseConverterType
 
-    /** 把规则集装进原版 DAO，正文/标题净化都从这里取规则。 */
+    /** 把规则集装进原版 DAO；原版改规则后必须刷新 ContentProcessor 缓存，否则旧规则继续生效。 */
     @JvmStatic
-    fun installReplaceRules(rules: List<ReplaceRule>) = appDb.replaceRuleDao.installRules(rules)
+    fun installReplaceRules(rules: List<ReplaceRule>) {
+        appDb.replaceRuleDao.installRules(rules)
+        ContentProcessor.upReplaceRules()
+    }
 }

@@ -71,6 +71,16 @@ public final class LegadoSourceStore {
         return null;
     }
 
+    /** Legado 备份的书架用 bookSourceUrl 记来源，按地址找回我们这边同一书源。 */
+    public synchronized LegadoSource findByUrl(String url) {
+        if (TextUtils.isEmpty(url)) return null;
+        ensureLoaded();
+        for (LegadoSource source : data.sources) {
+            if (source != null && url.equals(source.url)) return source;
+        }
+        return null;
+    }
+
     public synchronized int count() {
         ensureLoaded();
         return data.sources.size();

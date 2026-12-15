@@ -65,6 +65,7 @@ public class LegadoBookDetailActivity extends BaseActivity {
         current.author = intent.getStringExtra(LegadoSearchActivity.EXTRA_BOOK_AUTHOR);
         current.coverUrl = intent.getStringExtra(LegadoSearchActivity.EXTRA_BOOK_COVER);
         current.intro = intent.getStringExtra(LegadoSearchActivity.EXTRA_BOOK_INTRO);
+        current.variable = intent.getStringExtra(LegadoSearchActivity.EXTRA_BOOK_VARIABLE);
         groupKey = intent.getStringExtra(LegadoSearchActivity.EXTRA_GROUP_KEY);
         if (current.sourceId == null) current.sourceId = "";
         if (current.bookUrl == null) current.bookUrl = "";
@@ -72,6 +73,7 @@ public class LegadoBookDetailActivity extends BaseActivity {
         if (current.author == null) current.author = "";
         if (current.coverUrl == null) current.coverUrl = "";
         if (current.intro == null) current.intro = "";
+        if (current.variable == null) current.variable = "";
         if (groupKey == null) groupKey = "";
         bindHeader();
         loadDetail(current);
@@ -208,9 +210,12 @@ public class LegadoBookDetailActivity extends BaseActivity {
 
     /** 进程内没有可用缓存时按书名重搜；换源列表跟着每个书源返回即时刷新。 */
     private void searchOtherSources() {
-        if (detail == null) return;
-        String name = detail.book.title;
-        if (TextUtils.isEmpty(name)) return;
+        // 目录/详情失败时 detail 为空，但用户仍然要能换源，书名从当前条目取。
+        String name = detail != null && detail.book != null ? detail.book.title : current.name;
+        if (TextUtils.isEmpty(name)) {
+            ReaderToast.show(this, "书名为空，无法换源");
+            return;
+        }
         sourceSwitchDialog = new LegadoSourceSwitchDialog(this, name, current.bookUrl, this::loadDetail);
         sourceSwitchDialog.show();
     }

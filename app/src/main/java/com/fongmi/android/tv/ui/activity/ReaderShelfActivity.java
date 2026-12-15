@@ -14,7 +14,9 @@ import com.fongmi.android.tv.databinding.ActivityReaderShelfBinding;
 import com.fongmi.android.tv.reader.LocalBookImporter;
 import com.fongmi.android.tv.reader.ReaderBook;
 import com.fongmi.android.tv.reader.ReaderBookStore;
+import com.fongmi.android.tv.reader.source.LegadoBookService;
 import com.fongmi.android.tv.reader.source.LegadoOfflineCache;
+import com.fongmi.android.tv.reader.source.LegadoShelfImporter;
 import com.fongmi.android.tv.reader.source.LegadoSourceStore;
 import com.fongmi.android.tv.ui.adapter.ReaderBookAdapter;
 import com.fongmi.android.tv.ui.base.BaseActivity;
@@ -221,6 +223,10 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
     }
 
     private void importFile(String path) {
+        if (LegadoShelfImporter.looksLikeShelf(path)) {
+            importShelf(path);
+            return;
+        }
         importPercent = -1;
         mBinding.loading.setVisibility(View.VISIBLE);
         mBinding.loadingProgress.setIndeterminate(true);
@@ -250,6 +256,33 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
                 Toast.makeText(this, getString(R.string.reader_shelf_import_result, result.books().size(), chapters), Toast.LENGTH_LONG).show();
                 refresh();
             });
+        });
+    }
+
+    /** Legado 备份里的书架（bookshelf.json）导入：只落书目，章节等打开时再拉。 */
+    private void importShelf(String path) {
+        mBinding.loading.setVisibility(View.VISIBLE);
+        mBinding.loadingProgress.setIndeterminate(true);
+        mBinding.loadingText.setText("正在导入书单");
+        IMPORT_EXECUTOR.execute(() -> {
+            try {
+                LegadoShelfImporter.Result result = LegadoShelfImporter.importFile(path);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    mBinding.loading.setVisibility(View.GONE);
+                    String text = "导入书单：新增 " + result.added + "，更新 " + result.updated
+                            + (result.skipped > 0 ? "，跳过 " + result.skipped + "（书源不存在）" : "");
+                    Toast.makeText(this, text, Toast.LENGTH_LONG).show();
+                    refresh();
+                });
+            } catch (Throwable e) {
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    mBinding.loading.setVisibility(View.GONE);
+                    Toast.makeText(this, "导入书单失败：" + (e.getMessage() == null
+                            ? e.getClass().getSimpleName() : e.getMessage()), Toast.LENGTH_LONG).show();
+                });
+            }
         });
     }
 
@@ -362,6 +395,55 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
             return;
         }
         ReaderBookStore.get().markOpen(book.id);
+        if (book.isLegado() && book.chapterCount() == 0) {
+            openImported(book);
+            return;
+        }
+        openBook(book);
+    }
+
+    /** 备份导入的书只有书目，第一次打开时补详情和目录。 */
+    private void openImported(ReaderBook book) {
+        com.fongmi.android.tv.reader.source.LegadoSource source =
+                LegadoSourceStore.get().find(book.sourceId);
+        if (source == null) {
+            Toast.makeText(this, R.string.reader_source_no_source, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        LegadoBookService.BookItem item = new LegadoBookService.BookItem();
+        item.sourceId = book.sourceId;
+        item.sourceName = source.displayName();
+        item.name = book.title;
+        item.author = book.author;
+        item.bookUrl = book.bookUrl;
+        item.coverUrl = book.cover;
+        item.intro = book.intro;
+        item.lastChapter = book.latestChapterTitle;
+        item.variable = book.variable;
+        mBinding.loading.setVisibility(View.VISIBLE);
+        mBinding.loadingProgress.setIndeterminate(true);
+        mBinding.loadingText.setText("正在读取目录");
+        IMPORT_EXECUTOR.execute(() -> {
+            try {
+                LegadoBookService.BookDetail detail = LegadoBookService.loadDetail(source, item);
+                ReaderBookStore.get().upsert(detail.book);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    mBinding.loading.setVisibility(View.GONE);
+                    openBook(detail.book);
+                });
+            } catch (Throwable e) {
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    mBinding.loading.setVisibility(View.GONE);
+                    Toast.makeText(this, e.getMessage() == null ? "目录读取失败" : e.getMessage(),
+                            Toast.LENGTH_LONG).show();
+                });
+            }
+        });
+    }
+
+    private void openBook(ReaderBook book) {
         Intent intent = new Intent(this, WebReaderActivity.class);
         intent.putExtra(WebReaderActivity.EXTRA_READER_BOOK_ID, book.id);
         intent.putExtra(WebReaderActivity.EXTRA_READER_CHAPTER, book.lastChapter);

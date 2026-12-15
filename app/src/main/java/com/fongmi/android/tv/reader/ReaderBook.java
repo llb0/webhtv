@@ -14,6 +14,8 @@ public class ReaderBook {
     public String sourceId = "";
     public String bookUrl = "";
     public String tocUrl = "";
+    /** 书源搜索/详情规则 put 出来的变量，重开书后目录与正文模板仍需要它。 */
+    public String variable = "";
     public String intro = "";
     public String title;
     public String author = "";
@@ -74,6 +76,7 @@ public class ReaderBook {
         out.sourceId = sourceId;
         out.bookUrl = bookUrl;
         out.tocUrl = tocUrl;
+        out.variable = variable;
         out.intro = intro;
         out.title = title;
         out.author = author;

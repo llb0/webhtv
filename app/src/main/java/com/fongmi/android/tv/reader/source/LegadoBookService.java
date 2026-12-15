@@ -185,7 +185,7 @@ public final class LegadoBookService {
         Page detail = page(source, item.bookUrl);
         Detail info = parseDetail(source, detail, item);
         String tocUrl = TextUtils.isEmpty(info.tocUrl) ? item.bookUrl : info.tocUrl;
-        List<ReaderChapter> chapters = toc(source, tocUrl, item.bookUrl, detail);
+        List<ReaderChapter> chapters = toc(source, item, tocUrl, detail, info);
         if (chapters.isEmpty()) {
             // Legado BookChapterList 对空目录抛 TocEmptyException；不能把“0 章”当成正常详情页。
             throw new IllegalStateException("目录为空，书源目录规则可能不兼容");
@@ -203,6 +203,7 @@ public final class LegadoBookService {
         book.cover = first(info.coverUrl, item.coverUrl);
         book.intro = first(info.intro, item.intro);
         book.latestChapterTitle = first(info.lastChapter, item.lastChapter);
+        book.variable = info.variable;
         book.format = "legado";
         book.updatedAt = System.currentTimeMillis();
         book.chapters = chapters;
@@ -238,31 +239,44 @@ public final class LegadoBookService {
     public static String downloadChapter(ReaderBook book, int index) throws Exception {
         if (book == null || index < 0 || index >= book.chapterCount()) throw new IllegalArgumentException("章节不存在");
         ReaderChapter chapter = book.chapters.get(index);
-        return chapterContent(book, book.sourceId, chapter.url(), book.bookUrl, chapter.title(), ":chapter_" + index);
+        String next = index + 1 < book.chapterCount() ? book.chapters.get(index + 1).url() : null;
+        return chapterContent(book, book.sourceId, chapter, book.bookUrl, ":chapter_" + index, next, index);
     }
 
-    private static String chapterContent(ReaderBook readerBook, String sourceId, String chapterUrl, String base, String title, String tag) throws Exception {
+    private static String chapterContent(ReaderBook readerBook, String sourceId, ReaderChapter readerChapter, String base, String tag, String nextChapterUrl, int index) throws Exception {
         LegadoSource source = LegadoSourceStore.get().find(sourceId);
         if (source == null) throw new IllegalStateException("书源已删除");
-        if (TextUtils.isEmpty(chapterUrl)) throw new IllegalArgumentException("章节地址为空");
+        if (readerChapter == null || TextUtils.isEmpty(readerChapter.url())) throw new IllegalArgumentException("章节地址为空");
+        String chapterUrl = readerChapter.url();
+        String title = readerChapter.title();
         String absoluteChapterUrl = LegadoHttp.resolve(base, chapterUrl);
         LegadoHttp.Result response = LegadoHttp.fetchResult(source, absoluteChapterUrl, "GET", null, null);
         LegadoTrace.stage("content-response", source, "len=" + response.body.length() + " " + tag);
         io.legado.app.data.entities.BookSource bookSource = LegadoMapper.source(source);
-        io.legado.app.data.entities.Book book = LegadoMapper.book(source, "", "", base);
+        io.legado.app.data.entities.Book book = LegadoMapper.book(source,
+                readerBook == null ? "" : readerBook.title,
+                readerBook == null ? "" : readerBook.author,
+                base);
+        book.setTocUrl(readerBook == null ? "" : readerBook.tocUrl);
+        if (readerBook != null && !TextUtils.isEmpty(readerBook.variable)) book.setVariable(readerBook.variable);
         io.legado.app.data.entities.BookChapter chapter = new io.legado.app.data.entities.BookChapter();
         chapter.setUrl(absoluteChapterUrl);
         chapter.setTitle(title == null ? "" : title);
         chapter.setBookUrl(base == null ? "" : base);
         chapter.setBaseUrl(absoluteChapterUrl);
-        String content = LegadoFlowFacade.content(bookSource, book, chapter, absoluteChapterUrl, response.url, response.body, null);
+        chapter.setIndex(index);
+        // 章节变量（目录规则 put 的）和分页终结用的下一章地址，原版 BookContent 都要用。
+        if (!TextUtils.isEmpty(readerChapter.variable())) chapter.setVariable(readerChapter.variable());
+        String next = TextUtils.isEmpty(nextChapterUrl) ? null : LegadoHttp.resolve(base, nextChapterUrl);
+        String content = LegadoFlowFacade.content(bookSource, book, chapter, absoluteChapterUrl, response.url, response.body, next);
         // 原版阅读端在这里再走 ContentProcessor：去重复标题、简繁转换、标题/正文替换净化。
         io.legado.app.data.entities.Book logicBook = LegadoMapper.book(source,
                 readerBook == null ? "" : readerBook.title,
                 readerBook == null ? "" : readerBook.author,
                 base);
         io.legado.app.help.book.BookContent processed = io.legado.app.help.book.ContentProcessor
-                .get(logicBook.getName(), source.id())
+                // 原版作用域匹配的是书源地址 origin（bookSourceUrl），不是内部 id。
+                .get(logicBook.getName(), source.url)
                 .getContent(logicBook, chapter, content, false, true,
                         LegadoFlowFacade.chineseConverterType() != 0, false);
         // 原版 BookContent 返回的是 HtmlFormatter.formatKeepImg 结果：段落以 \n　　\n 分隔，可能夹 <img>。
@@ -275,25 +289,22 @@ public final class LegadoBookService {
 
     private static final java.util.regex.Pattern LEGADO_IMG = java.util.regex.Pattern.compile("<img[^>]*>", java.util.regex.Pattern.CASE_INSENSITIVE);
 
-    /** 把原版 BookContent 的纯文本段落包装成阅读模板可直接渲染的 HTML；文本内容不再改写。 */
+    /** 原版 BookContent 给的是 HtmlFormatter.formatKeepImg 文本，段落以 "\n　　\n" 分隔；只做渲染包装，不改任何字符。 */
     private static String legadoContentHtml(String value) {
         if (TextUtils.isEmpty(value)) return "";
         String normalized = value.replace("\r\n", "\n").replace('\r', '\n');
         StringBuilder out = new StringBuilder();
-        for (String rawLine : normalized.split("\n")) {
-            String line = rawLine;
-            if (line.startsWith("\u3000\u3000")) line = line.substring(2); // 原版已加全角缩进，CSS text-indent 再补
-            line = line.trim();
-            if (line.isEmpty()) continue;
+        for (String paragraph : normalized.split("\n\u3000\u3000\n", -1)) {
+            if (paragraph.isEmpty()) continue;
             out.append("<p>");
-            java.util.regex.Matcher matcher = LEGADO_IMG.matcher(line);
+            java.util.regex.Matcher matcher = LEGADO_IMG.matcher(paragraph);
             int last = 0;
             while (matcher.find()) {
-                out.append(escapeHtml(line.substring(last, matcher.start())));
+                out.append(escapeHtml(paragraph.substring(last, matcher.start()));
                 out.append(matcher.group());
                 last = matcher.end();
             }
-            out.append(escapeHtml(line.substring(last)));
+            out.append(escapeHtml(paragraph.substring(last)).replace("\n", "<br/>"));
             out.append("</p>");
         }
         return out.toString();
@@ -334,7 +345,7 @@ public final class LegadoBookService {
         return plain.isEmpty() && !value.toLowerCase(java.util.Locale.ROOT).contains("<img");
     }
 
-    private static List<ReaderChapter> toc(LegadoSource source, String tocUrl, String bookUrl, Page detail) throws Exception {
+    private static List<ReaderChapter> toc(LegadoSource source, BookItem item, String tocUrl, Page detail, Detail info) throws Exception {
         Page page;
         if (tocUrl.equals(bookUrl)) {
             page = detail;
@@ -343,14 +354,18 @@ public final class LegadoBookService {
         }
         // 原版 BookChapterList：目录列表、nextTocUrl、多卷、倒序、去重、formatJs 全部由它处理。
         io.legado.app.data.entities.BookSource bookSource = LegadoMapper.source(source);
-        io.legado.app.data.entities.Book book = LegadoMapper.book(source, "", "", bookUrl);
+        io.legado.app.data.entities.Book book = LegadoMapper.book(source, item.name, item.author, item.bookUrl);
+        book.setTocUrl(tocUrl);
+        if (!TextUtils.isEmpty(info.variable)) book.setVariable(info.variable);
         List<io.legado.app.data.entities.BookChapter> chapters =
                 LegadoFlowFacade.chapters(bookSource, book, tocUrl, page.url, page.raw);
         List<ReaderChapter> out = new ArrayList<>();
         for (io.legado.app.data.entities.BookChapter chapter : chapters) {
             if (chapter == null || TextUtils.isEmpty(chapter.getTitle())) continue;
             String url = LegadoHttp.resolve(page.url, chapter.getUrl());
-            out.add(new ReaderChapter(chapter.getTitle().trim(), 0, 0, url));
+            // BookChapterList 会把章节级变量、baseUrl、index 都算好，原样带走，正文规则要用。
+            out.add(new ReaderChapter(chapter.getTitle().trim(), 0, 0, url,
+                    chapter.getVariable() == null ? "" : chapter.getVariable()));
             if (out.size() >= MAX_CHAPTERS) break;
         }
         LegadoTrace.stage("toc", source, "chapters=" + out.size() + " toc=" + tocUrl);
@@ -365,6 +380,7 @@ public final class LegadoBookService {
                 item == null ? page.url : item.bookUrl);
         // 原版从搜索进入详情时，Book 自带搜索结果的最新章节；BookInfo 只有 ruleBookInfo.lastChapter 非空才覆盖。
         book.setLatestChapterTitle(item == null ? "" : item.lastChapter);
+        if (item != null && !TextUtils.isEmpty(item.variable)) book.setVariable(item.variable);
         book = LegadoFlowFacade.detail(bookSource, book, page.url, page.url, page.raw, true);
         Detail detail = new Detail();
         detail.name = first(book.getName(), item == null ? "" : item.name);
@@ -373,6 +389,8 @@ public final class LegadoBookService {
         detail.intro = first(book.getIntro(), item == null ? "" : item.intro);
         detail.lastChapter = first(book.getLatestChapterTitle(), item == null ? "" : item.lastChapter);
         detail.tocUrl = TextUtils.isEmpty(book.getTocUrl()) ? page.url : book.getTocUrl();
+        // BookInfo 规则里 put 的变量（签名、时间戳等）也要带给目录请求，否则目录地址会缺参。
+        detail.variable = book.getVariable();
         LegadoTrace.rule("detail-info", source, source.bookInfoRules().name, "name=" + detail.name + " toc=" + detail.tocUrl);
         return detail;
     }
@@ -454,6 +472,7 @@ public final class LegadoBookService {
             item.updateTime = session.string(timeRules);
             item.sourceId = source.id();
             item.sourceName = source.displayName();
+            item.variable = session.variables();
             out.add(item);
             if (out.size() <= 3) LegadoTrace.rule(stage + "-item", source, rules.name, "name=" + item.name + " url=" + item.bookUrl);
             if (out.size() <= 3) LegadoTrace.rule(stage + "-bookUrl", source, rules.bookUrl, "url=" + item.bookUrl);
@@ -660,6 +679,8 @@ public final class LegadoBookService {
         public String updateTime = "";
         public String sourceId = "";
         public String sourceName = "";
+        /** 列表规则里 put 出来的变量，详情/目录/正文的模板要用它。 */
+        public String variable = "";
     }
 
     public static final class BookDetail {
@@ -679,6 +700,7 @@ public final class LegadoBookService {
         String intro = "";
         String tocUrl = "";
         String lastChapter = "";
+        String variable = "";
     }
 
     private static final class Request {

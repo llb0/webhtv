@@ -102,6 +102,16 @@ public final class LegadoRule {
          * 裸键规则（如 title）在 JSON 页上会被判成 Json 模式；若等 setContent(列表项 Map) 之后再拆，
          * 会被判成 JSoup 模式，$.data 出来的对象就取不到字段（浏览列表因此全空）。
          */
+        /** 列表规则里 put 出来的变量（如 UC 的 bid），Legado 会带进 Book.variable 供详情/目录规则使用。 */
+        public String variables() {
+            try {
+                io.legado.app.data.entities.BaseBook book = rule.getBook();
+                return book == null || book.getVariable() == null ? "" : book.getVariable();
+            } catch (Throwable e) {
+                return "";
+            }
+        }
+
         public List<AnalyzeRule.SourceRule> split(String ruleStr) {
             try {
                 return rule.splitSourceRule(ruleStr, false);
