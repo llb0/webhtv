@@ -3530,7 +3530,7 @@
     <string name="reader_cache_partial">Cache stopped at %1$d / %2$d</string>
     <string name="reader_cache_full">All chapters are already cached</string>
     <string name="reader_cache_failed">Cache failed: %1$s</string>
-    <string name="reader_cache_manual_only">Offline cache is kept until you delete this book from the bookshelf</string>
+    <string name="reader_cache_manual_only">Read chapters are cached automatically and kept; the cache button pre-downloads the whole book, and cached books can be cleared separately</string>
     <string name="reader_source_more">Load more</string>
     <string name="reader_source_stop">Stop</string>
     <string name="reader_source_select_done">Done</string>

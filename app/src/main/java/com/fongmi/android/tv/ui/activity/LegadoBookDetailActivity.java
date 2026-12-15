@@ -65,6 +65,8 @@ public class LegadoBookDetailActivity extends BaseActivity {
         current.author = intent.getStringExtra(LegadoSearchActivity.EXTRA_BOOK_AUTHOR);
         current.coverUrl = intent.getStringExtra(LegadoSearchActivity.EXTRA_BOOK_COVER);
         current.intro = intent.getStringExtra(LegadoSearchActivity.EXTRA_BOOK_INTRO);
+        current.kind = intent.getStringExtra(LegadoSearchActivity.EXTRA_BOOK_KIND);
+        current.wordCount = intent.getStringExtra(LegadoSearchActivity.EXTRA_BOOK_WORD_COUNT);
         current.variable = intent.getStringExtra(LegadoSearchActivity.EXTRA_BOOK_VARIABLE);
         groupKey = intent.getStringExtra(LegadoSearchActivity.EXTRA_GROUP_KEY);
         if (current.sourceId == null) current.sourceId = "";
@@ -73,6 +75,8 @@ public class LegadoBookDetailActivity extends BaseActivity {
         if (current.author == null) current.author = "";
         if (current.coverUrl == null) current.coverUrl = "";
         if (current.intro == null) current.intro = "";
+        if (current.kind == null) current.kind = "";
+        if (current.wordCount == null) current.wordCount = "";
         if (current.variable == null) current.variable = "";
         if (groupKey == null) groupKey = "";
         bindHeader();
@@ -85,6 +89,7 @@ public class LegadoBookDetailActivity extends BaseActivity {
         LegadoSource source = LegadoSourceStore.get().find(current.sourceId);
         mBinding.source.setText(source == null ? "书源已删除" : source.displayName());
         mBinding.intro.setText(TextUtils.isEmpty(current.intro) ? "暂无简介" : current.intro);
+        bindMeta();
         if (!TextUtils.isEmpty(current.coverUrl)) {
             Glide.with(this).load(current.coverUrl)
                     .placeholder(R.drawable.ic_logo)
@@ -94,6 +99,13 @@ public class LegadoBookDetailActivity extends BaseActivity {
         } else {
             mBinding.cover.setImageResource(R.drawable.ic_logo);
         }
+    }
+
+    /** 字数在前、类型在后，和 Legado 的信息行顺序一致；两项都拿不到就不占一行。 */
+    private void bindMeta() {
+        String meta = LegadoBookService.metaLine(current.wordCount, current.kind);
+        mBinding.meta.setText(meta);
+        mBinding.meta.setVisibility(TextUtils.isEmpty(meta) ? View.GONE : View.VISIBLE);
     }
 
     private void loadDetail(LegadoBookService.BookItem item) {
@@ -132,6 +144,7 @@ public class LegadoBookDetailActivity extends BaseActivity {
         mBinding.name.setText(TextUtils.isEmpty(book.title) ? "未命名" : book.title);
         mBinding.author.setText(TextUtils.isEmpty(book.author) ? "作者未知" : book.author);
         mBinding.intro.setText(TextUtils.isEmpty(book.intro) ? "暂无简介" : book.intro);
+        bindMeta();
         mBinding.chapters.setText("共 " + book.chapterCount() + " 章");
         mBinding.latestChapter.setText(TextUtils.isEmpty(book.latestChapterTitle)
                 ? "最新章节：暂无" : "最新章节：" + book.latestChapterTitle);

@@ -3519,7 +3519,7 @@
     <string name="reader_cache_partial">缓存中断：%1$d / %2$d</string>
     <string name="reader_cache_full">所有章节都已缓存</string>
     <string name="reader_cache_failed">缓存失败：%1$s</string>
-    <string name="reader_cache_manual_only">离线缓存一直保留，只有从书架删除这本书才会清除</string>
+    <string name="reader_cache_manual_only">已读章节会自动缓存并保留；缓存按钮可整本预下载，已缓存时可单独清除本书缓存</string>
     <string name="reader_source_more">加载更多</string>
     <string name="reader_source_stop">停止搜索</string>
     <string name="reader_source_select_done">完成</string>

@@ -110,6 +110,22 @@ public final class LegadoOfflineCache {
         return done;
     }
 
+    /** 单本清除：删掉这本书的整个缓存目录，并把书架里的缓存统计归零。 */
+    public static void clear(String bookId) {
+        File dir = new File(root(), safe(bookId));
+        delete(dir);
+        ReaderBookStore.get().updateCache(bookId, 0, 0);
+    }
+
+    private static void delete(File file) {
+        if (file == null || !file.exists()) return;
+        if (file.isDirectory()) {
+            File[] children = file.listFiles();
+            if (children != null) for (File child : children) delete(child);
+        }
+        file.delete();
+    }
+
     public static int cachedCount(String bookId) {
         File dir = new File(root(), safe(bookId));
         if (!dir.isDirectory()) return 0;

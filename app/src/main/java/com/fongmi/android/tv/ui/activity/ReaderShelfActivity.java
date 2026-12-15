@@ -1,5 +1,6 @@
 package com.fongmi.android.tv.ui.activity;
 
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -195,7 +196,10 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
                 .setMessage(getString(R.string.reader_shelf_batch_delete_message, targets.size()))
                 .setNegativeButton(R.string.dialog_cancel, null)
                 .setPositiveButton(R.string.reader_shelf_delete, (dialog, which) -> IMPORT_EXECUTOR.execute(() -> {
-                    for (ReaderBook book : targets) ReaderHistory.deleteBook(book);
+                    for (ReaderBook book : targets) {
+                        LegadoOfflineCache.clear(book.id);
+                        ReaderHistory.deleteBook(book);
+                    }
                     runOnUiThread(() -> {
                         if (isFinishing() || isDestroyed()) return;
                         selectedIds.clear();
@@ -330,6 +334,30 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
             Toast.makeText(this, R.string.reader_cache_running_short, Toast.LENGTH_SHORT).show();
             return;
         }
+        int cached = LegadoOfflineCache.cachedCount(book.id);
+        if (cached > 0) {
+            // 和 Legado 一样，单本书可以手动清缓存：源站正文出错时能丢掉错内容重拉。
+            new AlertDialog.Builder(this)
+                    .setTitle(book.title == null ? "缓存" : book.title)
+                    .setItems(new String[]{"继续缓存剩余章节", "清除本书缓存（已缓存 " + cached + " 章）"},
+                            (d, which) -> {
+                                if (which == 0) cacheAll(book);
+                                else clearCache(book);
+                            })
+                    .setNegativeButton("取消", null)
+                    .show();
+            return;
+        }
+        cacheAll(book);
+    }
+
+    private void clearCache(ReaderBook book) {
+        LegadoOfflineCache.clear(book.id);
+        Toast.makeText(this, "已清除缓存", Toast.LENGTH_SHORT).show();
+        refresh();
+    }
+
+    private void cacheAll(ReaderBook book) {
         if (LegadoOfflineCache.cachedCount(book.id) >= book.chapterCount()) {
             Toast.makeText(this, R.string.reader_cache_full, Toast.LENGTH_SHORT).show();
             return;
@@ -380,6 +408,7 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
                 .setMessage(getString(R.string.reader_shelf_delete_message, title))
                 .setNegativeButton(R.string.dialog_cancel, null)
                 .setPositiveButton(R.string.reader_shelf_delete, (dialog, which) -> {
+                    LegadoOfflineCache.clear(book.id);
                     ReaderHistory.deleteBook(book);
                     refresh();
                     Toast.makeText(this, R.string.reader_shelf_deleted, Toast.LENGTH_SHORT).show();

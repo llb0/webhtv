@@ -60,8 +60,9 @@ public class LegadoBrowseAdapter extends RecyclerView.Adapter<LegadoBrowseAdapte
         String intro = TextUtils.isEmpty(item.intro) ? "" : item.intro.replaceAll("<[^>]+>", "").trim();
         holder.binding.intro.setText(intro);
         holder.binding.intro.setVisibility(TextUtils.isEmpty(intro) ? View.GONE : View.VISIBLE);
-        holder.binding.kind.setText(TextUtils.isEmpty(item.kind) ? "" : item.kind.replaceAll("[,\\s]+", " · "));
-        holder.binding.kind.setVisibility(TextUtils.isEmpty(item.kind) ? View.GONE : View.VISIBLE);
+        String meta = LegadoBookService.metaLine(item.wordCount, item.kind);
+        holder.binding.meta.setText(meta);
+        holder.binding.meta.setVisibility(TextUtils.isEmpty(meta) ? View.GONE : View.VISIBLE);
         holder.binding.latest.setText(TextUtils.isEmpty(item.lastChapter) ? "最新章节：暂无" : "最新：" + item.lastChapter);
         if (TextUtils.isEmpty(item.coverUrl)) {
             holder.binding.cover.setImageResource(R.drawable.ic_logo);

@@ -184,6 +184,9 @@ public final class LegadoBookService {
         }
         Page detail = page(source, item.bookUrl);
         Detail info = parseDetail(source, detail, item);
+        // 详情解析出的分类/字数回填到条目上，详情页换源、再次进入都能直接显示，不用重解析。
+        item.kind = info.kind;
+        item.wordCount = info.wordCount;
         String tocUrl = TextUtils.isEmpty(info.tocUrl) ? item.bookUrl : info.tocUrl;
         List<ReaderChapter> chapters = toc(source, item, tocUrl, detail, info);
         if (chapters.isEmpty()) {
@@ -405,6 +408,11 @@ public final class LegadoBookService {
                 item == null ? page.url : item.bookUrl);
         // 原版从搜索进入详情时，Book 自带搜索结果的最新章节；BookInfo 只有 ruleBookInfo.lastChapter 非空才覆盖。
         book.setLatestChapterTitle(item == null ? "" : item.lastChapter);
+        // 原版从搜索/发现进入详情时，Book 已带列表规则解析出的分类和字数，BookInfo 只在规则非空时覆盖。
+        if (item != null) {
+            if (!TextUtils.isEmpty(item.kind)) book.setKind(item.kind);
+            if (!TextUtils.isEmpty(item.wordCount)) book.setWordCount(item.wordCount);
+        }
         if (item != null && !TextUtils.isEmpty(item.variable)) book.setVariable(item.variable);
         book = LegadoFlowFacade.detail(bookSource, book, page.url, page.url, page.raw, true);
         Detail detail = new Detail();
@@ -412,6 +420,10 @@ public final class LegadoBookService {
         detail.author = first(book.getAuthor(), item == null ? "" : item.author);
         detail.coverUrl = first(book.getCoverUrl(), item == null ? "" : item.coverUrl);
         detail.intro = first(book.getIntro(), item == null ? "" : item.intro);
+        // Legado BookInfo：kind 由 analyzeRule.getStringList(kind) 拼逗号，wordCount 原样 trim；
+        // 详情规则没配这两项时沿用列表规则解析出来的值。
+        detail.kind = first(book.getKind(), item == null ? "" : item.kind);
+        detail.wordCount = first(book.getWordCount(), item == null ? "" : item.wordCount);
         detail.lastChapter = first(book.getLatestChapterTitle(), item == null ? "" : item.lastChapter);
         detail.tocUrl = TextUtils.isEmpty(book.getTocUrl()) ? page.url : book.getTocUrl();
         // BookInfo 规则里 put 的变量（签名、时间戳等）也要带给目录请求，否则目录地址会缺参。
@@ -470,6 +482,7 @@ public final class LegadoBookService {
         java.util.List<io.legado.app.model.analyzeRule.AnalyzeRule.SourceRule> coverRules = session.split(rules.coverUrl);
         java.util.List<io.legado.app.model.analyzeRule.AnalyzeRule.SourceRule> introRules = session.split(rules.intro);
         java.util.List<io.legado.app.model.analyzeRule.AnalyzeRule.SourceRule> kindRules = session.split(rules.kind);
+        java.util.List<io.legado.app.model.analyzeRule.AnalyzeRule.SourceRule> wordCountRules = session.split(rules.wordCount);
         java.util.List<io.legado.app.model.analyzeRule.AnalyzeRule.SourceRule> lastRules = session.split(rules.lastChapter);
         java.util.List<io.legado.app.model.analyzeRule.AnalyzeRule.SourceRule> timeRules = session.split(rules.updateTime);
         List<BookItem> out = new ArrayList<>();
@@ -493,6 +506,7 @@ public final class LegadoBookService {
             item.intro = legadoText(session.string(introRules));
             List<String> kinds = session.strings(kindRules);
             item.kind = TextUtils.join(",", kinds);
+            item.wordCount = session.string(wordCountRules);
             item.lastChapter = session.string(lastRules);
             item.updateTime = session.string(timeRules);
             item.sourceId = source.id();
@@ -530,6 +544,8 @@ public final class LegadoBookService {
         item.bookUrl = page.url;
         item.coverUrl = info.coverUrl;
         item.intro = info.intro;
+        item.kind = info.kind;
+        item.wordCount = info.wordCount;
         item.lastChapter = info.lastChapter;
         item.sourceId = source.id();
         item.sourceName = source.displayName();
@@ -647,6 +663,15 @@ public final class LegadoBookService {
         return "";
     }
 
+    /** 列表/详情统一的信息行：字数在前、类型在后，和 Legado 的信息顺序一致。 */
+    public static String metaLine(String wordCount, String kind) {
+        String words = wordCount == null ? "" : wordCount.trim();
+        String kinds = kind == null ? "" : kind.replaceAll("[,\\s]+", " · ").trim();
+        if (TextUtils.isEmpty(words)) return kinds;
+        if (TextUtils.isEmpty(kinds)) return words;
+        return words + " · " + kinds;
+    }
+
     private static java.util.Map<String, String> bookMap(BookItem item, String title, String url) {
         java.util.Map<String, String> map = new java.util.LinkedHashMap<>();
         map.put("name", title == null ? "" : title);
@@ -700,6 +725,8 @@ public final class LegadoBookService {
         public String coverUrl = "";
         public String intro = "";
         public String kind = "";
+        /** 书籍字数：Legado BookList/BookInfo 的 wordCount 规则原样字符串（站点常带“万字”）。 */
+        public String wordCount = "";
         public String lastChapter = "";
         public String updateTime = "";
         public String sourceId = "";
@@ -723,6 +750,8 @@ public final class LegadoBookService {
         String author = "";
         String coverUrl = "";
         String intro = "";
+        String kind = "";
+        String wordCount = "";
         String tocUrl = "";
         String lastChapter = "";
         String variable = "";

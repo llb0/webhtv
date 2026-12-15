@@ -95,6 +95,14 @@
                             android:textSize="14sp" />
 
                         <TextView
+                            android:id="@+id/meta"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:textColor="?attr/colorPrimary"
+                            android:textSize="13sp" />
+
+                        <TextView
                             android:id="@+id/source"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
