@@ -20,6 +20,8 @@ import com.fongmi.android.tv.ui.web.WebReaderActivity;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.Task;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -113,6 +115,17 @@ public final class ReaderHistory {
                             int page, int pageCount) {
         if (Setting.isIncognito() || record == null || !record.canUse()) return;
         if (total <= 0) return;
+        // 阅读历史只属于书架成员：详情页试读 / 已从书架删掉的书都不落历史，
+        // 顺便把以前留下的无效条目清掉，避免“最近观看”里全是打不开的本地书。
+        if (isReaderSite(record.siteKey) && ReaderBookStore.get().find(record.vodId) == null) {
+            String site = record.siteKey;
+            String id = record.vodId;
+            Task.execute(() -> {
+                History stale = find(site, id);
+                if (stale != null) stale.delete();
+            });
+            return;
+        }
         long duration = total;
         long position = toPosition(anchor, duration);
         if (isReaderSite(record.siteKey)) {
@@ -132,6 +145,46 @@ public final class ReaderHistory {
         long finalPosition = position;
         long finalDuration = duration;
         Task.execute(() -> saveSync(cid, record, chapterName, chapterUrl, finalPosition, finalDuration));
+    }
+
+    /**
+     * 历史列表里只保留「还在书架」的阅读记录。
+     *
+     * 阅读记录和影视记录共用历史表；本地书 / Legado 书的身份是书架 id，
+     * 书一旦从书架删除（含批量删除、ZIP 重导入这类不走 deleteBook 的路径），
+     * 对应历史就是一条永远打不开的墓碑条目，这里过滤掉并清理落库。
+     * 站内在线小说（普通 siteKey）不在此列，仍按原样保留。
+     */
+    public static List<History> filterShelfBooks(@Nullable List<History> items) {
+        if (items == null || items.isEmpty()) return items;
+        List<History> kept = new ArrayList<>(items.size());
+        List<History> stale = null;
+        for (History item : items) {
+            if (item == null) continue;
+            if (!isReaderSite(item.getSiteKey())) {
+                kept.add(item);
+                continue;
+            }
+            String id = localBookId(item);
+            if (!TextUtils.isEmpty(id) && ReaderBookStore.get().find(id) != null) kept.add(item);
+            else {
+                if (stale == null) stale = new ArrayList<>();
+                stale.add(item);
+            }
+        }
+        if (stale != null) {
+            List<History> dead = stale;
+            Task.execute(() -> {
+                for (History item : dead) {
+                    try {
+                        item.delete();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                App.post(RefreshEvent::history);
+            });
+        }
+        return kept;
     }
 
     public static boolean isLocalSite(String siteKey) {

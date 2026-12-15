@@ -2019,11 +2019,35 @@ public class WebReaderActivity extends AppCompatActivity {
         webOverlayOpen = open;
     }
 
-    /** 电视遥控键：OK=目录/书签、菜单=设置、左右=翻页、上下=字号。 */
+    /** 电视遥控键：OK=目录/书签、菜单=设置、左右=翻页、上下=字号；有浮层时方向键用于焦点导航。 */
     private boolean handleTvKey(int keyCode) {
         if (!tvDevice || webView == null || !pageFinished) return false;
-        // 有浮层时所有方向键都交给系统/页面，避免在面板里按左右变成翻页
-        if (webOverlayOpen) return false;
+        // 有浮层/面板/底部设置时，方向键交给页面自己维护的高亮焦点：
+        // 上下换行、左右行内移动、OK 点击。不能再交给 WebView 原生焦点——
+        // 亮度滑块会吞掉上下键，导致“上下左右都在调亮度、焦点下不来”。
+        if (webOverlayOpen) {
+            switch (keyCode) {
+                case android.view.KeyEvent.KEYCODE_DPAD_UP:
+                    evalReader("__readerTvNav('up')");
+                    return true;
+                case android.view.KeyEvent.KEYCODE_DPAD_DOWN:
+                    evalReader("__readerTvNav('down')");
+                    return true;
+                case android.view.KeyEvent.KEYCODE_DPAD_LEFT:
+                    evalReader("__readerTvNav('left')");
+                    return true;
+                case android.view.KeyEvent.KEYCODE_DPAD_RIGHT:
+                    evalReader("__readerTvNav('right')");
+                    return true;
+                case android.view.KeyEvent.KEYCODE_DPAD_CENTER:
+                case android.view.KeyEvent.KEYCODE_ENTER:
+                case android.view.KeyEvent.KEYCODE_NUMPAD_ENTER:
+                    evalReader("__readerTvNav('ok')");
+                    return true;
+                default:
+                    return false;
+            }
+        }
         switch (keyCode) {
             case android.view.KeyEvent.KEYCODE_DPAD_CENTER:
             case android.view.KeyEvent.KEYCODE_ENTER:

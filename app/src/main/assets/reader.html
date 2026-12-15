@@ -543,6 +543,11 @@ body.comic-active .chapter-drawer .drawer-tab-content { color:var(--reader-color
 }
 .chapter-switch-toast.show { opacity:1; }
 .switch-spinner { width:18px; height:18px; border-radius:50%; border:2px solid rgba(255,255,255,0.3); border-top-color:var(--reader-color-50); animation:spin 0.7s linear infinite; }
+
+/* ---------- 电视遥控焦点 ---------- */
+.tv-focus { outline:3px solid var(--accent); outline-offset:2px; border-radius:10px; }
+.chapter-item.tv-focus, .bookmark-item.tv-focus { outline-offset:-3px; background:rgba(128,128,128,0.16); }
+
 </style>
 </head>
 <body class="theme-white">
@@ -882,6 +887,7 @@ function closeAllPanels(){
     });
     $('chapterDrawer').classList.remove('show');
     $('panelMask').classList.remove('show');
+    tvFocus(null);
 }
 function hasOpenOverlay(){
     var open = ['settingPanel','ttsPanel','autoScrollPanel','comicSettingPanel'].some(function(id){
@@ -895,7 +901,7 @@ function hasOpenOverlay(){
 function readerNotifyOverlay(){
     try {
         if(window.AndroidReader && typeof AndroidReader.setOverlayState === 'function'){
-            AndroidReader.setOverlayState(hasOpenOverlay());
+            AndroidReader.setOverlayState(hasOpenOverlay() || uiVisible);
         }
     } catch(e){}
 }
@@ -907,8 +913,120 @@ function readerNotifyOverlay(){
         if(el) obs.observe(el, {attributes:true, attributeFilter:['class']});
     });
 })();
+
+/* ---------- 电视端浮层内焦点导航 ----------
+ * 不依赖 WebView 的 DOM 焦点：这里自己维护"当前高亮项"，
+ * 上下=换行、左右=行内移动、OK=点击。这样亮度滑块那种会吞方向键的控件
+ * 也不会把上下键变成调亮度，焦点能正常往下走。 */
+var tvFocusEl = null;
+
+function tvOverlayRoot(){
+    var ids = ['chapterDrawer','settingPanel','ttsPanel','autoScrollPanel','comicSettingPanel'];
+    for(var i = 0; i < ids.length; i++){
+        var el = $(ids[i]);
+        if(el && el.classList.contains('show')) return el;
+    }
+    if(typeof uiVisible !== 'undefined' && uiVisible && $('bottomBar').classList.contains('show')) return $('bottomBar');
+    return null;
+}
+function tvVisible(el){
+    if(!el || el.disabled) return false;
+    var r = el.getBoundingClientRect();
+    if(r.width <= 1 || r.height <= 1) return false;
+    var st = getComputedStyle(el);
+    return st.visibility !== 'hidden' && st.display !== 'none' && parseFloat(st.opacity || '1') > 0;
+}
+function tvCollect(){
+    var root = tvOverlayRoot();
+    var items = [];
+    if(root){
+        var nodes = root.querySelectorAll('button, input, textarea, .drawer-tab, .chapter-item, .bookmark-item, .pill-opt, .pill-btn, .more-link, .chapter-icon-btn, .panel-close, .comic-func-btn, .theme-dot');
+        for(var i = 0; i < nodes.length; i++) if(tvVisible(nodes[i])) items.push(nodes[i]);
+        items.sort(function(a, b){
+            var ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+            var dy = Math.round(ra.top) - Math.round(rb.top);
+            if(Math.abs(dy) > 12) return dy;
+            return Math.round(ra.left) - Math.round(rb.left);
+        });
+    }
+    return items;
+}
+function tvRows(items){
+    var rows = [], cur = null, rowTop = null;
+    items.forEach(function(el){
+        var top = Math.round(el.getBoundingClientRect().top);
+        if(rowTop === null || Math.abs(top - rowTop) > 12){ cur = []; rows.push(cur); rowTop = top; }
+        cur.push(el);
+    });
+    return rows;
+}
+function tvFocus(el){
+    if(tvFocusEl) tvFocusEl.classList.remove('tv-focus');
+    tvFocusEl = el || null;
+    if(!tvFocusEl) return;
+    tvFocusEl.classList.add('tv-focus');
+    try { tvFocusEl.scrollIntoView({block:'nearest'}); } catch(e){}
+    // 顺手把 DOM 焦点也对上，input 才能直接编辑（漫画/AI 面板输入框）
+    try { if(/INPUT|TEXTAREA/.test(tvFocusEl.tagName)) tvFocusEl.focus(); } catch(e){}
+}
+function tvNearest(row, from){
+    var f = from.getBoundingClientRect(), fx = f.left + f.width / 2, best = row[0], bestD = Infinity;
+    row.forEach(function(el){
+        var b = el.getBoundingClientRect();
+        var d = Math.abs(b.left + b.width / 2 - fx);
+        if(d < bestD){ bestD = d; best = el; }
+    });
+    return best;
+}
+/** 浮层打开后按场景指定初始焦点，拿不到就落到第一项。 */
+function tvFocusPreferred(preferred){
+    setTimeout(function(){
+        var items = tvCollect();
+        if(!items.length){ tvFocusEl = null; return; }
+        var target = preferred && items.indexOf(preferred) >= 0 ? preferred : items[0];
+        tvFocus(target);
+    }, 20);
+}
+/** 目录/书签抽屉：有内容就停在第一条，没有就停在对应标签按钮。 */
+function tvDrawerFocus(tab){
+    var items = tvCollect();
+    var first = null;
+    if(tab === 'bookmark') first = items.filter(function(el){ return el.classList.contains('bookmark-item'); })[0];
+    if(tab === 'chapter') first = items.filter(function(el){ return el.classList.contains('chapter-item'); })[0];
+    if(!first) first = items.filter(function(el){ return el.classList.contains('drawer-tab') && el.getAttribute('data-tab') === tab; })[0];
+    tvFocusPreferred(first);
+}
+/** 遥控方向键/OK 的入口（原生侧在有浮层时转发过来）。 */
+window.__readerTvNav = function(code){
+    var items = tvCollect();
+    if(!items.length) return;
+    var rows = tvRows(items);
+    if(!tvFocusEl || items.indexOf(tvFocusEl) < 0) { tvFocus(rows[0][0]); return; }
+    // 亮度滑块这类 range 控件：左右才是调值，上下仍然换行
+    if((code === 'left' || code === 'right') && tvFocusEl.tagName === 'INPUT' && tvFocusEl.type === 'range'){
+        var step = parseFloat(tvFocusEl.step || '1') || 1;
+        var min = parseFloat(tvFocusEl.min || '0'), max = parseFloat(tvFocusEl.max || '100');
+        var val = parseFloat(tvFocusEl.value) + (code === 'right' ? step : -step);
+        tvFocusEl.value = String(Math.max(min, Math.min(max, val)));
+        tvFocusEl.dispatchEvent(new Event('input', {bubbles:true}));
+        return;
+    }
+    var r = -1, c = -1;
+    for(var i = 0; i < rows.length; i++){
+        var at = rows[i].indexOf(tvFocusEl);
+        if(at >= 0){ r = i; c = at; break; }
+    }
+    var target = null;
+    if(code === 'up' && r > 0) target = tvNearest(rows[r-1], tvFocusEl);
+    else if(code === 'down' && r >= 0 && r < rows.length - 1) target = tvNearest(rows[r+1], tvFocusEl);
+    else if(code === 'left' && c > 0) target = rows[r][c-1];
+    else if(code === 'right' && c >= 0 && c < rows[r].length - 1) target = rows[r][c+1];
+    else if(code === 'ok'){ try { tvFocusEl.click(); } catch(e){} return; }
+    if(target) tvFocus(target);
+};
+
 window.__readerTvChapter = function(){ openDrawer('chapter'); };
-window.__readerTvSettings = function(){ showPanel('settingPanel'); };
+window.__readerTvSettings = function(){ if(!uiVisible) showUI(); };
 window.__readerTvPrev = function(){ pagePrev(); };
 window.__readerTvNext = function(){ pageNext(); };
 window.__readerTvFont = function(delta){ fontSize += (delta || 0); applyFontSize(); };
@@ -935,16 +1053,16 @@ function showPanel(id){
     closeAllPanels();
     $(id).classList.add('show');
     $('panelMask').classList.add('show');
+    tvFocusPreferred(null);
 }
 $('panelMask').addEventListener('click', function(){ closeAllPanels(); });
-
 /* ---------- 顶部栏 ---------- */
 $('btnBack').addEventListener('click', function(){
     if(hasOpenOverlay()){ closeAllPanels(); return; }
     if(window.AndroidReader && AndroidReader.back) AndroidReader.back();
     else if(window.history && history.length > 0) history.back();
 });
-$('btnChapterTop').addEventListener('click', function(){ openDrawer('chapter'); });
+$('btnChapterTop').addEventListener('click', function(){ openDrawer('bookmark'); });
 $('btnTtsTop').addEventListener('click', function(){ showPanel('ttsPanel'); });
 $('btnSwitchSource').addEventListener('click', function(){
     if(window.AndroidReader && typeof AndroidReader.readerSwitchSource === 'function'){
@@ -2490,6 +2608,7 @@ function openDrawer(tab){
     if(tab === 'bookmark') renderBookmarks();
     if(tab === 'chapter') renderChapterListFull();
     if(tab === 'detail') renderDetail();
+    tvDrawerFocus(tab || 'chapter');
 }
 function switchDrawerTab(tab){
     qsa('.drawer-tab').forEach(function(t){ t.classList.toggle('active', t.dataset.tab === tab); });

@@ -222,16 +222,18 @@ public class History implements Diffable<History> {
     }
 
     public static List<History> getForDisplay() {
-        if (!Setting.isGlobalHistoryEnabled()) return get();
+        if (!Setting.isGlobalHistoryEnabled()) return com.fongmi.android.tv.ui.novel.ReaderHistory.filterShelfBooks(get());
         boolean aggregate = Setting.isHistoryAggregationEffective();
-        return HistoryDisplayPolicy.project(AppDatabase.get().getHistoryDao().findAll(),
-                aggregate ? AppDatabase.get().getTmdbSeasonProgressDao().findAll() : Collections.emptyList(), aggregate);
+        return com.fongmi.android.tv.ui.novel.ReaderHistory.filterShelfBooks(
+                HistoryDisplayPolicy.project(AppDatabase.get().getHistoryDao().findAll(),
+                        aggregate ? AppDatabase.get().getTmdbSeasonProgressDao().findAll() : Collections.emptyList(), aggregate));
     }
 
     public static List<History> getAll() {
         boolean aggregate = Setting.isHistoryAggregationEffective();
-        return HistoryDisplayPolicy.project(AppDatabase.get().getHistoryDao().findAll(),
-                aggregate ? AppDatabase.get().getTmdbSeasonProgressDao().findAll() : Collections.emptyList(), aggregate);
+        return com.fongmi.android.tv.ui.novel.ReaderHistory.filterShelfBooks(
+                HistoryDisplayPolicy.project(AppDatabase.get().getHistoryDao().findAll(),
+                        aggregate ? AppDatabase.get().getTmdbSeasonProgressDao().findAll() : Collections.emptyList(), aggregate));
     }
 
     public static List<History> get(int cid) {
