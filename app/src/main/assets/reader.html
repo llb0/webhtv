@@ -559,6 +559,7 @@ body.comic-active .chapter-drawer .drawer-tab-content { color:var(--reader-color
         <button class="icon-btn" id="btnBack" title="返回">‹</button>
         <div class="top-title" id="topTitle">阅读</div>
         <button class="icon-btn" id="btnChapterTop" title="目录">☰</button>
+        <button class="icon-btn" id="btnSwitchSource" title="换源" style="display:none">⇄</button>
         <button class="icon-btn" id="btnKeep" title="收藏">☆</button>
         <button class="icon-btn" id="btnTtsTop" title="朗读">🔊</button>
     </div>
@@ -888,6 +889,31 @@ function hasOpenOverlay(){
     });
     return open || $('chapterDrawer').classList.contains('show') || $('panelMask').classList.contains('show');
 }
+/* ---------- 原生遥控键桥接（电视端） ---------- */
+/* 面板/抽屉/遮罩的显隐全部由 class 变化驱动，这里用 MutationObserver 统一上报，
+   避免每处 show/hide 都手写一遍导致状态漂移。 */
+function readerNotifyOverlay(){
+    try {
+        if(window.AndroidReader && typeof AndroidReader.setOverlayState === 'function'){
+            AndroidReader.setOverlayState(hasOpenOverlay());
+        }
+    } catch(e){}
+}
+(function(){
+    if(!window.MutationObserver) return;
+    var obs = new MutationObserver(readerNotifyOverlay);
+    ['settingPanel','ttsPanel','autoScrollPanel','comicSettingPanel','chapterDrawer','panelMask'].forEach(function(id){
+        var el = $(id);
+        if(el) obs.observe(el, {attributes:true, attributeFilter:['class']});
+    });
+})();
+window.__readerTvChapter = function(){ openDrawer('chapter'); };
+window.__readerTvSettings = function(){ showPanel('settingPanel'); };
+window.__readerTvPrev = function(){ pagePrev(); };
+window.__readerTvNext = function(){ pageNext(); };
+window.__readerTvFont = function(delta){ fontSize += (delta || 0); applyFontSize(); };
+window.__readerCloseOverlay = function(){ closeAllPanels(); };
+
 function readerHandleBack(){
     if(hasOpenOverlay()){ closeAllPanels(); return true; }
     if(uiVisible){ hideUI(); return true; }
@@ -920,17 +946,42 @@ $('btnBack').addEventListener('click', function(){
 });
 $('btnChapterTop').addEventListener('click', function(){ openDrawer('chapter'); });
 $('btnTtsTop').addEventListener('click', function(){ showPanel('ttsPanel'); });
+$('btnSwitchSource').addEventListener('click', function(){
+    if(window.AndroidReader && typeof AndroidReader.readerSwitchSource === 'function'){
+        try { AndroidReader.readerSwitchSource(); } catch(e){}
+    }
+});
 
-/* ---------- 收藏 ---------- */
+/* ---------- 收藏（书源书 = 书架成员，由原生侧决定） ---------- */
 var keepOn = false;
+/* 原生注入的当前书状态：是否 Legado 书源（决定是否显示换源）、是否已在书架（决定实心星）。 */
+var nativeReaderMode = {legado:false, inShelf:false};
+window.__onReaderMode = function(mode){
+    if(!mode) return;
+    nativeReaderMode.legado = !!mode.legado;
+    nativeReaderMode.inShelf = !!mode.inShelf;
+    var sw = $('btnSwitchSource');
+    if(sw) sw.style.display = nativeReaderMode.legado ? '' : 'none';
+    refreshKeep();
+};
 function refreshKeep(){
-    var key = 'novel_keep_' + (DATA.vodId || DATA.vodName || '');
-    keepOn = localStorage.getItem(key) === '1';
     var b = $('btnKeep');
+    if(!b) return;
+    if(nativeReaderMode.legado){
+        // 书架里的书一律实心星：收藏状态就是书架成员资格，与“加入书架/从书架删除”同源
+        keepOn = nativeReaderMode.inShelf;
+    } else {
+        var key = 'novel_keep_' + (DATA.vodId || DATA.vodName || '');
+        keepOn = localStorage.getItem(key) === '1';
+    }
     b.textContent = keepOn ? '★' : '☆';
     b.classList.toggle('keep-on', keepOn);
 }
 $('btnKeep').addEventListener('click', function(){
+    if(nativeReaderMode.legado && window.AndroidReader && typeof AndroidReader.toggleShelf === 'function'){
+        try { AndroidReader.toggleShelf(); } catch(e){}
+        return;
+    }
     var key = 'novel_keep_' + (DATA.vodId || DATA.vodName || '');
     keepOn = !keepOn;
     localStorage.setItem(key, keepOn ? '1' : '0');
@@ -1543,8 +1594,31 @@ var pressTimer = null;
 var swipe = null;            // 当前滑动状态
 var swipeDir = 0;            // 滑动方向：1=下一页 -1=上一页
 var swipeTarget = -1;        // 滑动目标页
+/* 两指捏合调字号：手机端快速缩放，捏合过程中只做“临时预览”，松手才真正重排分页 */
+var pinch = null;
+var pinchPreview = 0;
+
+function touchDistance(touches){
+    var dx = touches[0].clientX - touches[1].clientX;
+    var dy = touches[0].clientY - touches[1].clientY;
+    return Math.max(1, Math.sqrt(dx * dx + dy * dy));
+}
+function previewFontSize(size){
+    var content = document.querySelector('.novel-content');
+    if(content) content.style.fontSize = size + 'px';
+    qsa('.novel-content p, .page p').forEach(function(p){ p.style.fontSize = size + 'px'; });
+}
 
 $('reader').addEventListener('touchstart', function(e){
+    if(e.touches.length >= 2){
+        // 两指按下即进入缩放手势：取消长按书签与单指翻页，免得住手时误翻页
+        clearTimeout(pressTimer); pressTimer = null;
+        swipe = null; swipeConsumed = true;
+        if(!pageMode || document.body.classList.contains('comic-active')){ pinch = null; return; }
+        pinch = touchDistance(e.touches);
+        pinchPreview = fontSize;
+        return;
+    }
     var t = e.target.closest('p, .novel-html > *, .page p');
     if(t) pressTimer = setTimeout(function(){ bookmarkAddAt(t); }, 600);
     swipeConsumed = false;
@@ -1556,6 +1630,17 @@ $('reader').addEventListener('touchstart', function(e){
 }, {passive:true});
 $('reader').addEventListener('touchmove', function(e){
     clearTimeout(pressTimer);
+    if(pinch){
+        if(e.touches.length < 2) return;
+        e.preventDefault();
+        var ratio = touchDistance(e.touches) / pinch;
+        var target = Math.max(14, Math.min(48, Math.round(fontSize * ratio)));
+        if(target !== pinchPreview){
+            pinchPreview = target;
+            previewFontSize(target);
+        }
+        return;
+    }
     if(!pageMode || !swipe) return;
     var c = e.changedTouches[0];
     swipe.dx = c.clientX - swipe.x;
@@ -1570,8 +1655,20 @@ $('reader').addEventListener('touchmove', function(e){
         dragFollow(swipe.dx);
     }
 }, {passive:false});
-$('reader').addEventListener('touchend', function(){
+$('reader').addEventListener('touchend', function(e){
     clearTimeout(pressTimer);
+    if(pinch){
+        // 还有手指留在屏幕上就等最后一根抬起，避免两指不同步抬起时提前收尾
+        if(e.touches && e.touches.length > 0) return;
+        pinch = null;
+        if(pinchPreview !== fontSize){
+            fontSize = pinchPreview;
+            applyFontSize();     // 松手才重排分页并落盘，缩放过程中不打断阅读位置
+            showToast('字号 ' + fontSize);
+        }
+        swipe = null; swipeConsumed = false;
+        return;
+    }
     if(!swipe){ swipe = null; return; }
     var s = swipe; swipe = null;
     if(!pageMode || !s.active){ swipeConsumed = false; return; }
@@ -1583,6 +1680,7 @@ $('reader').addEventListener('touchend', function(){
 });
 $('reader').addEventListener('touchcancel', function(){
     clearTimeout(pressTimer);
+    if(pinch){ pinch = null; pinchPreview = fontSize; applyFontSize(); swipe = null; swipeConsumed = false; return; }
     if(swipe && swipe.active){ swipeBounce(); }
     swipe = null;
     swipeConsumed = false;

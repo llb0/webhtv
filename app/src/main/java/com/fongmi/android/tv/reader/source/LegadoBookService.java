@@ -663,13 +663,61 @@ public final class LegadoBookService {
         return "";
     }
 
+    /**
+     * 字数统一成带单位的中文：站点给的纯数字按 1 万换“万字”保留一位小数，不足一万按“字”；
+     * 已经带单位（万/千/字）的原样保留，不去猜原文含义。
+     */
+    public static String formatWordCount(String raw) {
+        if (TextUtils.isEmpty(raw)) return "";
+        String value = raw.trim();
+        // 站点自带单位（“45万字”“12千字”等）原样沿用，不重复换算
+        if (value.matches(".*[万千字亿].*")) return value;
+        String digits = value.replaceAll("[^0-9]", "");
+        if (digits.isEmpty() || digits.length() > 12) return value;
+        long count;
+        try {
+            count = Long.parseLong(digits);
+        } catch (Throwable e) {
+            return value;
+        }
+        if (count >= 10000L) {
+            double wan = count / 10000d;
+            String text = String.format(java.util.Locale.US, wan >= 100 ? "%.0f" : "%.1f", wan);
+            if (text.endsWith(".0")) text = text.substring(0, text.length() - 2);
+            return text + "万字";
+        }
+        return count + "字";
+    }
+
     /** 列表/详情统一的信息行：字数在前、类型在后，和 Legado 的信息顺序一致。 */
     public static String metaLine(String wordCount, String kind) {
-        String words = wordCount == null ? "" : wordCount.trim();
+        String words = formatWordCount(wordCount);
         String kinds = kind == null ? "" : kind.replaceAll("[,\\s]+", " · ").trim();
         if (TextUtils.isEmpty(words)) return kinds;
         if (TextUtils.isEmpty(kinds)) return words;
         return words + " · " + kinds;
+    }
+
+    /**
+     * 类型排序：连载/完结状态提到最前，紧跟在字数后面，其余分类按站点原顺序。
+     * 站点常把状态混在分类里（如“都市,玄幻,连载”），直接照排会把状态甩到末尾。
+     */
+    public static String formatKind(String kind) {
+        if (TextUtils.isEmpty(kind)) return "";
+        java.util.List<String> parts = new java.util.ArrayList<>();
+        for (String part : kind.split("[,\\s]+")) {
+            String value = part.trim();
+            if (!value.isEmpty() && !parts.contains(value)) parts.add(value);
+        }
+        java.util.List<String> state = new java.util.ArrayList<>();
+        java.util.List<String> others = new java.util.ArrayList<>();
+        for (String part : parts) {
+            if (part.contains("连载") || part.contains("完结") || part.contains("完本")) state.add(part);
+            else others.add(part);
+        }
+        java.util.List<String> ordered = new java.util.ArrayList<>(state);
+        ordered.addAll(others);
+        return TextUtils.join(" · ", ordered);
     }
 
     private static java.util.Map<String, String> bookMap(BookItem item, String title, String url) {

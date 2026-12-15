@@ -7,6 +7,7 @@ import android.graphics.Typeface;
 import android.os.Bundle;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.widget.TextView;
@@ -69,6 +70,8 @@ public class LegadoSearchActivity extends BaseActivity
     private final Set<String> knownGroups = new LinkedHashSet<>();
     private boolean groupFilterReady;
     private String searchKeyword = "";
+    /** 电视端：遥控键接管与焦点修复只在 leanback 变体生效，手机保持原样。 */
+    private boolean tvDevice;
 
     public static Intent browseIntent(Context context, String sourceId) {
         Intent intent = new Intent(context, LegadoSearchActivity.class);
@@ -256,6 +259,10 @@ public class LegadoSearchActivity extends BaseActivity
             return;
         }
         searchKeyword = keyword;
+        if (tvDevice) {
+            // 电视端提交后输入框失去焦点，否则 IME 收起时焦点会掉回左上角返回键
+            mBinding.query.clearFocus();
+        }
         Set<String> sourceIds = selectedSourceIds();
         LegadoSearchSession.Snapshot s = session.snapshot();
         if (session.matches(keyword, sourceIds) && (s.running || !s.groups.isEmpty())) {
@@ -311,9 +318,65 @@ public class LegadoSearchActivity extends BaseActivity
         });
     }
 
+    /** 当前列表焦点所在分组的 key；没落在列表上返回 null。 */
+    private String focusedGroupKey() {
+        if (!tvDevice || mBinding.recycler.getAdapter() != mAdapter) return null;
+        View focus = getCurrentFocus();
+        if (focus == null) return null;
+        int pos = mBinding.recycler.getChildAdapterPosition(focus);
+        if (pos < 0 || pos >= mAdapter.getItemCount()) return null;
+        return mAdapter.keyAt(pos);
+    }
+
+    /**
+     * 电视端焦点修复：
+     * 1) 原来在某个结果上，刷新后按 key 找回同一项；
+     * 2) 搜索中一直没有焦点在列表里（焦点被返回按钮/输入框占着），把焦点送进第一条结果，
+     *    这样结果边搜边能选中，不必等搜索结束。
+     */
+    private void restoreGroupFocus(String focusedKey, boolean running) {
+        if (!tvDevice) return;
+        mBinding.recycler.post(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (mBinding.recycler.getAdapter() != mAdapter) return;
+            // 用户正停在“停止”按钮上时不要抢走焦点
+            if (getCurrentFocus() == mBinding.more) return;
+            if (focusedKey != null) {
+                int pos = mAdapter.positionOf(focusedKey);
+                if (pos >= 0) {
+                    androidx.recyclerview.widget.RecyclerView.ViewHolder vh =
+                            mBinding.recycler.findViewHolderForAdapterPosition(pos);
+                    if (vh != null && !vh.itemView.hasFocus()) vh.itemView.requestFocus();
+                    return;
+                }
+            }
+            if (!running || mAdapter.size() == 0) return;
+            // 用户还在输入框里打字时不要抢焦点
+            if (mBinding.query.hasFocus()) return;
+            if (mBinding.recycler.findFocus() != null) return;
+            androidx.recyclerview.widget.RecyclerView.ViewHolder vh =
+                    mBinding.recycler.findViewHolderForAdapterPosition(0);
+            if (vh != null) {
+                vh.itemView.requestFocus();
+            } else {
+                // 第一项还没布局出来（刚插入），滚到顶部后再试一次
+                mBinding.recycler.scrollToPosition(0);
+                mBinding.recycler.post(() -> {
+                    androidx.recyclerview.widget.RecyclerView.ViewHolder again =
+                            mBinding.recycler.findViewHolderForAdapterPosition(0);
+                    if (again != null && !mBinding.query.hasFocus()) again.itemView.requestFocus();
+                });
+            }
+        });
+    }
+
     private void renderSession(LegadoSearchSession.Snapshot s) {
         if (s == null || isFinishing() || isDestroyed()) return;
-        mAdapter.setItems(s.groups());
+        String focusedKey = focusedGroupKey();
+        // 运行中按 key 增量刷新（不整表重建），结束时才按最终顺序整表刷新
+        mAdapter.setItems(s.groups(), s.running);
+        // 结束态只要还有结果也把焦点留在列表里：more 按钮刚被 GONE 掉时焦点会掉回返回键
+        restoreGroupFocus(focusedKey, s.running || mAdapter.size() > 0);
         if (s.running) {
             mBinding.loading.setVisibility(View.VISIBLE);
             mBinding.loadingProgress.setIndeterminate(true);
@@ -332,6 +395,28 @@ public class LegadoSearchActivity extends BaseActivity
                 mBinding.empty.setVisibility(View.GONE);
             }
         }
+    }
+
+    /** 电视遥控菜单键：搜索中直接停止搜索（手机端菜单键不存在，不受影响）。 */
+    private boolean isStopSearchKey(int keyCode) {
+        return keyCode == KeyEvent.KEYCODE_MENU || keyCode == KeyEvent.KEYCODE_BUTTON_MODE;
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (isStopSearchKey(keyCode) && selectedSource == null && session.snapshot().running) {
+            session.stop();
+            ReaderToast.show(this, getString(R.string.reader_source_stop));
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        // 菜单键已经被当成“停止搜索”消费，抬起事件也要吞掉，否则某些遥控会再弹系统菜单
+        if (isStopSearchKey(keyCode)) return true;
+        return super.onKeyUp(keyCode, event);
     }
 
     @Override

@@ -172,6 +172,9 @@ public class WebReaderActivity extends AppCompatActivity {
     private String cacheKey = "";
     private boolean pageFinished = false;
     private String pendingJson = null;
+    /** 电视端遥控键接管：面板/抽屉打开时把方向键交还给页面（WebView 自己走焦点）。 */
+    private boolean tvDevice;
+    private volatile boolean webOverlayOpen;
 
     /** 阅读进度：JS 滚动时上报到内存，onPause / onDestroy 落库。 */
     private ReaderHistory.Record record;
@@ -246,6 +249,7 @@ public class WebReaderActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_web_reader);
+        tvDevice = getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK);
         applyImmersive();
 
         // Android 13+ 开了 enableOnBackInvokedCallback 后，系统手势/返回键走这个回调，
@@ -331,11 +335,8 @@ public class WebReaderActivity extends AppCompatActivity {
         webView = findViewById(R.id.web_view);
         progress = findViewById(R.id.progress);
         loading = findViewById(R.id.loading);
-        TextView switchSource = findViewById(R.id.switch_source);
-        if (switchSource != null) {
-            switchSource.setVisibility(readerBook != null && readerBook.isLegado() ? View.VISIBLE : View.GONE);
-            switchSource.setOnClickListener(v -> switchSource());
-        }
+        // 换源入口已并入 reader.html 顶栏：原生浮层按钮会盖住 WebView 顶栏的收藏/朗读图标，
+        // 点击区域落在浮层上就成了“点朗读却换源”。
         TextView loadingText = findViewById(R.id.loading_text);
         loadingText.setText(vodName.isEmpty()
                 ? getString(R.string.reader_opening_default)
@@ -497,6 +498,7 @@ public class WebReaderActivity extends AppCompatActivity {
             resolveChapterSelf(url);
             return;
         }
+        pushReaderMode();
         restoreScroll();
         hideLoading();
     }
@@ -1249,6 +1251,56 @@ public class WebReaderActivity extends AppCompatActivity {
 
     /* ---------------- JS bridge（HTML 里可调 AndroidReader.xxx） ---------------- */
 
+    /** 换源入口（与详情页/阅读器共用同一套换源窗口）。 */
+    @JavascriptInterface
+    public void readerSwitchSource() {
+        runOnUiThread(this::switchSource);
+    }
+
+    /**
+     * 顶栏收藏星：Legado 书 = 书架成员资格。
+     * 未收藏则直接加入书架；已收藏先确认再删除（删除会一并清掉这本书的本地缓存）。
+     */
+    @JavascriptInterface
+    public void toggleShelf() {
+        runOnUiThread(() -> {
+            if (readerBook == null || !readerBook.isLegado()) return;
+            if (ReaderBookStore.get().find(readerBook.id) == null) {
+                try {
+                    LegadoBookService.saveToShelf(readerBook);
+                    ReaderToast.show(this, "已加入书架");
+                } catch (Throwable e) {
+                    ReaderToast.show(this, e.getMessage() == null ? "加入书架失败" : e.getMessage());
+                }
+                pushReaderMode();
+                return;
+            }
+            String title = TextUtils.isEmpty(readerBook.title) ? "这本书" : "《" + readerBook.title + "》";
+            new AlertDialog.Builder(this)
+                    .setTitle("从书架中删除")
+                    .setMessage(title + "将从书架中删除，本地已缓存的正文也会清除。")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("删除", (d, w) -> {
+                        ReaderHistory.deleteBook(readerBook);
+                        ReaderToast.show(this, "已从书架删除");
+                        pushReaderMode();
+                    })
+                    .show();
+        });
+    }
+
+    /** 把「是否书源书 / 是否在书架」推给页面，顶栏据此显示换源与实心星。 */
+    private void pushReaderMode() {
+        if (webView == null) return;
+        boolean legado = readerBook != null && readerBook.isLegado();
+        boolean shelf = false;
+        try {
+            shelf = readerBook != null && ReaderBookStore.get().find(readerBook.id) != null;
+        } catch (Throwable ignore) {
+        }
+        evalJs("window.__onReaderMode && window.__onReaderMode({legado:" + legado + ",inShelf:" + shelf + "})");
+    }
+
     @JavascriptInterface
     public void back() {
         runOnUiThread(this::confirmExit);
@@ -1956,6 +2008,63 @@ public class WebReaderActivity extends AppCompatActivity {
             if (service != null) service.shutdown();
             else ReaderTtsService.stopAndQuit();
         });
+    }
+
+    /**
+     * reader.html 里任何面板/抽屉/遮罩显隐都会回调这里（MutationObserver 统一上报）。
+     * 面板打开时方向键必须交给页面自己走焦点，所以原生只在没有浮层时接管遥控键。
+     */
+    @JavascriptInterface
+    public void setOverlayState(boolean open) {
+        webOverlayOpen = open;
+    }
+
+    /** 电视遥控键：OK=目录/书签、菜单=设置、左右=翻页、上下=字号。 */
+    private boolean handleTvKey(int keyCode) {
+        if (!tvDevice || webView == null || !pageFinished) return false;
+        // 有浮层时所有方向键都交给系统/页面，避免在面板里按左右变成翻页
+        if (webOverlayOpen) return false;
+        switch (keyCode) {
+            case android.view.KeyEvent.KEYCODE_DPAD_CENTER:
+            case android.view.KeyEvent.KEYCODE_ENTER:
+            case android.view.KeyEvent.KEYCODE_NUMPAD_ENTER:
+                evalReader("__readerTvChapter()");
+                return true;
+            case android.view.KeyEvent.KEYCODE_MENU:
+            case android.view.KeyEvent.KEYCODE_BUTTON_MODE:
+                evalReader("__readerTvSettings()");
+                return true;
+            case android.view.KeyEvent.KEYCODE_DPAD_LEFT:
+                evalReader("__readerTvPrev()");
+                return true;
+            case android.view.KeyEvent.KEYCODE_DPAD_RIGHT:
+                evalReader("__readerTvNext()");
+                return true;
+            case android.view.KeyEvent.KEYCODE_DPAD_UP:
+                evalReader("__readerTvFont(1)");
+                return true;
+            case android.view.KeyEvent.KEYCODE_DPAD_DOWN:
+                evalReader("__readerTvFont(-1)");
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private void evalReader(String call) {
+        if (webView == null) return;
+        // 吞掉异常：页面还没注入完 / 函数未定义时不能崩
+        webView.evaluateJavascript("(function(){try{window." + call + "}catch(e){}})()", null);
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        // 必须在 dispatch 阶段拦截：WebView 会把方向键当成滚动自己吃掉，onKeyDown 根本轮不到。
+        if (event.getAction() == android.view.KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0
+                && handleTvKey(event.getKeyCode())) {
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     @Override

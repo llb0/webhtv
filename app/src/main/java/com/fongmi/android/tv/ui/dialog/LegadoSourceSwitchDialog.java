@@ -84,7 +84,7 @@ public final class LegadoSourceSwitchDialog implements LegadoSearchSession.Liste
                 .setOnDismissListener(d -> close())
                 .create();
         dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
-                .setOnClickListener(v -> session.stop()));
+                .setOnClickListener(v -> onNeutral()));
         dialog.show();
         list.setOnItemClickListener((parent, view, position, id) -> {
             if (position < 0 || position >= entries.size()) return;
@@ -95,7 +95,36 @@ public final class LegadoSourceSwitchDialog implements LegadoSearchSession.Liste
 
         session.addListener(this);
         update(session.snapshot());
+        // 上次搜索结果（含退出应用前落盘的那一份）里就有这本书时直接列出来，
+        // 不必再等一轮全源搜索；用户想刷新结果可以点“重新搜索”。
+        if (session.reusable(bookName)) {
+            refreshButton();
+            return;
+        }
+        search();
+    }
+
+    private void search() {
         session.search(bookName, LegadoSourceStore.get().enabled());
+        refreshButton();
+    }
+
+    private void onNeutral() {
+        if (closed) return;
+        if (session.snapshot().running) {
+            session.stop();
+            refreshButton();
+            return;
+        }
+        search();
+    }
+
+    /** 停止/重新搜索共用一个按钮：搜索中显示“停止”，停下来的状态显示“重新搜索”。 */
+    private void refreshButton() {
+        if (closed || dialog == null || !dialog.isShowing()) return;
+        TextView button = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
+        if (button == null) return;
+        button.setText(session.snapshot().running ? "停止" : "重新搜索");
     }
 
     @Override
@@ -105,6 +134,7 @@ public final class LegadoSourceSwitchDialog implements LegadoSearchSession.Liste
 
     private void update(LegadoSearchSession.Snapshot snapshot) {
         if (closed || snapshot == null) return;
+        refreshButton();
         List<LegadoBookService.BookItem> next = new ArrayList<>();
         String wanted = clean(bookName);
         // 与 Legado 换源一致：源返回了结果就展示这个源，用最接近当前书名的一条作为换源目标；
@@ -138,7 +168,9 @@ public final class LegadoSourceSwitchDialog implements LegadoSearchSession.Liste
             text.append(snapshot.running ? "\n暂未找到，可继续等待或停止" : "\n没有找到其他书源");
         } else {
             text.append("\n已找到 ").append(entries.size()).append(" 个源");
-            text.append(snapshot.running ? "，可先点已出的源直接换" : "，点一个源即可切换");
+            if (snapshot.running) text.append("，可先点已出的源直接换");
+            else text.append("，点一个源即可切换");
+            if (!snapshot.running && session.reusable(bookName)) text.append("\n（上次搜索结果）");
         }
         status.setText(text.toString());
     }
@@ -222,8 +254,9 @@ public final class LegadoSourceSwitchDialog implements LegadoSearchSession.Liste
             if (item == null) {
                 detail.setText("");
             } else {
-                detail.setText(TextUtils.isEmpty(item.lastChapter)
-                        ? "最新章节：暂无" : "最新章节：" + item.lastChapter);
+                String meta = LegadoBookService.metaLine(item.wordCount, item.kind);
+                String latest = TextUtils.isEmpty(item.lastChapter) ? "最新章节：暂无" : "最新章节：" + item.lastChapter;
+                detail.setText(meta.isEmpty() ? latest : meta + "  ·  " + latest);
             }
             row.setGravity(Gravity.CENTER_VERTICAL);
             return row;

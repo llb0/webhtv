@@ -43,8 +43,19 @@ public final class LegadoSearchSession {
     private volatile ExecutorService pool;
     private volatile List<Future<?>> futures = new ArrayList<>();
     private volatile Set<String> selectedSourceIds = new HashSet<>();
+    private volatile long lastCacheSaveAt;
 
     private LegadoSearchSession() {
+        // 上一次搜索结果持久化在磁盘：换源/找书页直接用，不必每次重启都重新搜。
+        try {
+            Snapshot cached = LegadoSearchCache.load();
+            if (cached != null) {
+                snapshot = cached;
+                // matches() 用实例上的书源集合判断“同一关键词同一批源”，复原时一并对齐
+                selectedSourceIds = new HashSet<>(cached.selectedSourceIds);
+            }
+        } catch (Throwable ignore) {
+        }
     }
 
     public static LegadoSearchSession get() {
@@ -94,6 +105,23 @@ public final class LegadoSearchSession {
         }
     }
 
+    /**
+     * 换源是否可以直接用已有结果（含上次启动前落盘的结果）。
+     * 条件只有一条：这次要搜的关键词和已有结果的关键词一致，且确实找到了书。
+     */
+    public boolean reusable(String query) {
+        Snapshot s = snapshot;
+        if (s == null || s.groups.isEmpty()) return false;
+        String q = clean(query);
+        if (TextUtils.isEmpty(q)) return false;
+        return q.equals(clean(s.query));
+    }
+
+    public boolean hasAnyGroup() {
+        Snapshot s = snapshot;
+        return s != null && !s.groups.isEmpty();
+    }
+
     /** 同一关键词、同一批书源且已有结果时直接复用，不再发请求。 */
     public boolean matches(String query, Set<String> sourceIds) {
         Snapshot s = snapshot;
@@ -109,6 +137,8 @@ public final class LegadoSearchSession {
         stopInternal(false);
         int gen = ++generation;
         selectedSourceIds = ids;
+        // 新的搜索就替换掉上一次的磁盘缓存，不留两套互相矛盾的结果。
+        LegadoSearchCache.clear();
 
         Snapshot state = new Snapshot();
         state.query = query;
@@ -154,6 +184,8 @@ public final class LegadoSearchSession {
             s.stopped = true;
             snapshot = s;
             if (publish) publish();
+            // 停止后保留已有结果，换源下一次直接能用
+            LegadoSearchCache.save(s);
         }
     }
 
@@ -217,6 +249,7 @@ public final class LegadoSearchSession {
         snapshot = doneState;
         executor.shutdown();
         publish();
+        LegadoSearchCache.save(doneState);
     }
 
     private void merge(String query, List<LegadoBookService.BookItem> items) {
@@ -240,6 +273,15 @@ public final class LegadoSearchSession {
             s.groups = new ArrayList<>(s.groups);
             snapshot = s;
         }
+        scheduleCacheSave();
+    }
+
+    /** 边搜边落盘：保证进程被杀也有结果；节流成最多 1.5 秒一次，收尾时再强制写一次。 */
+    private void scheduleCacheSave() {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now - lastCacheSaveAt < 1500L) return;
+        lastCacheSaveAt = now;
+        LegadoSearchCache.save(snapshot);
     }
 
     private static String clean(String value) {
@@ -281,6 +323,13 @@ public final class LegadoSearchSession {
         }
     }
 
+    /** 复原磁盘缓存的空快照骨架；内容由调用方逐个 Group 填回去。 */
+    static Snapshot restored(String query) {
+        Snapshot snapshot = new Snapshot();
+        snapshot.query = clean(query);
+        return snapshot;
+    }
+
     public static final class Group {
         public final String key;
         public final String name;
@@ -292,6 +341,12 @@ public final class LegadoSearchSession {
             this.key = key;
             this.name = name;
             this.author = author;
+        }
+
+        /** 从磁盘缓存复原的结果：同名同源直接覆盖，不去重逻辑以外再做匹配。 */
+        void restoredAdd(LegadoBookService.BookItem item) {
+            if (item == null) return;
+            add(item);
         }
 
         void add(LegadoBookService.BookItem item) {
@@ -343,6 +398,20 @@ public final class LegadoSearchSession {
 
         static Snapshot empty() {
             return new Snapshot();
+        }
+
+        /** 复原缓存时按分组名/作者重建一个可继续合并的 Group。 */
+        Group restoredGroup(String name, String author) {
+            String cleanName = clean(name);
+            String cleanAuthor = clean(author);
+            String key = cleanName + "\n" + cleanAuthor;
+            Group group = groupsByKey.get(key);
+            if (group == null) {
+                group = new Group(key, cleanName, cleanAuthor);
+                groupsByKey.put(key, group);
+                groups.add(group);
+            }
+            return group;
         }
 
         public List<Group> groups() {

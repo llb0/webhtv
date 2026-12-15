@@ -80,6 +80,10 @@ public class LegadoBookDetailActivity extends BaseActivity {
         if (current.variable == null) current.variable = "";
         if (groupKey == null) groupKey = "";
         bindHeader();
+        // 电视端默认焦点给“阅读”：否则窗口默认落在左上角返回键，一进详情页按 OK 就退出去
+        if (getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)) {
+            mBinding.read.post(mBinding.read::requestFocus);
+        }
         loadDetail(current);
     }
 
