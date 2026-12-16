@@ -23,6 +23,7 @@ import com.fongmi.android.tv.reader.source.ReaderCacheSession;
 import com.fongmi.android.tv.ui.adapter.ReaderBookAdapter;
 import com.fongmi.android.tv.ui.base.BaseActivity;
 import com.fongmi.android.tv.ui.novel.ReaderHistory;
+import com.fongmi.android.tv.ui.novel.ReaderToast;
 import com.fongmi.android.tv.ui.web.WebReaderActivity;
 import com.fongmi.android.tv.theme.WebHtvAlertDialogBuilder;
 
@@ -129,40 +130,29 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
         }
     };
 
-    /* ---------------- 页面提示（Snackbar） ---------------- */
+    /* ---------------- 页面提示 ---------------- */
 
     /**
-     * 书架页提示统一走 Snackbar。
+     * 书架页提示走 {@link ReaderToast} 的底部正中样式。
      *
-     * 系统 Toast 在这台设备上是不带底色的浮字，和书架列表的文字叠在一起根本看不清；
-     * Snackbar 有实心底板、贴在页面底部，不会和列表内容糊在一起。
+     * 之前这里用的是 Snackbar：贴在页面底部、宽度横贯整屏，短句（"已加入缓存"这类）两侧
+     * 空出一大片，看起来像一条空条而不是提示。改回宽度跟着文字走的提示条，位置仍在底部
+     * 水平居中，实心底板 + 白字，不会被列表文字糊掉。
      */
     private void toast(CharSequence text) {
-        showBar(text, com.google.android.material.snackbar.Snackbar.LENGTH_SHORT);
+        ReaderToast.showBottom(this, text);
     }
 
     private void toast(int resId) {
-        showBar(getString(resId), com.google.android.material.snackbar.Snackbar.LENGTH_SHORT);
+        ReaderToast.showBottom(this, getString(resId));
     }
 
     private void toastLong(CharSequence text) {
-        showBar(text, com.google.android.material.snackbar.Snackbar.LENGTH_LONG);
+        ReaderToast.showBottomLong(this, text);
     }
 
     private void toastLong(int resId) {
-        showBar(getString(resId), com.google.android.material.snackbar.Snackbar.LENGTH_LONG);
-    }
-
-    private void showBar(CharSequence text, int duration) {
-        if (text == null || isFinishing() || isDestroyed()) return;
-        View root = mBinding.getRoot();
-        // 导入/缓存回调大多已经 runOnUiThread，但调用方可能来自后台线程，
-        // Snackbar 只能在主线程 show，这里统一兜住。
-        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
-            root.post(() -> showBar(text, duration));
-            return;
-        }
-        com.google.android.material.snackbar.Snackbar.make(root, text, duration).show();
+        ReaderToast.showBottomLong(this, getString(resId));
     }
 
     /** 把后台缓存结束时留下的提示（被停止 / 连续无进展）弹一次。 */

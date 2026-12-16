@@ -188,6 +188,23 @@
     -->
     <color name="webhtv_color_error_value_bg">#4A3438</color>
     <!--
+        阅读/书架浮层（"正在读取目录""正在搜索"这类遮罩卡片）的实心底色。
+
+        为什么固定深色、且只声明在 values/（不随明暗模式变）：
+        阅读侧所有 Activity 都在一块常暗的 CustomWallView 壁纸之上（正文色恒为浅色
+        webhtvColorOnWallpaper），所以面板底必须是深色，浅色模式下换成浅底反而与浅色
+        正文撞成不可读。既然与明暗模式无关，就不要拆成 values-night 的第二份声明。
+
+        为什么不用 ?attr/webhtvColorSurfaceContainerHigh：这个 webhtvColor* 属性只在
+        attrs.xml 里声明过，没有任何主题给它赋值，?attr 解析不到会静默退化成透明
+        （object 里只剩描边，看起来就是"空心外框"，列表直接透上来压字）。
+        半透明同样不行：透出多少完全取决于下面压着哪一行列表项，无法给定值。
+
+        取值 90% 不透明深灰 #E61D1E22：对浅色正文（webhtvColorOnWallpaperVariant）
+        对比稳定，且与描边 #33FFFFFF 一起构成一块能挡住下层列表的实心卡片。
+    -->
+    <color name="webhtv_reader_overlay_bg">#E61D1E22</color>
+    <!--
         电视端焦点缩放动画时长（毫秒）。
 
         这是 TV 焦点缩放的**唯一时长来源**。改动前各站点各自写死 90 / 100 / 120 / 150ms，

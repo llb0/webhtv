@@ -106,7 +106,6 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:paddingStart="20dp"
-            android:paddingEnd="72dp"
             android:scrollbars="none">
 
             <LinearLayout
@@ -157,12 +156,17 @@
 
         <LinearLayout
             android:id="@+id/loading"
-            android:layout_width="match_parent"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="center"
+            android:background="@drawable/shape_reader_loading_panel"
+            android:clickable="true"
+            android:elevation="8dp"
+            android:focusable="true"
             android:gravity="center"
             android:orientation="vertical"
-            android:paddingHorizontal="40dp"
+            android:paddingHorizontal="32dp"
+            android:paddingVertical="22dp"
             android:visibility="gone">
 
             <ProgressBar
@@ -174,10 +178,11 @@
 
             <TextView
                 android:id="@+id/loading_text"
-                android:layout_width="match_parent"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
                 android:gravity="center"
+                android:maxWidth="280dp"
                 android:textColor="?attr/webhtvColorOnWallpaperVariant"
                 android:textSize="13sp" />
         </LinearLayout>

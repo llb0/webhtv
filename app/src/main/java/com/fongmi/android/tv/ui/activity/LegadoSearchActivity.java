@@ -10,6 +10,7 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
+import android.widget.HorizontalScrollView;
 import android.widget.TextView;
 
 import androidx.recyclerview.widget.LinearLayoutManager;
@@ -54,6 +55,8 @@ public class LegadoSearchActivity extends BaseActivity
     public static final String EXTRA_GROUP_KEY = "legadoGroupKey";
 
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
+    /** “更多”与最后一个分类之间留的呼吸距离；按钮宽度和 marginEnd 直接取自其 LayoutParams。 */
+    private static final int CATEGORY_MORE_GAP_DP = 12;
 
     private ActivityLegadoSearchBinding mBinding;
     private LegadoSearchGroupAdapter mAdapter;
@@ -158,6 +161,7 @@ public class LegadoSearchActivity extends BaseActivity
                     return;
                 }
                 mBinding.categoryBar.setVisibility(View.VISIBLE);
+                reserveCategoryMoreSpace();
                 for (int i = 0; i < list.size(); i++) addCategoryChip(i, list.get(i).name);
                 mBinding.categoryScroll.post(() -> updateCategoryMore());
                 selectCategory(0, true);
@@ -182,13 +186,32 @@ public class LegadoSearchActivity extends BaseActivity
         if (index > 0) ((android.widget.LinearLayout.LayoutParams) chip.getLayoutParams()).setMarginStart(dp(8));
     }
 
+    /**
+     * 给右上角的“更多”留出真实占位：它叠在 {@code category_scroll} 之上（FrameLayout 覆盖），
+     * 滚动区右侧必须按“按钮宽度 + 它的 marginEnd + 一点呼吸”预留，否则最后一个分类会滑到
+     * 按钮底下被挡住。此前这里写死 72dp，而按钮实际占 56dp + 20dp = 76dp，预留比占用还窄。
+     * 占位直接取按钮自身的 LayoutParams（XML 里是固定 56dp），不再另存一份魔数。
+     */
+    private void reserveCategoryMoreSpace() {
+        android.view.ViewGroup.LayoutParams lp = mBinding.categoryMore.getLayoutParams();
+        int reserved = lp.width + dp(CATEGORY_MORE_GAP_DP);
+        if (lp instanceof android.view.ViewGroup.MarginLayoutParams margins) reserved += margins.getMarginEnd();
+        mBinding.categoryScroll.setPaddingRelative(
+                mBinding.categoryScroll.getPaddingStart(),
+                mBinding.categoryScroll.getPaddingTop(),
+                reserved,
+                mBinding.categoryScroll.getPaddingBottom());
+    }
+
     /** 分类多到一屏放不下时，右侧露出“更多”，点开是换行的完整分类列表。 */
     private void updateCategoryMore() {
         if (categories.size() <= 1) {
             mBinding.categoryMore.setVisibility(View.GONE);
             return;
         }
-        int viewport = mBinding.categoryScroll.getWidth() - dp(20) - dp(72);
+        HorizontalScrollView scroll = mBinding.categoryScroll;
+        // 可视区就是滚动区去掉自己左右内边距后的部分：右侧那一段正是给“更多”预留的占位。
+        int viewport = scroll.getWidth() - scroll.getPaddingStart() - scroll.getPaddingEnd();
         int content = mBinding.categories.getWidth();
         mBinding.categoryMore.setVisibility(content > viewport ? View.VISIBLE : View.GONE);
     }
