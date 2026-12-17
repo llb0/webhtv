@@ -25,6 +25,7 @@ import com.fongmi.android.tv.event.CatWebEvent;
 import com.fongmi.android.tv.player.Source;
 import com.fongmi.android.tv.player.PlaybackInputDiagnostics;
 import com.fongmi.android.tv.player.engine.PlaySpec;
+import com.fongmi.android.tv.player.extractor.Thunder;
 import com.fongmi.android.tv.player.exo.LocalProxyPreloadPolicy;
 import com.fongmi.android.tv.player.exo.LocalProxyPreloadTask;
 import com.fongmi.android.tv.player.exo.MediaSourceFactory;
@@ -668,7 +669,7 @@ public class SiteApi {
             vod.setPlayFrom(ResUtil.getString(R.string.push));
             return;
         }
-        if (isThunderUrl(url)) {
+        if (Thunder.Parser.match(url)) {
             vod.setPlayUrl(url);
             vod.setPlayFrom("迅雷");
             return;
