@@ -16,6 +16,7 @@ import com.fongmi.android.tv.reader.source.LegadoSourceStore;
 import com.fongmi.android.tv.ui.adapter.ReaderSourceAdapter;
 import com.fongmi.android.tv.ui.base.BaseActivity;
 import com.fongmi.android.tv.theme.WebHtvAlertDialogBuilder;
+import com.fongmi.android.tv.utils.RowFocusChain;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -64,6 +65,11 @@ public class LegadoSourceActivity extends BaseActivity implements ReaderSourceAd
         mBinding.selectAll.setOnClickListener(v -> selectAllVisible());
         mBinding.invert.setOnClickListener(v -> invertVisible());
         mBinding.deleteSelected.setOnClickListener(v -> deleteSelected());
+        // 顶部这一排按钮按 ↓ 要进"列表第一条的整行"，而不是几何最近的"删除书源"。
+        RowFocusChain.bindEntry(mBinding.selectMode, mBinding.recycler);
+        RowFocusChain.bindEntry(mBinding.importSource, mBinding.recycler);
+        RowFocusChain.bindEntry(mBinding.replaceRule, mBinding.recycler);
+        RowFocusChain.bindEntry(mBinding.filter, mBinding.recycler);
         refresh();
     }
 

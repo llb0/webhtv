@@ -23,6 +23,7 @@ import com.fongmi.android.tv.reader.source.LegadoReplaceRuleStore;
 import com.fongmi.android.tv.ui.base.BaseActivity;
 import com.fongmi.android.tv.ui.novel.ReaderToast;
 import com.fongmi.android.tv.theme.WebHtvAlertDialogBuilder;
+import com.fongmi.android.tv.utils.RowFocusChain;
 
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -63,7 +64,17 @@ public class ReplaceRuleActivity extends BaseActivity {
     private View row(ReplaceRule rule) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(0, dp(6), 0, dp(6));
+        // 每条规则一块玻璃底板（与书架/书源列表同一套），否则说明文字直接压在壁纸上。
+        // 整行本身可聚焦：电视端整行选中后按右键进"启用开关"，再往右到编辑、删除。
+        box.setBackgroundResource(R.drawable.selector_reader_card);
+        box.setFocusable(true);
+        box.setPadding(dp(16), dp(10), dp(16), dp(10));
+        LinearLayout.LayoutParams boxParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        boxParams.leftMargin = dp(14);
+        boxParams.rightMargin = dp(14);
+        boxParams.topMargin = dp(5);
+        boxParams.bottomMargin = dp(5);
+        box.setLayoutParams(boxParams);
 
         TextView name = new TextView(this);
         name.setText(TextUtils.isEmpty(rule.getName()) ? rule.getPattern() : rule.getName());
@@ -85,7 +96,14 @@ public class ReplaceRuleActivity extends BaseActivity {
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
         Switch enabled = new Switch(this);
+        // 之前这个开关既没有底也没有焦点态：电视端看到焦点停在它上面时完全不知道停在哪。
+        // 给它和行内按钮同一套玻璃胶囊底（selector_reader_chip 自带聚焦 2dp 浅蓝环）。
         enabled.setText(R.string.replace_rule_enabled);
+        enabled.setTextColor(getColor(R.color.webhtv_on_wallpaper));
+        enabled.setBackgroundResource(R.drawable.selector_reader_chip);
+        enabled.setPadding(dp(12), dp(6), dp(12), dp(6));
+        enabled.setButtonTintList(android.content.res.ColorStateList.valueOf(getColor(R.color.webhtv_reader_accent)));
+        enabled.setThumbTintList(android.content.res.ColorStateList.valueOf(getColor(R.color.webhtv_reader_accent)));
         enabled.setChecked(rule.isEnabled());
         enabled.setOnCheckedChangeListener((button, checked) -> {
             rule.setEnabled(checked);
@@ -102,6 +120,7 @@ public class ReplaceRuleActivity extends BaseActivity {
         delete.setOnClickListener(v -> confirmDelete(rule, box));
         actions.addView(delete);
         box.addView(actions);
+        RowFocusChain.bind(box, enabled, edit, delete);
         return box;
     }
 
@@ -112,7 +131,7 @@ public class ReplaceRuleActivity extends BaseActivity {
         view.setTextSize(14);
         view.setGravity(android.view.Gravity.CENTER);
         view.setPadding(dp(14), dp(8), dp(14), dp(8));
-        view.setBackgroundResource(R.drawable.selector_reader_focus);
+        view.setBackgroundResource(R.drawable.selector_reader_chip);
         view.setClickable(true);
         view.setFocusable(true);
         return view;

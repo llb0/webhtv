@@ -10,6 +10,7 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.fongmi.android.tv.databinding.ItemReaderSourceBinding;
 import com.fongmi.android.tv.reader.source.LegadoSource;
+import com.fongmi.android.tv.utils.RowFocusChain;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -94,6 +95,8 @@ public class ReaderSourceAdapter extends RecyclerView.Adapter<ReaderSourceAdapte
         holder.binding.delete.setOnClickListener(v -> {
             if (listener != null) listener.onDeleteClick(source);
         });
+        // 整行与行内两个按钮之间补左右通路：整行右键进"停用/启用"，按钮左键回整行。
+        RowFocusChain.bind(holder.binding.getRoot(), holder.binding.toggle, holder.binding.delete);
     }
 
     @Override

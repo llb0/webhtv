@@ -26,6 +26,7 @@ import com.fongmi.android.tv.ui.novel.ReaderHistory;
 import com.fongmi.android.tv.ui.novel.ReaderToast;
 import com.fongmi.android.tv.ui.web.WebReaderActivity;
 import com.fongmi.android.tv.theme.WebHtvAlertDialogBuilder;
+import com.fongmi.android.tv.utils.RowFocusChain;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -78,6 +79,13 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
         mBinding.selectAll.setOnClickListener(v -> selectAllVisible());
         mBinding.invert.setOnClickListener(v -> invertVisible());
         mBinding.deleteSelected.setOnClickListener(v -> deleteSelected());
+        // 书架页同一条通路：顶部按钮 ↓ 进入列表第一条的整行。
+        RowFocusChain.bindEntry(mBinding.selectMode, mBinding.recycler);
+        RowFocusChain.bindEntry(mBinding.cacheAllBooks, mBinding.recycler);
+        RowFocusChain.bindEntry(mBinding.importBook, mBinding.recycler);
+        RowFocusChain.bindEntry(mBinding.sources, mBinding.recycler);
+        RowFocusChain.bindEntry(mBinding.sourceSearch, mBinding.recycler);
+        RowFocusChain.bindEntry(mBinding.filter, mBinding.recycler);
         refresh();
     }
 

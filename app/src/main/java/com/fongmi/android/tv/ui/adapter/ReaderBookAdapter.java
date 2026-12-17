@@ -11,6 +11,7 @@ import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.databinding.ItemReaderBookBinding;
 import com.fongmi.android.tv.reader.ReaderBook;
 import com.fongmi.android.tv.reader.source.ReaderCacheSession;
+import com.fongmi.android.tv.utils.RowFocusChain;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -109,6 +110,8 @@ public class ReaderBookAdapter extends RecyclerView.Adapter<ReaderBookAdapter.Ho
         boolean online = book.isLegado();
         holder.binding.cacheBox.setVisibility(online && !selectionMode ? View.VISIBLE : View.GONE);
         holder.binding.delete.setVisibility(selectionMode ? View.GONE : View.VISIBLE);
+        // 与书源页同一条通路：整行右键进第一个可见按钮（缓存/删除），按钮左键回整行。
+        RowFocusChain.bind(holder.binding.getRoot(), holder.binding.cacheBox, holder.binding.delete);
         bindCache(holder, book);
     }
 
