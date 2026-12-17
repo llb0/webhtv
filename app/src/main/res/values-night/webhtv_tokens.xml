@@ -129,7 +129,7 @@
     <!-- 错误取值文字的实心深色底，与日间表同值：它是实心色，不跟随调色板。
          核算过程见 values/webhtv_tokens.xml 的同名条目。 -->
     <color name="webhtv_color_error_value_bg">#4A3438</color>
-    <!-- 书架/找书/书源条目底板的深色版：同样是 90% 不透明，取夜间表 surface 值 #101418。
-         透明度与日间一致（见 values/webhtv_tokens.xml 的同名条目）。 -->
-    <color name="webhtv_reader_card_bg">#E6101418</color>
+    <!-- 书架/找书/书源条目底板的深色版：同为 50% 不透明，取夜间表 surface 值 #101418。
+         透明度与对比度核算见 values/webhtv_tokens.xml 的同名条目。 -->
+    <color name="webhtv_reader_card_bg">#80101418</color>
 </resources>
