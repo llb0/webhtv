@@ -2,13 +2,15 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="@drawable/selector_reader_focus"
+    android:layout_marginHorizontal="14dp"
+    android:layout_marginVertical="5dp"
+    android:background="@drawable/selector_reader_card"
     android:clickable="true"
     android:focusable="true"
     android:gravity="center_vertical"
     android:minHeight="76dp"
     android:orientation="horizontal"
-    android:paddingHorizontal="24dp"
+    android:paddingHorizontal="18dp"
     android:paddingVertical="12dp">
 
     <CheckBox
@@ -41,7 +43,7 @@
             android:layout_height="wrap_content"
             android:ellipsize="end"
             android:maxLines="1"
-            android:textColor="?attr/webhtvColorOnWallpaper"
+            android:textColor="?attr/colorOnSurface"
             android:textSize="17sp"
             android:textStyle="bold" />
 
@@ -52,7 +54,7 @@
             android:layout_marginTop="4dp"
             android:ellipsize="end"
             android:maxLines="1"
-            android:textColor="?attr/webhtvColorOnWallpaperVariant"
+            android:textColor="?attr/colorOnSurfaceVariant"
             android:textSize="13sp" />
     </LinearLayout>
 
@@ -83,7 +85,7 @@
             android:layout_height="4dp"
             android:max="100"
             android:progress="0"
-            android:progressBackgroundTint="?attr/webhtvColorItemOverlay"
+            android:progressBackgroundTint="?attr/colorOutlineVariant"
             android:progressTint="?attr/colorPrimary"
             android:visibility="gone" />
 
@@ -95,7 +97,7 @@
             android:gravity="center"
             android:maxLines="1"
             android:text="@string/reader_shelf_cache"
-            android:textColor="?attr/webhtvColorOnWallpaperVariant"
+            android:textColor="?attr/colorOnSurfaceVariant"
             android:textSize="13sp" />
     </LinearLayout>
 

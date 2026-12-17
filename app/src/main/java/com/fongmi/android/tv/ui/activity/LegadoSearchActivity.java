@@ -176,7 +176,9 @@ public class LegadoSearchActivity extends BaseActivity
         chip.setGravity(Gravity.CENTER);
         chip.setPadding(dp(14), 0, dp(14), 0);
         chip.setMinHeight(dp(38));
-        chip.setBackgroundResource(R.drawable.selector_reader_focus);
+        // 分类条画在壁纸上，选中/未选中分别是 colorPrimary / colorOnSurfaceVariant，
+        // 浅色模式下都是深色；给一块跟随主题的浅底，两种字色才都能读。
+        chip.setBackgroundResource(R.drawable.selector_reader_chip);
         chip.setClickable(true);
         chip.setFocusable(true);
         chip.setOnClickListener(v -> selectCategory(index, true));
