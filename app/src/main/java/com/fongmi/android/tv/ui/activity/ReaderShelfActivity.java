@@ -79,13 +79,13 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
         mBinding.selectAll.setOnClickListener(v -> selectAllVisible());
         mBinding.invert.setOnClickListener(v -> invertVisible());
         mBinding.deleteSelected.setOnClickListener(v -> deleteSelected());
-        // 书架页同一条通路：顶部按钮 ↓ 进入列表第一条的整行。
+        // 书架页同一条通路：只有第二行（过滤框/缓存全部/选择）↓ 直接进列表第一条整行。
+        // 第一行（导入/书源/找书）不挂，否则会跳过第二行进列表。
         RowFocusChain.bindEntry(mBinding.selectMode, mBinding.recycler);
         RowFocusChain.bindEntry(mBinding.cacheAllBooks, mBinding.recycler);
-        RowFocusChain.bindEntry(mBinding.importBook, mBinding.recycler);
-        RowFocusChain.bindEntry(mBinding.sources, mBinding.recycler);
-        RowFocusChain.bindEntry(mBinding.sourceSearch, mBinding.recycler);
         RowFocusChain.bindEntry(mBinding.filter, mBinding.recycler);
+        // 列表第一条按 ↑ 回第二行的"选择"，避免跳过第二行落到顶部按钮行。
+        mAdapter.setFirstRowUpTarget(mBinding.selectMode);
         refresh();
     }
 

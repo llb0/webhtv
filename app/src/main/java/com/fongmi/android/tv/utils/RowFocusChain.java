@@ -19,8 +19,9 @@ import androidx.recyclerview.widget.RecyclerView;
  * {@code nextFocusRight=@id/toggle} 写进 item 布局，按右键会跳到"窗口里第一个 id 为 toggle 的
  * 视图"，也就是列表第一条的按钮，而不是当前这一条的。所以这里按实例绑定按键，不碰 id。</p>
  *
- * <p><b>只接管左右。</b>上下的默认语义（上一行/下一行、行内按钮回到行）由框架按几何处理得
- * 足够好，硬接管反而会让纵向滚动落到奇怪的位置。</p>
+ * <p><b>只接管左右 + 列表第一行的上键。</b>上下的默认语义（上一行/下一行、行内按钮回到行）由
+ * 框架按几何处理得足够好，硬接管反而会让纵向滚动落到奇怪的位置。唯一例外是列表第一行按上：
+ * 框架会跳过顶部第二行（过滤/选择）直接落到顶部按钮行，这里显式把它拉回第二行。</p>
  */
 public final class RowFocusChain {
 
@@ -34,27 +35,33 @@ public final class RowFocusChain {
      *
      * <p>按钮允许为 {@code null} 或 {@code GONE}（书架的选择态会隐藏缓存/删除按钮），
      * 每次按键时按当前可见性重新取目标，不会指向看不见的控件。</p>
+     *
+     * @param upTarget 该行是列表第一条时要覆盖的"上键"目标（通常是第二行的"选择"按钮）；
+     *                 为 {@code null} 表示上键交给框架（走上一行）。列表第一行必须指定，
+     *                 否则几何搜索会跳过第二行直接落到顶部按钮行。
      */
-    public static void bind(View row, View... actions) {
-        if (row == null || actions == null || actions.length == 0) return;
+    public static void bind(View row, View upTarget, View... actions) {
+        if (row == null) return;
+        View[] list = actions == null ? new View[0] : actions;
         row.setOnKeyListener((v, keyCode, event) -> {
             if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
+            if (keyCode == KeyEvent.KEYCODE_DPAD_UP && upTarget != null) return upTarget.requestFocus();
             if (keyCode != KeyEvent.KEYCODE_DPAD_RIGHT) return false;
-            View first = find(actions, 0, 1);
+            View first = find(list, 0, 1);
             return first != null && first.requestFocus();
         });
-        for (int i = 0; i < actions.length; i++) {
-            View action = actions[i];
+        for (int i = 0; i < list.length; i++) {
+            View action = list[i];
             if (action == null) continue;
             final int index = i;
             action.setOnKeyListener((v, keyCode, event) -> {
                 if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
                 if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
-                    View prev = find(actions, index - 1, -1);
+                    View prev = find(list, index - 1, -1);
                     return prev != null ? prev.requestFocus() : row.requestFocus();
                 }
                 if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                    View next = find(actions, index + 1, 1);
+                    View next = find(list, index + 1, 1);
                     return next != null && next.requestFocus();
                 }
                 return false;
@@ -63,10 +70,13 @@ public final class RowFocusChain {
     }
 
     /**
-     * 顶部按钮按 ↓ 直接落到列表第一条的"整行"。
+     * 顶部<b>第二行</b>控件（过滤框/"选择"、书架的"缓存全部"）按 ↓ 直接落到列表第一条的"整行"。
      *
-     * <p>默认的几何搜索会落到"离顶部按钮最近的那一行、并且离得最近的那个子控件"——顶部按钮都在
+     * <p>默认的几何搜索会落到"离顶部按钮最近的那一行、并且离得最近的那个子控件"——这些控件都在
      * 右侧，所以结果就是第一条目最右边的"删除"，跳过整行本身。这里显式改成进列表第一行。</p>
+     *
+     * <p><b>只挂在第二行控件上。</b>顶部第一行（返回/替换净化/导入书源）按 ↓ 必须先经过第二行，
+     * 挂了本方法会直接跳过第二行进列表，上下顺序就断了。</p>
      */
     public static void bindEntry(View from, RecyclerView list) {
         if (from == null || list == null) return;

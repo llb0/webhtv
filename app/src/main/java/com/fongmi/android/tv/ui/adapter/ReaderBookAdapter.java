@@ -32,9 +32,15 @@ public class ReaderBookAdapter extends RecyclerView.Adapter<ReaderBookAdapter.Ho
     private final java.util.Set<String> selected = new java.util.LinkedHashSet<>();
     private final OnClickListener listener;
     private boolean selectionMode;
+    /** 列表第一条按上键要落到的地方（顶部第二行的"选择"），由 Activity 注入。 */
+    private View firstRowUpTarget;
 
     public ReaderBookAdapter(OnClickListener listener) {
         this.listener = listener;
+    }
+
+    public void setFirstRowUpTarget(View target) {
+        this.firstRowUpTarget = target;
     }
 
     public void setItems(List<ReaderBook> books) {
@@ -111,7 +117,9 @@ public class ReaderBookAdapter extends RecyclerView.Adapter<ReaderBookAdapter.Ho
         holder.binding.cacheBox.setVisibility(online && !selectionMode ? View.VISIBLE : View.GONE);
         holder.binding.delete.setVisibility(selectionMode ? View.GONE : View.VISIBLE);
         // 与书源页同一条通路：整行右键进第一个可见按钮（缓存/删除），按钮左键回整行。
-        RowFocusChain.bind(holder.binding.getRoot(), holder.binding.cacheBox, holder.binding.delete);
+        // 第一条再额外接管上键：默认几何会跳过顶部第二行（过滤/选择）落到顶部按钮行。
+        RowFocusChain.bind(holder.binding.getRoot(), position == 0 ? firstRowUpTarget : null,
+                holder.binding.cacheBox, holder.binding.delete);
         bindCache(holder, book);
     }
 
