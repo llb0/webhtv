@@ -1,6 +1,5 @@
 package com.fongmi.android.tv.ui.activity;
 
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Typeface;
@@ -13,6 +12,7 @@ import android.view.inputmethod.EditorInfo;
 import android.widget.HorizontalScrollView;
 import android.widget.TextView;
 
+import androidx.appcompat.app.AlertDialog;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.viewbinding.ViewBinding;
 
@@ -22,6 +22,7 @@ import com.fongmi.android.tv.reader.source.LegadoBookService;
 import com.fongmi.android.tv.reader.source.LegadoSearchSession;
 import com.fongmi.android.tv.reader.source.LegadoSource;
 import com.fongmi.android.tv.reader.source.LegadoSourceStore;
+import com.fongmi.android.tv.theme.WebHtvAlertDialogBuilder;
 import com.fongmi.android.tv.ui.adapter.LegadoBrowseAdapter;
 import com.fongmi.android.tv.ui.adapter.LegadoSearchGroupAdapter;
 import com.fongmi.android.tv.ui.base.BaseActivity;
@@ -255,7 +256,10 @@ public class LegadoSearchActivity extends BaseActivity
         scroll.addView(grid);
         scroll.setLayoutParams(new android.view.ViewGroup.LayoutParams(
                 android.view.ViewGroup.LayoutParams.MATCH_PARENT, dp(360)));
-        categoryDialog = new AlertDialog.Builder(this)
+        // 平台 AlertDialog.Builder 走的是 android:alertDialogTheme，面板是直角矩形，和 App 里
+        // 其它弹窗那套 Material 圆角（ThemeOverlay.WebHTV.Dialog + MaterialAlertDialog.WebHTV.Rounded，
+        // 半径 22dp）不一致。用统一的 WebHtvAlertDialogBuilder 构造，圆角与配色都跟着主题。
+        categoryDialog = new WebHtvAlertDialogBuilder(this)
                 .setTitle("选择分类")
                 .setView(scroll)
                 .setNegativeButton("取消", null)
@@ -529,7 +533,7 @@ public class LegadoSearchActivity extends BaseActivity
         String[] groups = knownGroups.toArray(new String[0]);
         boolean[] checked = new boolean[groups.length];
         for (int i = 0; i < groups.length; i++) checked[i] = allowedGroups.contains(groups[i]);
-        AlertDialog dialog = new AlertDialog.Builder(this)
+        AlertDialog dialog = new WebHtvAlertDialogBuilder(this)
                 .setTitle("搜索书源")
                 .setMultiChoiceItems(groups, checked, (d, which, isChecked) -> {
                     if (isChecked) allowedGroups.add(groups[which]);

@@ -1,11 +1,11 @@
 package com.fongmi.android.tv.ui.activity;
 
-import android.app.AlertDialog;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.View;
 
+import androidx.appcompat.app.AlertDialog;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.viewbinding.ViewBinding;
 
@@ -445,7 +445,7 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
         }
         if (cached > 0) {
             // 和 Legado 一样，单本书可以手动清缓存：源站正文出错时能丢掉错内容重拉。
-            new AlertDialog.Builder(this)
+            new WebHtvAlertDialogBuilder(this)
                     .setTitle(book.title == null ? "缓存" : book.title)
                     .setItems(new String[]{"继续缓存剩余章节", "清除本书缓存（已缓存 " + cached + " 章）"},
                             (d, which) -> {
