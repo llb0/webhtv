@@ -67,7 +67,9 @@ public class ReplaceRuleActivity extends BaseActivity {
 
         TextView name = new TextView(this);
         name.setText(TextUtils.isEmpty(rule.getName()) ? rule.getPattern() : rule.getName());
-        name.setTextColor(getColor(R.color.following_text_primary));
+        // 规则行是画在照片壁纸上的（与书架/书源页同一套玻璃底板），所以文字走"壁纸前景色"：
+        // 白色主文 + 白 80% 说明。following_text_* 是 surface 页的角色色，浅色模式下是深字，压壁纸读不出来。
+        name.setTextColor(getColor(R.color.webhtv_on_wallpaper));
         name.setTextSize(16);
         name.setTypeface(null, android.graphics.Typeface.BOLD);
         box.addView(name);
@@ -75,7 +77,7 @@ public class ReplaceRuleActivity extends BaseActivity {
         TextView desc = new TextView(this);
         desc.setText(scopeText(rule) + "\n" + (rule.isRegex() ? "正则" : "普通文本") + "：" + rule.getPattern()
                 + " → " + rule.getReplacement());
-        desc.setTextColor(getColor(R.color.following_text_secondary));
+        desc.setTextColor(getColor(R.color.webhtv_on_wallpaper_variant));
         desc.setTextSize(12);
         desc.setPadding(0, dp(4), 0, dp(4));
         box.addView(desc);
@@ -96,6 +98,7 @@ public class ReplaceRuleActivity extends BaseActivity {
         actions.addView(edit);
 
         TextView delete = button(R.string.replace_rule_delete);
+        delete.setTextColor(getColor(R.color.webhtv_reader_danger));
         delete.setOnClickListener(v -> confirmDelete(rule, box));
         actions.addView(delete);
         box.addView(actions);
@@ -105,7 +108,7 @@ public class ReplaceRuleActivity extends BaseActivity {
     private TextView button(int text) {
         TextView view = new TextView(this);
         view.setText(text);
-        view.setTextColor(getColor(R.color.following_text_primary));
+        view.setTextColor(getColor(R.color.webhtv_reader_accent));
         view.setTextSize(14);
         view.setGravity(android.view.Gravity.CENTER);
         view.setPadding(dp(14), dp(8), dp(14), dp(8));

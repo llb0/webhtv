@@ -103,7 +103,7 @@
                             android:background="@drawable/selector_reader_chip"
                             android:paddingHorizontal="10dp"
                             android:paddingVertical="4dp"
-                            android:textColor="?attr/colorPrimary"
+                            android:textColor="@color/webhtv_reader_accent"
                             android:textSize="13sp" />
 
                         <TextView

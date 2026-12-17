@@ -205,24 +205,35 @@
     -->
     <color name="webhtv_reader_overlay_bg">#E61D1E22</color>
     <!--
-        书架/找书/书源列表条目的底板色（90% 不透明，故意留一点透明）。
+        书架/找书/书源列表条目的底板：直接对齐直播频道列表的玻璃层，不再另造一套透明度。
 
-        为什么不用 ?attr/colorSurface 直接铺满：条目是画在照片壁纸上的，完全不透明会像一张
-        贴纸把壁纸盖死，和直播/点播列表那种「半透明卡片」的观感不一致；留 10% 透出下层壁纸，
-        观感与点播/直播列表统一。
+        取值来源是移动端直播列表条目那个 shape_live 的常态色 @color/selector_live = #47000000
+        （28% 黑），描边 #1FFFFFFF，按下 #66000000，选中 #5C000000。用户要求"跟直播完全一致"，
+        所以就复用同一个数值，而不是再凭观感调一个中间值——两边一模一样，切换页面不会跳。
 
-        为什么取 50%：更实的底板（90%）照片壁纸几乎透不出来，看起来就是贴在壁纸上的白卡，
-        与直播/点播列表那种"半透明玻璃"的量级差太多；50% 才能让壁纸原本的明暗透上来。
-
-        能不能再透：卡内文字走 ?attr/colorOnSurface 系列（浅色模式是深字）。按实机壁纸取样
-        （最亮 L≈0.20、最暗 L≈0.12）核算，50% 的 #F8FAFD 压上去后底色亮度仍在 0.55–0.58，
-        深字（#1B1F23，L≈0.012）对比约 9.7–10:1，远高于正文门槛 4.5:1；夜间表同理（深底浅字
-        约 7.7:1）。所以 50% 是"半透明观感"与"文字可读"的交点，再往下就该换文字色方案了。
+        配套的文字色也一并离开"浅底深字"那套：条目底是深色玻璃，正文必须用
+        ?attr/webhtvColorOnWallpaper（白）、次要行用 ?attr/webhtvColorOnWallpaperVariant（白 80%），
+        强调色用 webhtv_reader_accent（亮蓝）、危险操作用 webhtv_reader_danger（CCTV 红）。
+        深浅模式同值：直播那层玻璃和壁纸一样不随模式变化。
 
         只在 values/ 与 values-night/ 各声明一份，不进入 ThemeTokens 的 49 项角色契约
         （命名不用 webhtv_color_ 前缀，理由同 webhtv_reader_overlay_bg）。
     -->
-    <color name="webhtv_reader_card_bg">#80F8FAFD</color>
+    <color name="webhtv_reader_card_bg">#47000000</color>
+    <!--
+        深色玻璃上的强调蓝。不能用 ?attr/colorPrimary：浅色模式下它是 #0B57D0（L≈0.09），
+        压在 28% 黑的玻璃上几乎与底色同亮度，字会糊掉。这里取更浅的 #A8C7FA——就是夜间表
+        colorPrimary 那一支（同一色系，不是另起一个蓝），L≈0.58，在玻璃上对比约 6:1。
+    -->
+    <color name="webhtv_reader_accent">#A8C7FA</color>
+    <!--
+        深色玻璃上的危险红。CCTV 正红 #E60012 做实心胶囊太抢眼（一整块红压在所有条目右侧），
+        所以退成"浅红描边 + 浅红字"的轻量表达：红 #FF8A8A（L≈0.42）在玻璃上约 4:1，
+        既认得出是红，又不会盖过正文。底只用 10% 同色淡染，按下加深到 22%。
+    -->
+    <color name="webhtv_reader_danger">#FF8A8A</color>
+    <color name="webhtv_reader_danger_tint">#1AFF8A8A</color>
+    <color name="webhtv_reader_danger_pressed">#38FF8A8A</color>
     <!--
         电视端焦点缩放动画时长（毫秒）。
 

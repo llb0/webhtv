@@ -177,8 +177,8 @@ public class LegadoSearchActivity extends BaseActivity
         chip.setGravity(Gravity.CENTER);
         chip.setPadding(dp(14), 0, dp(14), 0);
         chip.setMinHeight(dp(38));
-        // 分类条画在壁纸上，选中/未选中分别是 colorPrimary / colorOnSurfaceVariant，
-        // 浅色模式下都是深色；给一块跟随主题的浅底，两种字色才都能读。
+        // 分类条画在壁纸上，条目底是 28% 黑的玻璃（与直播列表同值）：选中用浅蓝
+        // webhtv_reader_accent，未选中用白色 80%，两者在深色玻璃上都够亮。
         chip.setBackgroundResource(R.drawable.selector_reader_chip);
         chip.setClickable(true);
         chip.setFocusable(true);
@@ -591,11 +591,11 @@ public class LegadoSearchActivity extends BaseActivity
     }
 
     private int colorPrimary() {
-        return themeColor(android.R.attr.textColorPrimary, 0xFF4A90D9);
+        return getColor(R.color.webhtv_reader_accent);
     }
 
     private int colorOnSurfaceVariant() {
-        return themeColor(android.R.attr.textColorSecondary, 0xFF888888);
+        return getColor(R.color.webhtv_on_wallpaper_variant);
     }
 
     private int themeColor(int attr, int fallback) {

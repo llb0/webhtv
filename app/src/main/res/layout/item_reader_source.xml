@@ -17,7 +17,7 @@
         android:id="@+id/check"
         android:layout_width="40dp"
         android:layout_height="40dp"
-        android:buttonTint="?attr/colorPrimary"
+        android:buttonTint="@color/webhtv_reader_accent"
         android:clickable="true"
         android:focusable="false"
         android:gravity="center"
@@ -35,7 +35,7 @@
             android:layout_height="wrap_content"
             android:ellipsize="end"
             android:maxLines="1"
-            android:textColor="?attr/colorOnSurface"
+            android:textColor="?attr/webhtvColorOnWallpaper"
             android:textSize="16sp"
             android:textStyle="bold" />
 
@@ -46,7 +46,7 @@
             android:layout_marginTop="4dp"
             android:ellipsize="end"
             android:maxLines="1"
-            android:textColor="?attr/colorOnSurfaceVariant"
+            android:textColor="?attr/webhtvColorOnWallpaperVariant"
             android:textSize="12sp" />
     </LinearLayout>
 
@@ -61,7 +61,7 @@
         android:gravity="center"
         android:minWidth="56dp"
         android:paddingHorizontal="10dp"
-        android:textColor="?attr/colorPrimary"
+        android:textColor="@color/webhtv_reader_accent"
         android:textSize="13sp" />
 
     <TextView
@@ -69,13 +69,13 @@
         android:layout_width="wrap_content"
         android:layout_height="36dp"
         android:layout_marginStart="8dp"
-        android:background="@drawable/selector_reader_chip"
+        android:background="@drawable/selector_reader_danger"
         android:clickable="true"
         android:focusable="true"
         android:gravity="center"
         android:minWidth="56dp"
         android:paddingHorizontal="10dp"
         android:text="@string/reader_source_delete"
-        android:textColor="?attr/colorError"
+        android:textColor="@color/webhtv_reader_danger"
         android:textSize="13sp" />
 </LinearLayout>

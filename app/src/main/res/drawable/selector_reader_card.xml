@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    书架条目的实心底板。此前条目背景只有聚焦态（selector_reader_focus 的常态是全透明），
-    文字又用了主题色（强调蓝、错误红、次要灰），压在照片壁纸上就直接糊成一片。
-    这里给每个条目一块跟随主题的 surface 底板：浅色模式下是浅底，深色模式下是深底，
-    文字改用 colorOnSurface / colorOnSurfaceVariant，三层对比都由主题保证。
+    书架/找书/书源列表条目的底板，数值直接取自移动端直播频道列表的 shape_live：
+    常态 #47000000（28% 黑）、描边 1dp #1FFFFFFF、按下 #66000000。
+    这里是"同一层玻璃"的圆角版——透明度与直播完全一致，只是圆角按列表卡片走 14dp，
+    不再像直播那样是 4dp 的小圆角。焦点环用浅蓝（webhtv_reader_accent），因为底是深色玻璃。
 -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_focused="true">
@@ -12,16 +12,16 @@
             <corners android:radius="14dp" />
             <stroke
                 android:width="2dp"
-                android:color="?attr/colorPrimary" />
+                android:color="@color/webhtv_reader_accent" />
         </shape>
     </item>
     <item android:state_pressed="true">
         <shape android:shape="rectangle">
-            <solid android:color="?attr/colorSurfaceContainerHigh" />
+            <solid android:color="#66000000" />
             <corners android:radius="14dp" />
             <stroke
                 android:width="1dp"
-                android:color="?attr/colorOutlineVariant" />
+                android:color="#66FFFFFF" />
         </shape>
     </item>
     <item>
@@ -30,7 +30,7 @@
             <corners android:radius="14dp" />
             <stroke
                 android:width="1dp"
-                android:color="?attr/colorOutlineVariant" />
+                android:color="#1FFFFFFF" />
         </shape>
     </item>
 </selector>

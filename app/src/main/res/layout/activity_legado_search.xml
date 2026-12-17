@@ -89,7 +89,7 @@
             android:gravity="center"
             android:paddingHorizontal="10dp"
             android:text="书源"
-            android:textColor="?attr/colorOnSurfaceVariant"
+            android:textColor="?attr/webhtvColorOnWallpaperVariant"
             android:textSize="12sp"
             android:visibility="gone" />
     </LinearLayout>
@@ -126,7 +126,7 @@
             android:focusable="true"
             android:gravity="center"
             android:text="更多"
-            android:textColor="?attr/colorPrimary"
+            android:textColor="@color/webhtv_reader_accent"
             android:textSize="14sp"
             android:visibility="gone" />
     </FrameLayout>
@@ -197,7 +197,7 @@
         android:focusable="true"
         android:gravity="center"
         android:text="@string/reader_source_more"
-        android:textColor="?attr/colorPrimary"
+        android:textColor="@color/webhtv_reader_accent"
         android:textSize="14sp"
         android:visibility="gone" />
 </LinearLayout>
