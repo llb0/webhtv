@@ -1467,6 +1467,12 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         updateToolbarVisibility(visible);
     }
 
+    /** 首页菜单里「视图设置」要的分类表：优先首页结果的类型（含名字与标识）。 */
+    private java.util.List<Class> menuTypes() {
+        Result result = mHomeResult != null && !mHomeResult.getTypes().isEmpty() ? mHomeResult : mResult;
+        return result == null ? null : result.getTypes();
+    }
+
     private void openCategory(Class item) {
         if (Setting.isHomeVodAutoLoad()) {
             int position = mTypeAdapter.indexOf(item);
@@ -1603,7 +1609,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
             return;
         }
         if (which == mMenuViewSettingIndex) {
-            SiteViewDialog.show(this, getHome().getKey(), RefreshEvent::home);
+            SiteViewDialog.show(this, getHome().getKey(), menuTypes(), RefreshEvent::home);
             return;
         }
         if (which <= mMenuButtonCount) {

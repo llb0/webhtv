@@ -303,6 +303,13 @@ public class VideoActivity extends PlaybackActivity implements AudioMiniSession.
     /** seek 窗口的绝对上限：信号缺失（引擎不推进位置）时兜底收圈，防止永久转圈。 */
     private static final long SEEK_PROGRESS_CEILING_MS = 3000L;
     /**
+     * 首帧兜底放行时长：READY 之后这么久还没收到首帧回调，就不再拿圈挡画面。
+     *
+     * <p>正常片源首帧都在一两秒内到，真到这一步基本是纯音频流或渲染器不回报；
+     * 留着圈只会在画面（如果有）外面永久挡一层。
+     */
+    private static final long REVEAL_FIRST_FRAME_TIMEOUT_MS = 10_000L;
+    /**
      * 已缓冲范围内跳转时抑制 BUFFERING 闪圈的时长。
      *
      * <p>这类跳转引擎只在百毫秒级完成，期间的 BUFFERING 是过场：此时把圈亮出来，
@@ -614,6 +621,7 @@ private int mAudioBackgroundRandomNonce;
         mPendingPlayerResult = null;
         // 新一次起播/换线：首帧标志必须归零，否则上一轮的画面会替这一轮收圈。
         playbackFirstFrameRendered = false;
+        playbackFirstFrameWaitStartedMs = android.os.SystemClock.elapsedRealtime();
         String previousTrace = player() == null ? null : player().getPlaybackTraceId();
         super.startPlayer(key, result, useParse, timeout, metadata, startPositionMs);
         if (player() != null && !TextUtils.equals(previousTrace, player().getPlaybackTraceId())) updateAudioMiniPlayer();
@@ -662,6 +670,8 @@ private int mAudioBackgroundRandomNonce;
     private Runnable mSeekProgressCeiling;
     private boolean mSeekProgressPending;
     private boolean playbackFirstFrameRendered;
+    /** 本次起播开始等首帧的时刻：只给「首帧根本不回报」的引擎兜底用。 */
+    private long playbackFirstFrameWaitStartedMs;
     private long mSeekProgressStartedAtMs;
     private long mSeekProgressTargetMs = C.TIME_UNSET;
     private boolean mSeekProgressForward = true;
@@ -1890,6 +1900,10 @@ private final Task.Scope mPersonalRecommendationTasks = new Task.Scope(Task.reco
 
     @Override
     protected void onPlayerRebuilt() {
+        // 引擎重建＝新引擎的第一次渲染，首帧与等待起点都要重来：否则上一轮的首帧标志
+        // 会替新引擎收圈，等待起点过旧也会让兜底判据立刻放行。
+        playbackFirstFrameRendered = false;
+        playbackFirstFrameWaitStartedMs = SystemClock.elapsedRealtime();
         setPlayerKernel();
         setDecode();
         setLut();
@@ -8185,7 +8199,9 @@ private void setupSeekPreview() {
 
     @Override
     protected void onControllerReadyReconciled() {
-        if (canHideSeekProgress()) showPlaybackContent();
+        // 控制器就绪只代表能读播放器状态，不代表画面已经出来：这里同样按首帧判，否则
+        // 起播阶段一建好控制器就把圈收掉，画面还是黑的（续播位置不为 0 时尤其明显）。
+        if (canRevealPlaybackOnReady()) showPlaybackContent();
     }
 
     @Override
@@ -9614,16 +9630,24 @@ private void setupSeekPreview() {
      * 此时首个分片可能还在路上，首帧没渲染。旧判据只看 READY 就收圈，于是出现「圈转一下
      * 就消失、画面还是黑的，一直空等到 20~60 秒的缓冲停滞看门狗超时才弹错」。
      *
-     * <p>这里要求三者之一成立：已经渲染过首帧；播放头真的动了；或者引擎已经不在取数据
-     * 且处于暂停（没有画面可出，圈挂在那儿没有意义）。只要还在 loading 就继续转圈。
+     * <p>判据：已经渲染过首帧就收；引擎没有首帧回调（非 Exo）、或用户根本没让它播
+     * （暂停/预览位，不会有帧出来）也收；其余情况一律继续转圈，首帧迟迟不回报时
+     * 由 {@code REVEAL_FIRST_FRAME_TIMEOUT_MS} 兜底放行。
+     *
+     * <p>不要拿「播放头动了」当判据：续播位置本来就不为 0，READY 那一刻位置就已经是
+     * 历史进度，据此收圈必然提前。
      */
     private boolean canRevealPlaybackOnReady() {
         if (!canHideSeekProgress()) return false;
         if (playbackFirstFrameRendered) return true;
         PlayerManager current = service() == null ? null : player();
         if (current == null || current.isReleased() || current.isEmpty()) return false;
-        if (current.isLoading()) return false;
-        return current.getPosition() > 0 || !current.isPlaying();
+        // 非 Exo 引擎没有首帧回调，READY 到这一步就视为能看到画面。
+        if (!current.isExo()) return true;
+        // 用户没让它播（暂停、预览位）：不会有帧出来，圈挂着只是挡住内容。
+        if (!current.isPlayWhenReady() && !current.isPlaying()) return true;
+        // 首帧迟迟不回报（纯音频流、渲染器异常）：兜底放行，别让圈永久挂在屏上。
+        return SystemClock.elapsedRealtime() - playbackFirstFrameWaitStartedMs >= REVEAL_FIRST_FRAME_TIMEOUT_MS;
     }
 
     @Override

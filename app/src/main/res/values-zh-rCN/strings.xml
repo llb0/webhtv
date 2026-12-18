@@ -2009,6 +2009,11 @@
         <item>自定义</item>
     </string-array>
     <string name="site_view_hint">仅对当前源生效</string>
+    <string name="site_view_default">源默认</string>
+    <string name="site_view_by_category">按分类</string>
+    <string name="site_view_category_inherit">跟随默认</string>
+    <string name="site_view_no_category">该源没有可选分类</string>
+    <string name="site_view_category_locked">源默认为随源时所有分类都随源；选一个形态后即可按分类单独设置</string>
     <string name="site_view_custom">自定义比例</string>
     <string name="site_view_custom_hint">x 或 x:y，如 2 表示 2:1</string>
     <string name="site_view_custom_invalid">请输入如 2 或 2:1 的比例，范围 0.1~4</string>

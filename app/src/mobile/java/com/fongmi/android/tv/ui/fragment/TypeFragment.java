@@ -71,7 +71,7 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
 
     private Style getStyle() {
         // 「视图设置」按源覆盖海报比例；文件夹列表保持列表形态，不受影响。
-        return SiteViewSetting.apply(getKey(), isFolder() ? Style.list() : getSite().getStyle(getArguments().getParcelable("style")));
+        return SiteViewSetting.apply(getKey(), getTypeId(), isFolder() ? Style.list() : getSite().getStyle(getArguments().getParcelable("style")));
     }
 
     private HashMap<String, String> getExtend() {
@@ -179,7 +179,7 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
     }
 
     private void addVideo(Result result) {
-        Style style = SiteViewSetting.apply(getKey(), result.getVod().getStyle(getStyle()));
+        Style style = SiteViewSetting.apply(getKey(), getTypeId(), result.getVod().getStyle(getStyle()));
         if (!style.equals(mAdapter.getStyle())) setStyle(style);
         mAdapter.addAll(result.getList(), this::checkMore);
     }

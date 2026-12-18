@@ -704,6 +704,11 @@ public class PlayerManager implements ParseCallback {
         return player.isPlaying();
     }
 
+    /** 用户是否让它播（暂停/预览位为 false）。首帧判据用它区分「还没播起来」与「确实暂停」。 */
+    public boolean isPlayWhenReady() {
+        return player != null && player.getPlayWhenReady();
+    }
+
     public boolean isReleased() {
         return player == null;
     }

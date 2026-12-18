@@ -804,6 +804,12 @@ public class HomeClassicActivity extends BaseActivity implements CustomTitleView
         return true;
     }
 
+    /** 首页菜单里「视图设置」要的分类表：优先首页结果的类型（含名字与标识）。 */
+    private java.util.List<Class> menuTypes() {
+        Result result = mHomeResult != null && !mHomeResult.getTypes().isEmpty() ? mHomeResult : mResult;
+        return result == null ? null : result.getTypes();
+    }
+
     @Override
     public void onItemClick(Class item) {
         Result result = mHomeResult == null || mHomeResult.getTypes().isEmpty() ? mResult : mHomeResult;
@@ -926,7 +932,7 @@ public class HomeClassicActivity extends BaseActivity implements CustomTitleView
             return;
         }
         if (which == mMenuViewSettingIndex) {
-            SiteViewDialog.show(this, getHome().getKey(), RefreshEvent::home);
+            SiteViewDialog.show(this, getHome().getKey(), menuTypes(), RefreshEvent::home);
             return;
         }
         if (which <= mMenuButtonCount) {

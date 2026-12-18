@@ -1,63 +1,82 @@
 package com.fongmi.android.tv.ui.dialog;
 
 import android.app.Activity;
+import android.content.Context;
 import android.graphics.Typeface;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.text.method.DigitsKeyListener;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ArrayAdapter;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ListAdapter;
+import android.widget.ListView;
 import android.widget.TextView;
 
+import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
+import androidx.appcompat.view.ContextThemeWrapper;
 import androidx.core.widget.TextViewCompat;
 
 import com.fongmi.android.tv.R;
+import com.fongmi.android.tv.api.config.VodConfig;
+import com.fongmi.android.tv.bean.Class;
 import com.fongmi.android.tv.setting.SiteViewSetting;
 import com.fongmi.android.tv.theme.WebHtvAlertDialogBuilder;
 import com.fongmi.android.tv.utils.Notify;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
 /**
- * 「视图设置」：给当前源挑一种海报形态，手机与电视共用同一份选择项。
+ * 「视图设置」：先选当前源的默认海报形态，再按分类单独覆盖，手机与电视共用同一份界面。
  *
  * <p>构建方式与 {@link WebHomeThemeDialog} 等首页级选择弹窗保持一致：走
  * {@link WebHtvAlertDialogBuilder} + {@code Theme_WebHTV_Dialog}，使用共享的
  * {@code dialog_negative} 取消按钮，并在 {@code show()} 之后调用 {@link LightDialog#apply}
  * 让面板跟随主题底色。
  *
- * <p>标题下面那行「仅对当前源生效」不能用 {@code setMessage}：{@code AlertController}
- * 只要看到 message 就把 {@code ListView} 丢掉（只有 message 为空时才把列表换进来），
- * 结果是一条提示把选项全吞了。这里改用自定义标题：在标准标题模板（同一份
- * {@code abc_alert_dialog_title_material}，样式与左右内缩原样沿用）下面追加一行正文，
- * 列表与选项不受影响；那一行不参与焦点，电视端方向键仍然直接落到选项和取消键上。
+ * <p>标题下面那行说明不能用 {@code setMessage}：{@code AlertController} 只要看到 message
+ * 就把 {@code ListView} 丢掉（只有 message 为空时才把列表换进来），结果是一条提示把选项
+ * 全吞了。这里改用自定义标题，列表与选项不受影响；那一行不参与焦点，电视端方向键仍然
+ * 直接落到选项和取消键上。
  *
- * <p>最后一项是自定义宽高比：可以只填一个数（等于 {@code x:1}），也可以填 {@code x:y}，
- * 两个数都允许小数。格式与取值范围统一由 {@link SiteViewSetting#parseRatio} 校验，
- * 不合法就地提示、不关窗，输入保留在框里继续改。
+ * <p>上半部分选源默认，下半部分按分类单独覆盖：源默认是随源时所有分类都随源、不写任何
+ * 记录，所以这时分类列表整体置灰不可点；源默认选了形态之后，没单独设过的分类直接用它，
+ * 列表里标「跟随默认」。分类标识用分类请求用的 type_id（多数源就是分类名），改了显示名
+ * 也不会丢设置。
+ *
+ * <p>两级的自定义比例共用同一套格式校验（{@link SiteViewSetting#parseRatio}），不合法
+ * 就地提示、不关窗，输入保留在框里继续改。
  */
 public final class SiteViewDialog {
+
+    /** 分类列表最多占几行，超出的在列表内部滚动，避免弹窗比屏幕还高。 */
+    private static final int MAX_CATEGORY_ROWS = 4;
 
     private SiteViewDialog() {
     }
 
-    public static void show(Activity activity, String siteKey, Runnable onChanged) {
-        String[] items = activity.getResources().getStringArray(R.array.select_site_view);
-        AlertDialog dialog = new WebHtvAlertDialogBuilder(activity, R.style.Theme_WebHTV_Dialog)
+    /**
+     * @param categories 该源的类型表（首页结果里的 types）；为空时退回源配置里勾选的分类名
+     */
+    public static void show(Activity activity, String siteKey, @Nullable List<Class> categories, Runnable onChanged) {
+        final AlertDialog[] holder = new AlertDialog[1];
+        // 改完一项就重建弹窗：源默认从随源切到某个形态时，下面的分类列表要从「置灰」变可点。
+        Runnable refresh = () -> {
+            if (holder[0] != null) holder[0].dismiss();
+            show(activity, siteKey, categories, onChanged);
+        };
+        holder[0] = new WebHtvAlertDialogBuilder(activity, R.style.Theme_WebHTV_Dialog)
                 .setCustomTitle(buildTitle(activity))
-                .setSingleChoiceItems(items, SiteViewSetting.get(siteKey), (alert, which) -> {
-                    alert.dismiss();
-                    if (which == SiteViewSetting.CUSTOM) {
-                        showCustomInput(activity, siteKey, onChanged);
-                        return;
-                    }
-                    SiteViewSetting.put(siteKey, which);
-                    if (onChanged != null) onChanged.run();
-                })
+                .setView(wrapScrollable(activity, buildBody(activity, siteKey, categories, onChanged, refresh)))
                 .setNegativeButton(R.string.dialog_negative, null)
                 .show();
-        LightDialog.apply(dialog);
+        LightDialog.apply(holder[0]);
     }
 
     /**
@@ -112,7 +131,178 @@ public final class SiteViewDialog {
         top.addView(hint, index < 0 ? top.getChildCount() : index + 1, lp);
     }
 
-    private static void showCustomInput(Activity activity, String siteKey, Runnable onChanged) {
+    /**
+     * 整块内容放进 ScrollView：手机上「源默认 5 行 + 分类 4 行」叠起来可能超出窗口高度，
+     * 不套滚动就会被裁掉。ScrollView 自己不参与焦点，电视端方向键仍然落进两个列表里。
+     */
+    private static View wrapScrollable(Activity activity, View content) {
+        android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
+        scroll.setFocusable(false);
+        scroll.setFillViewport(false);
+        scroll.addView(content, new android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return scroll;
+    }
+
+    private static View buildBody(Activity activity, String siteKey, @Nullable List<Class> categories,
+                                  Runnable onChanged, Runnable refresh) {
+        Context themed = new ContextThemeWrapper(activity, R.style.Theme_WebHTV_Dialog);
+        boolean locked = SiteViewSetting.get(siteKey) == SiteViewSetting.FOLLOW_SOURCE;
+
+        LinearLayout body = new LinearLayout(themed);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.addView(section(activity, themed, R.string.site_view_default));
+        body.addView(defaultList(activity, themed, siteKey, onChanged, refresh));
+
+        List<Class> classes = classesOf(siteKey, categories);
+        body.addView(section(activity, themed, R.string.site_view_by_category));
+        if (classes.isEmpty()) {
+            body.addView(note(activity, themed, R.string.site_view_no_category));
+            return body;
+        }
+        if (locked) body.addView(note(activity, themed, R.string.site_view_category_locked));
+        body.addView(categoryList(activity, themed, siteKey, classes, locked, onChanged, refresh));
+        return body;
+    }
+
+    private static TextView section(Activity activity, Context themed, int textRes) {
+        TextView view = new TextView(themed);
+        TextViewCompat.setTextAppearance(view, R.style.TextAppearance_WebHTV_DialogBody);
+        view.setText(textRes);
+        int padding = Math.round(24 * activity.getResources().getDisplayMetrics().density);
+        view.setPadding(padding,
+                Math.round(12 * activity.getResources().getDisplayMetrics().density), padding, 0);
+        view.setFocusable(false);
+        view.setClickable(false);
+        return view;
+    }
+
+    private static TextView note(Activity activity, Context themed, int textRes) {
+        TextView view = new TextView(themed);
+        TextViewCompat.setTextAppearance(view, R.style.TextAppearance_WebHTV_DialogBody);
+        view.setText(textRes);
+        int padding = Math.round(24 * activity.getResources().getDisplayMetrics().density);
+        view.setPadding(padding, 0, padding,
+                Math.round(8 * activity.getResources().getDisplayMetrics().density));
+        view.setFocusable(false);
+        view.setClickable(false);
+        return view;
+    }
+
+    private static ListView defaultList(Activity activity, Context themed, String siteKey,
+                                        Runnable onChanged, Runnable refresh) {
+        String[] items = activity.getResources().getStringArray(R.array.select_site_view);
+        ListView list = newList(themed, items);
+        list.setItemChecked(SiteViewSetting.get(siteKey), true);
+        list.setOnItemClickListener((parent, view, position, id) -> {
+            if (position == SiteViewSetting.CUSTOM) {
+                showRatioInput(activity, R.string.site_view_custom,
+                        SiteViewSetting.getCustomText(siteKey), ratio -> {
+                            SiteViewSetting.putCustom(siteKey, ratio);
+                            if (onChanged != null) onChanged.run();
+                            refresh.run();
+                        });
+                return;
+            }
+            SiteViewSetting.put(siteKey, position);
+            if (onChanged != null) onChanged.run();
+            refresh.run();
+        });
+        sizeToRows(list, Integer.MAX_VALUE);
+        return list;
+    }
+
+    private static ListView categoryList(Activity activity, Context themed, String siteKey,
+                                         List<Class> classes, boolean locked,
+                                         Runnable onChanged, Runnable refresh) {
+        String inherit = activity.getString(R.string.site_view_category_inherit);
+        String[] shapes = activity.getResources().getStringArray(R.array.select_site_view);
+        String[] labels = new String[classes.size()];
+        for (int i = 0; i < classes.size(); i++) {
+            Class item = classes.get(i);
+            int choice = SiteViewSetting.getCategory(siteKey, item.getTypeId());
+            labels[i] = nameOf(item) + " · " + (choice == SiteViewSetting.INHERIT ? inherit : shapes[choice]);
+        }
+        ListView list = newList(themed, labels);
+        // 随源是总开关：这时每个分类都是随源，列表整体置灰、点了也不响应。
+        list.setEnabled(!locked);
+        list.setAlpha(locked ? 0.5f : 1f);
+        if (!locked) {
+            list.setOnItemClickListener((parent, view, position, id) ->
+                    showCategoryOptions(activity, siteKey, classes.get(position), onChanged, refresh));
+        }
+        sizeToRows(list, MAX_CATEGORY_ROWS);
+        return list;
+    }
+
+    private static ListView newList(Context themed, String[] labels) {
+        ListView list = new ListView(themed);
+        list.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        list.setAdapter(new ArrayAdapter<>(themed,
+                androidx.appcompat.R.layout.select_dialog_singlechoice_material, labels));
+        list.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
+        // 行内自带左侧圆点与左右留白，不需要列表分隔线。
+        list.setDivider(null);
+        return list;
+    }
+
+    /** 列表高度按行数固定：放在自定义面板里没有父级列表替它撑高。 */
+    private static void sizeToRows(ListView list, int maxRows) {
+        ListAdapter adapter = list.getAdapter();
+        if (adapter == null || adapter.getCount() == 0) return;
+        View probe = adapter.getView(0, null, list);
+        probe.measure(View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        int rowHeight = Math.max(1, probe.getMeasuredHeight());
+        int rows = Math.min(adapter.getCount(), maxRows);
+        ViewGroup.LayoutParams lp = list.getLayoutParams();
+        lp.height = rowHeight * rows;
+        list.setLayoutParams(lp);
+    }
+
+    /** 分类自己的选项：跟随默认，或与源默认相同的四档。 */
+    private static void showCategoryOptions(Activity activity, String siteKey, Class item,
+                                            Runnable onChanged, Runnable refresh) {
+        String[] shapes = activity.getResources().getStringArray(R.array.select_site_view);
+        String[] labels = new String[]{
+                activity.getString(R.string.site_view_category_inherit),
+                shapes[SiteViewSetting.PORTRAIT],
+                shapes[SiteViewSetting.LANDSCAPE],
+                shapes[SiteViewSetting.SQUARE],
+                shapes[SiteViewSetting.CUSTOM]};
+        int checked = SiteViewSetting.getCategory(siteKey, item.getTypeId());
+        // INHERIT(-1) 落在第 0 项；其余档位正好是 choice 本身（1~4）。
+        AlertDialog dialog = new WebHtvAlertDialogBuilder(activity, R.style.Theme_WebHTV_Dialog)
+                .setTitle(nameOf(item))
+                .setSingleChoiceItems(labels, Math.max(0, checked), (alert, which) -> {
+                    alert.dismiss();
+                    if (which == 0) {
+                        SiteViewSetting.putCategory(siteKey, item.getTypeId(), SiteViewSetting.INHERIT);
+                        if (onChanged != null) onChanged.run();
+                        refresh.run();
+                        return;
+                    }
+                    if (which == SiteViewSetting.CUSTOM) {
+                        showRatioInput(activity, R.string.site_view_custom,
+                                SiteViewSetting.getCategoryCustomText(siteKey, item.getTypeId()), ratio -> {
+                                    SiteViewSetting.putCustomCategory(siteKey, item.getTypeId(), ratio);
+                                    if (onChanged != null) onChanged.run();
+                                    refresh.run();
+                                });
+                        return;
+                    }
+                    SiteViewSetting.putCategory(siteKey, item.getTypeId(), which);
+                    if (onChanged != null) onChanged.run();
+                    refresh.run();
+                })
+                .setNegativeButton(R.string.dialog_negative, null)
+                .show();
+        LightDialog.apply(dialog);
+    }
+
+    private static void showRatioInput(Activity activity, int titleRes, String initial,
+                                       RatioCallback callback) {
         EditText input = new EditText(activity);
         input.setSingleLine(true);
         input.setTypeface(Typeface.MONOSPACE);
@@ -121,7 +311,7 @@ public final class SiteViewDialog {
                 | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         input.setKeyListener(DigitsKeyListener.getInstance("0123456789.:"));
         input.setHint(R.string.site_view_custom_hint);
-        input.setText(SiteViewSetting.getCustomText(siteKey));
+        input.setText(initial);
         input.setSelection(input.length());
 
         FrameLayout container = new FrameLayout(activity);
@@ -131,7 +321,7 @@ public final class SiteViewDialog {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         AlertDialog alert = new WebHtvAlertDialogBuilder(activity, R.style.Theme_WebHTV_Dialog)
-                .setTitle(R.string.site_view_custom)
+                .setTitle(titleRes)
                 .setView(container)
                 .setNegativeButton(R.string.dialog_negative, null)
                 .setPositiveButton(R.string.dialog_positive, null)
@@ -147,10 +337,44 @@ public final class SiteViewDialog {
                 input.requestFocus();
                 return;
             }
-            SiteViewSetting.putCustom(siteKey, ratio);
             alert.dismiss();
-            if (onChanged != null) onChanged.run();
+            callback.onRatio(ratio);
         });
         input.requestFocus();
+    }
+
+    /**
+     * 该源可用于单独设置的分类。
+     *
+     * <p>首选调用方传进来的类型表（首页结果里的 types，名字与标识最全）；没拿到时退回
+     * 源配置里勾选的分类名单，这时标识就是分类名本身。取不到标识的一律跳过，避免写进
+     * 无主的键。
+     */
+    private static List<Class> classesOf(String siteKey, @Nullable List<Class> categories) {
+        if (TextUtils.isEmpty(siteKey)) return Collections.emptyList();
+        List<Class> classes = new ArrayList<>();
+        if (categories != null) {
+            for (Class item : categories) {
+                if (item == null || TextUtils.isEmpty(item.getTypeId())) continue;
+                classes.add(item);
+            }
+        }
+        if (!classes.isEmpty()) return classes;
+        for (String name : VodConfig.get().getSite(siteKey).getCategories()) {
+            if (TextUtils.isEmpty(name)) continue;
+            Class item = new Class();
+            item.setTypeId(name);
+            item.setTypeName(name);
+            classes.add(item);
+        }
+        return classes;
+    }
+
+    private static String nameOf(Class item) {
+        return TextUtils.isEmpty(item.getTypeName()) ? item.getTypeId() : item.getTypeName();
+    }
+
+    private interface RatioCallback {
+        void onRatio(float ratio);
     }
 }

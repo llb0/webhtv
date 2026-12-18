@@ -322,7 +322,8 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         else if (item.getItemId() == R.id.download_manager) DownloadManagerActivity.start(requireActivity());
         else if (item.getItemId() == R.id.following) FollowingActivity.start(requireActivity(), null);
         else if (item.getItemId() == R.id.lab) LabActivity.start(requireActivity());
-        else if (item.getItemId() == R.id.view_setting) SiteViewDialog.show(requireActivity(), getHome().getKey(), RefreshEvent::home);
+        else if (item.getItemId() == R.id.view_setting)
+            SiteViewDialog.show(requireActivity(), getHome().getKey(), getResult().getTypes(), RefreshEvent::home);
         else if (item.getItemId() == R.id.web_home_fullscreen) onWebHomeFullscreen();
         else return false;
         return true;
