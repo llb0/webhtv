@@ -815,6 +815,31 @@ public class PlayerManager implements ParseCallback {
         return spec == null || spec.getHeaders() == null ? new HashMap<>() : spec.getHeaders();
     }
 
+    /**
+     * 当前阶段的播放地址。
+     *
+     * <p>解析 / 嗅探进行中 {@code spec.url} 还是空的，真正在跑的是交给 ParseJob 的那个播放页地址；
+     * 出结果之后才是可直接起播的直链。信息弹窗按阶段显示，解析期间才不会是一片空白。
+     */
+    public String getStageUrl() {
+        if (spec == null) return null;
+        if (parseActive) {
+            Result result = spec.getParseResult();
+            String stage = result == null ? "" : result.getUrl().v();
+            if (!TextUtils.isEmpty(stage)) return stage;
+        }
+        return spec.getUrl();
+    }
+
+    /** 与 {@link #getStageUrl()} 配套的请求头：解析阶段用播放页请求头，出结果后用实际起播请求头。 */
+    public Map<String, String> getStageHeaders() {
+        if (spec != null && parseActive) {
+            Result result = spec.getParseResult();
+            if (result != null && !result.getHeader().isEmpty()) return result.getHeader();
+        }
+        return getHeaders();
+    }
+
     public float getSpeed() {
         return userPlaybackSpeed;
     }

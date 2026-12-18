@@ -5056,7 +5056,15 @@ private void setupSeekPreview() {
     }
 
     private void onInfo() {
-        InfoDialog.create().title(mBinding.control.title.getText()).headers(player().getHeaders()).url(player().getUrl()).show(this);
+        PlayerManager current = player();
+        // 信息按钮在任何阶段都可打开：解析 / 嗅探中说清楚「现在在处理哪个地址」，
+        // 拿到直链后才是最终地址；连 playerContent 都还没回来时，只能报请求出去的那个播放页。
+        String url = current == null ? null : current.getStageUrl();
+        if (TextUtils.isEmpty(url)) url = playerContentEpisode;
+        InfoDialog.create().title(mBinding.control.title.getText())
+                .headers(current == null ? null : current.getStageHeaders())
+                .url(url)
+                .show(this);
     }
 
     private void onKeep() {
@@ -6986,7 +6994,8 @@ private void setupSeekPreview() {
         // 这一排本身是 HorizontalScrollView，竖屏窄也能横向滑动；小窗/内嵌（非全屏）保持隐藏。
         mBinding.control.action.getRoot().setVisibility(isFullscreen() || isFusionPlayerActionsDocked() ? View.VISIBLE : View.GONE);
         mBinding.control.right.lock.setVisibility(isFullscreen() ? View.VISIBLE : View.GONE);
-        mBinding.control.info.setVisibility(player().isEmpty() ? View.GONE : View.VISIBLE);
+        // 信息按钮常显：没拿到直链之前也要能看当前阶段的链接，不再依赖「已有播放地址」。
+        mBinding.control.info.setVisibility(View.VISIBLE);
         // 顶部投屏图标只根据全屏和播放状态显示。
         mBinding.control.cast.setVisibility(isFullscreen() && mHistory != null && !player().isEmpty() ? View.VISIBLE : View.GONE);
         mBinding.control.center.setVisibility(isLock() ? View.GONE : View.VISIBLE);

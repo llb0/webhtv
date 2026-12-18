@@ -1,5 +1,6 @@
 package com.fongmi.android.tv.web;
 
+import com.fongmi.android.tv.setting.SiteViewSetting;
 import com.fongmi.android.tv.bean.Filter;
 import com.fongmi.android.tv.bean.Episode;
 import com.fongmi.android.tv.bean.Flag;
@@ -788,7 +789,7 @@ public final class WebHomeVodContract {
             object.addProperty("actor", limited(value.getActor(), 2048));
             object.addProperty("content", limited(value.getContent(), 20_000));
             if (value.isAction()) object.addProperty("action", limited(value.getAction(), 4096));
-            object.add("style", style(value.getStyle(defaultStyle)));
+            object.add("style", style(SiteViewSetting.apply(site == null ? "" : site.getKey(), value.getStyle(defaultStyle))));
             if (!budget.add(array, object)) break;
         }
         return array;

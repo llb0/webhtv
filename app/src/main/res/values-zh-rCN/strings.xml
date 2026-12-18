@@ -1999,6 +1999,15 @@
         <item>追更页面</item>
         <item>站点注入</item>
     </string-array>
+    <string name="site_view">视图设置</string>
+
+    <string-array name="select_site_view">
+        <item>随源</item>
+        <item>竖图</item>
+        <item>横图</item>
+        <item>方图</item>
+    </string-array>
+
 
     <string-array name="select_search_ui">
         <item>横屏</item>

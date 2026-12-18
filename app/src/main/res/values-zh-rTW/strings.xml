@@ -2923,6 +2923,15 @@
         <item>追更頁面</item>
         <item>站點注入</item>
     </string-array>
+    <string name="site_view">視圖設置</string>
+
+    <string-array name="select_site_view">
+        <item>隨源</item>
+        <item>豎圖</item>
+        <item>橫圖</item>
+        <item>方圖</item>
+    </string-array>
+
     <string name="node_title">正在準備貓源</string>
     <string name="node_prepare">準備中…</string>
     <string name="node_hint">僅首次需要：Node 執行環境下載一次後即可重複使用。</string>

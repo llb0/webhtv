@@ -2051,6 +2051,15 @@
         <item>Following page</item>
         <item>Site injection</item>
     </string-array>
+    <string name="site_view">View style</string>
+
+    <string-array name="select_site_view">
+        <item>Follow source</item>
+        <item>Portrait</item>
+        <item>Landscape</item>
+        <item>Square</item>
+    </string-array>
+
 
     <string-array name="select_search_ui">
         <item>Landscape</item>
