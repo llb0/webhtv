@@ -2058,7 +2058,12 @@
         <item>Portrait</item>
         <item>Landscape</item>
         <item>Square</item>
+        <item>Custom</item>
     </string-array>
+    <string name="site_view_hint">Applies to this source only</string>
+    <string name="site_view_custom">Custom ratio</string>
+    <string name="site_view_custom_hint">x or x:y, e.g. 2 means 2:1</string>
+    <string name="site_view_custom_invalid">Enter a ratio like 2 or 2:1, between 0.1 and 4</string>
 
 
     <string-array name="select_search_ui">

@@ -2006,7 +2006,12 @@
         <item>竖图</item>
         <item>横图</item>
         <item>方图</item>
+        <item>自定义</item>
     </string-array>
+    <string name="site_view_hint">仅对当前源生效</string>
+    <string name="site_view_custom">自定义比例</string>
+    <string name="site_view_custom_hint">x 或 x:y，如 2 表示 2:1</string>
+    <string name="site_view_custom_invalid">请输入如 2 或 2:1 的比例，范围 0.1~4</string>
 
 
     <string-array name="select_search_ui">

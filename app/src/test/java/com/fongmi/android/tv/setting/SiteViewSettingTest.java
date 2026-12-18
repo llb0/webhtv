@@ -80,8 +80,54 @@ public class SiteViewSettingTest {
 
     @Test
     public void staleFollowSourceValueFromDiskIsIgnored() {
+        // 旧版本的存储是纯数字：Gson 读成字符串后仍要落进同一套编码。
         Prefers.put(KEY, "{\"siteA\":0,\"siteB\":2}");
         assertEquals(SiteViewSetting.FOLLOW_SOURCE, SiteViewSetting.get("siteA"));
         assertEquals(SiteViewSetting.LANDSCAPE, SiteViewSetting.get("siteB"));
+    }
+
+    @Test
+    public void customRatioIsStoredAndApplied() {
+        SiteViewSetting.putCustom("siteA", 2.35f);
+        assertEquals(SiteViewSetting.CUSTOM, SiteViewSetting.get("siteA"));
+        assertEquals(2.35f, SiteViewSetting.getRatio("siteA"), 0.001f);
+        assertEquals(2.35f, SiteViewSetting.apply("siteA", Style.rect()).getRatio(), 0.001f);
+        assertEquals("2.35", SiteViewSetting.getCustomText("siteA"));
+        SiteViewSetting.put("siteA", SiteViewSetting.FOLLOW_SOURCE);
+        assertFalse(Prefers.getPrefers().contains(KEY));
+    }
+
+    @Test
+    public void customRatioSurvivesThePlainChoiceWrite() {
+        SiteViewSetting.putCustom("siteA", 1.6f);
+        // 只选档不填值，不该抹掉已存的自定义比例。
+        SiteViewSetting.put("siteA", SiteViewSetting.CUSTOM);
+        assertEquals(1.6f, SiteViewSetting.getRatio("siteA"), 0.001f);
+    }
+
+    @Test
+    public void parseAcceptsRatioOrPlainNumber() {
+        assertEquals(2f, SiteViewSetting.parseRatio("2"), 0.0001f);
+        assertEquals(2f, SiteViewSetting.parseRatio("2:1"), 0.0001f);
+        assertEquals(16f / 9f, SiteViewSetting.parseRatio("16:9"), 0.0001f);
+        assertEquals(1.85f, SiteViewSetting.parseRatio("1.85"), 0.0001f);
+        assertEquals(1.33f, SiteViewSetting.parseRatio(" 1.33 "), 0.0001f);
+        assertEquals(0.1f, SiteViewSetting.parseRatio("1:10"), 0.0001f);
+        assertEquals(4f, SiteViewSetting.parseRatio("4"), 0.0001f);
+    }
+
+    @Test
+    public void parseRejectsMalformedOrOutOfRangeInput() {
+        assertEquals(0f, SiteViewSetting.parseRatio(""), 0.0001f);
+        assertEquals(0f, SiteViewSetting.parseRatio(null), 0.0001f);
+        assertEquals(0f, SiteViewSetting.parseRatio("abc"), 0.0001f);
+        assertEquals(0f, SiteViewSetting.parseRatio("2:3:4"), 0.0001f);
+        assertEquals(0f, SiteViewSetting.parseRatio("0"), 0.0001f);
+        assertEquals(0f, SiteViewSetting.parseRatio("2:0"), 0.0001f);
+        assertEquals(0f, SiteViewSetting.parseRatio("-2"), 0.0001f);
+        assertEquals(0f, SiteViewSetting.parseRatio("1.2.3"), 0.0001f);
+        // 超出 0.1~4 的取值按非法处理，不静默截到边界。
+        assertEquals(0f, SiteViewSetting.parseRatio("8:1"), 0.0001f);
+        assertEquals(0f, SiteViewSetting.parseRatio("1:20"), 0.0001f);
     }
 }

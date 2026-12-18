@@ -2930,7 +2930,12 @@
         <item>豎圖</item>
         <item>橫圖</item>
         <item>方圖</item>
+        <item>自訂</item>
     </string-array>
+    <string name="site_view_hint">僅對目前來源生效</string>
+    <string name="site_view_custom">自訂比例</string>
+    <string name="site_view_custom_hint">x 或 x:y，如 2 表示 2:1</string>
+    <string name="site_view_custom_invalid">請輸入如 2 或 2:1 的比例，範圍 0.1~4</string>
 
     <string name="node_title">正在準備貓源</string>
     <string name="node_prepare">準備中…</string>

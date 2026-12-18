@@ -612,6 +612,8 @@ private int mAudioBackgroundRandomNonce;
                                MediaMetadata metadata, long startPositionMs) {
         invalidateAutoDanmaku();
         mPendingPlayerResult = null;
+        // 新一次起播/换线：首帧标志必须归零，否则上一轮的画面会替这一轮收圈。
+        playbackFirstFrameRendered = false;
         String previousTrace = player() == null ? null : player().getPlaybackTraceId();
         super.startPlayer(key, result, useParse, timeout, metadata, startPositionMs);
         if (player() != null && !TextUtils.equals(previousTrace, player().getPlaybackTraceId())) updateAudioMiniPlayer();
@@ -659,6 +661,7 @@ private int mAudioBackgroundRandomNonce;
     private Runnable mSeekProgressFallback;
     private Runnable mSeekProgressCeiling;
     private boolean mSeekProgressPending;
+    private boolean playbackFirstFrameRendered;
     private long mSeekProgressStartedAtMs;
     private long mSeekProgressTargetMs = C.TIME_UNSET;
     private boolean mSeekProgressForward = true;
@@ -9409,7 +9412,10 @@ private void setupSeekPreview() {
 
     @Override
     protected void onFirstFrameRendered() {
+        playbackFirstFrameRendered = true;
         recordPlayHealth(true, "");
+        // 首帧到了才是真的能看见画面：这一步收圈，比 READY 早收一步也不晚。
+        if (canRevealPlaybackOnReady()) showPlaybackContent();
     }
 
     @Override
@@ -9435,7 +9441,7 @@ private void setupSeekPreview() {
                 // seek 窗口未关时不能因为一次 READY 读数就收圈：引擎在 seek 真正生效前
                 // 仍可能宣称 READY，那正是「拖拽后先卡画面」的那一帧。圈已由 onSeekStarted
                 // 亮起，这里不收它就仍在屏上，由最小可见计时器与网速 ticker 收尾。
-                if (canHideSeekProgress()) showPlaybackContent();
+                if (canRevealPlaybackOnReady()) showPlaybackContent();
                 if (mPendingKaraokeResult == null) mKaraokeResultShown = false;
                 // 起播不卡之后就在后台把缩略图抽出来（先抽片头应急段），不必等第一次快进
                 TrickplayStore.setPlayerBusy(false);
@@ -9596,9 +9602,28 @@ private void setupSeekPreview() {
         if (mBinding.progress.getRoot().getVisibility() != View.VISIBLE) return;
         if (service() == null || player() == null || player().isReleased() || player().isEmpty()) return;
         if (!isOwner()) return;
-        if (!canHideSeekProgress()) return;
         if (player().getPlaybackState() != Player.STATE_READY) return;
+        if (!canRevealPlaybackOnReady()) return;
         showPlaybackContent();
+    }
+
+    /**
+     * READY 能不能收圈，要按「画面是否真的出来了」判。
+     *
+     * <p>{@code STATE_READY} 只说明引擎认为时间线可播：HLS 的 manifest 解析完就会 READY，
+     * 此时首个分片可能还在路上，首帧没渲染。旧判据只看 READY 就收圈，于是出现「圈转一下
+     * 就消失、画面还是黑的，一直空等到 20~60 秒的缓冲停滞看门狗超时才弹错」。
+     *
+     * <p>这里要求三者之一成立：已经渲染过首帧；播放头真的动了；或者引擎已经不在取数据
+     * 且处于暂停（没有画面可出，圈挂在那儿没有意义）。只要还在 loading 就继续转圈。
+     */
+    private boolean canRevealPlaybackOnReady() {
+        if (!canHideSeekProgress()) return false;
+        if (playbackFirstFrameRendered) return true;
+        PlayerManager current = service() == null ? null : player();
+        if (current == null || current.isReleased() || current.isEmpty()) return false;
+        if (current.isLoading()) return false;
+        return current.getPosition() > 0 || !current.isPlaying();
     }
 
     @Override

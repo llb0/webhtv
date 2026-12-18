@@ -104,7 +104,7 @@
 
             <item
                 android:id="@+id/view_setting"
-                android:icon="@drawable/ic_site_grid"
+                android:icon="@drawable/ic_popup_view_setting"
                 android:title="@string/site_view" />
         </menu>
     </item>
