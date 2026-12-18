@@ -10974,6 +10974,8 @@ public class TmdbDetailActivity extends PlaybackActivity implements TrackDialog.
     private void enterInlineFullscreen() {
         if (inlineFullscreen || inlinePiPLayout || isInPictureInPictureMode()) return;
         inlineFullscreen = true;
+        // 屏显是否常驻跟着这个状态走，形态变化不回调 OSD，补一次立即重绘。
+        if (inlineOsd != null) inlineOsd.refresh();
         // 进全屏后插件入口要整批消失：先重算再继续铺布局，避免芯片在全屏布局上闪一帧。
         refreshPluginEntrances();
         updateDetailThemeButtonVisibility();
@@ -11255,6 +11257,8 @@ public class TmdbDetailActivity extends PlaybackActivity implements TrackDialog.
         boolean suppressDisplay = suppressInlineDisplayForLeanbackFusionExit();
         prepareInlinePlayerTransition();
         inlineFullscreen = false;
+        // 退回小窗后屏显要立刻收掉，不能等下一拍。
+        if (inlineOsd != null) inlineOsd.refresh();
         // 退全屏后把插件入口装回来。必须在 inlineFullscreen 置回 false 之后调，否则
         // attach 仍会认为处于沉浸态而继续不挂。
         refreshPluginEntrances();

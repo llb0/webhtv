@@ -10214,6 +10214,9 @@ private boolean runtimeHasSourceBundle;
         PlayerButtonSetting.apply(mBinding.control.action.fullscreen, PlayerButtonSetting.FULLSCREEN, !fullscreen);
         mBinding.control.action.fullscreen.setText(R.string.play_fullscreen);
         applyActionButtonVisibility();
+        // 屏显是否常驻取决于是不是全屏，这个状态变化没有回调能通知 OSD，
+        // 这里补一次立即重绘，避免进/退全屏后要等下一拍（或手动开关控制栏）才生效。
+        if (mOsd != null) mOsd.refresh();
     }
 
     private void initTmdbMode() {

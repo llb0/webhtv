@@ -10152,6 +10152,8 @@ private void checkOrientation() {
         Util.toggleFullscreen(this, this.fullscreen = fullscreen);
         updateFusionThemeButtonVisibility();
         notifyPluginFullscreen();
+        // 屏显常驻与否跟着这个状态走，但形态变化不会回调 OSD，这里补一次立即重绘。
+        if (mOsd != null) mOsd.refresh();
     }
 
     /**
