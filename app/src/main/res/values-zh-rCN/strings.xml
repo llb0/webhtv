@@ -177,6 +177,8 @@
     <string name="parse">解析</string>
     <string name="parse_god">超级解析</string>
     <string name="parse_from">解析来自：<xliff:g name="name">%s</xliff:g></string>
+    <string name="play_sniffing">嗅探中…</string>
+    <string name="play_parsing">解析中…</string>
 
     <!-- Push -->
     <string name="push">推送</string>
@@ -1747,6 +1749,7 @@
     <string name="error_play_next">已经是最后一集了！</string>
     <string name="error_play_prev">已经是第一集了！</string>
     <string name="error_play_parse">播放地址解析失败</string>
+    <string name="error_play_sniff">嗅探失败</string>
     <string name="error_play_drm">此设备不支持所需的 DRM scheme</string>
     <string name="error_play_url">播放地址加载失败</string>
     <string name="error_play_mpv_hls_unsupported">MPV 播放此 HLS 失败，请手动切换播放器或更换线路</string>

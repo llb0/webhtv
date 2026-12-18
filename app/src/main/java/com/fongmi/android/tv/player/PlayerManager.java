@@ -259,6 +259,15 @@ public class PlayerManager implements ParseCallback {
     private PlayerEngine engine;
     private VideoSize videoSize;
     private ParseJob parseJob;
+    /**
+     * 是否有一次解析/嗅探正在进行，以及它是不是 WebView 嗅探。
+     *
+     * <p>加载圈靠这两个状态决定下方那一行显示什么：直链加载显示网速，
+     * 嗅探/解析阶段显示「嗅探中 / 解析中」，否则两种加载在界面上完全一样。
+     * 由 {@link #startParseJob} 置位，成功/失败/停止解析时清位。
+     */
+    private volatile boolean parseActive;
+    private volatile boolean parseSniffing;
     private PlaySpec spec;
     private ProxyStreamRegistration multiThreadProxyRegistration;
     private Player player;
@@ -701,6 +710,16 @@ public class PlayerManager implements ParseCallback {
 
     public String getUrl() {
         return spec != null ? spec.getUrl() : null;
+    }
+
+    /** 是否有一次解析/嗅探尚未出结果。供加载圈区分「直链起播」与「嗅探/解析」。 */
+    public boolean isParsingContent() {
+        return parseActive;
+    }
+
+    /** 当前这次解析是不是 WebView 嗅探（type 0），不是则走解析接口。 */
+    public boolean isSniffingContent() {
+        return parseActive && parseSniffing;
     }
 
     public String getKey() {
@@ -2466,7 +2485,7 @@ public void resetTrack(int type) {
             spec = PlaySpec.fromParse(result, key, metadata, useParse);
             bindPlaybackTrace();
             if (SpiderDebug.isEnabled()) SpiderDebug.log("player", "switch decode fresh parse decode=%d position=%d useParse=%s spec=%s", next, position, useParse, debugSpec());
-            parseJob = ParseJob.create(this).start(result, useParse);
+            startParseJob(result, useParse);
         } else {
             spec = PlaySpec.from(result, key, metadata);
             bindPlaybackTrace();
@@ -2600,7 +2619,7 @@ public void resetTrack(int type) {
             spec = PlaySpec.fromParse(result, key, metadata, useParse);
             bindPlaybackTrace();
             if (SpiderDebug.isEnabled()) SpiderDebug.log("player", "switch player fresh parse type=%d position=%d useParse=%s spec=%s", type, position, useParse, debugSpec());
-            parseJob = ParseJob.create(this).start(result, useParse);
+            startParseJob(result, useParse);
         } else {
             spec = PlaySpec.from(result, key, metadata);
             bindPlaybackTrace();
@@ -6654,12 +6673,29 @@ public void resetTrack(int type) {
         resetPlayerFallback();
         hardDecodeSwitchRetryArmed = false;
         softDecodeFallbackAttempted = false;
-        parseJob = ParseJob.create(this).start(result, useParse);
+        startParseJob(result, useParse);
     }
 
     private void stopParse() {
         if (parseJob != null) parseJob.stop();
         parseJob = null;
+        parseActive = false;
+        parseSniffing = false;
+    }
+
+    /**
+     * 统一的解析/嗅探入口：把 job 启动与「加载圈提示」状态绑在一起。
+     *
+     * <p>{@link ParseJob} 在 start() 里才决定走 WebView 嗅探还是解析接口，
+     * 因此先启动再读 {@link ParseJob#isSniffing()}，保证界面状态与真正执行的路径一致。
+     */
+    private void startParseJob(Result result, boolean useParse) {
+        stopParse();
+        ParseJob job = ParseJob.create(this);
+        parseJob = job.start(result, useParse);
+        parseSniffing = job.isSniffing();
+        // 放在 start 之后：万一启动就抛异常，这里保持 false，不会把加载圈永远钉在「嗅探中」。
+        parseActive = true;
     }
 
     private boolean reparseForPlayerSwitch(long position, float speed, boolean repeat) {
@@ -6681,7 +6717,7 @@ public void resetTrack(int type) {
             spec = PlaySpec.fromParse(result, key, metadata, useParse);
             bindPlaybackTrace();
             if (SpiderDebug.isEnabled()) SpiderDebug.log("player", "switch player reparse type=%d position=%d useParse=%s spec=%s", playerType, position, useParse, debugSpec());
-            parseJob = ParseJob.create(this).start(result, useParse);
+            startParseJob(result, useParse);
         } else {
             refreshDirectForPlayerSwitch(result, key, metadata);
         }
@@ -6747,7 +6783,7 @@ public void resetTrack(int type) {
         if (result.needParse()) {
             spec = PlaySpec.fromParse(result, key, metadata, false);
             bindPlaybackTrace();
-            parseJob = ParseJob.create(this).start(result, false);
+            startParseJob(result, false);
             return;
         }
         spec = PlaySpec.from(result, key, metadata);
@@ -7890,6 +7926,8 @@ public void resetTrack(int type) {
 
     @Override
     public void onParseSuccess(Map<String, String> headers, String url, String from) {
+        parseActive = false;
+        parseSniffing = false;
         if (!TextUtils.isEmpty(from)) Notify.show(ResUtil.getString(R.string.parse_from, from));
         playbackTrace.mark(PlaybackTrace.Stage.PARSE_COMPLETE, "headers=" + (headers == null ? 0 : headers.size()));
         PlaybackTrace.log("player", playbackTrace.current(), "parseSuccess from=%s url=%s headers=%s", from, summarizeUrl(url), headers == null ? 0 : headers.size());
@@ -7903,14 +7941,20 @@ public void resetTrack(int type) {
 
     @Override
     public void onParseError() {
-        recordParseHealth(false, ResUtil.getString(R.string.error_play_parse));
+        // 嗅探和解析接口失败要给不同的说法：嗅探是「打开播放页没抓到流」，
+        // 解析接口失败是「接口没给地址」，混成一句「播放地址解析失败」看不出卡在哪一步。
+        boolean sniffing = parseSniffing;
+        String error = ResUtil.getString(sniffing ? R.string.error_play_sniff : R.string.error_play_parse);
+        parseActive = false;
+        parseSniffing = false;
+        recordParseHealth(false, error);
         if (pendingIjkRuntimeFallbackReparse) {
             ijkRuntimeProfileController.onSwitchStartFailed(
                     playbackAutoSession, System.currentTimeMillis());
             publishIjkRuntimeSwitchStartFailure("reparse-failed");
         }
         clearPendingSwitchRestore();
-        callback.onError(ResUtil.getString(R.string.error_play_parse));
+        callback.onError(error);
     }
 
     private void recordParseHealth(boolean success, String error) {

@@ -179,6 +179,8 @@
     <string name="parse">Parse</string>
     <string name="parse_god">Super</string>
     <string name="parse_from">Parse from: <xliff:g name="name">%s</xliff:g></string>
+    <string name="play_sniffing">Sniffing…</string>
+    <string name="play_parsing">Parsing…</string>
 
     <!-- Push -->
     <string name="push">Push</string>
@@ -1794,6 +1796,7 @@
     <string name="error_play_next">It\'s the last episode!</string>
     <string name="error_play_prev">It\'s the first episode!</string>
     <string name="error_play_parse">Unable to parse url</string>
+    <string name="error_play_sniff">Unable to sniff media url</string>
     <string name="error_play_drm">This device does not support the required DRM scheme</string>
     <string name="error_play_url">Unable to load url</string>
     <string name="error_play_mpv_hls_unsupported">MPV failed to play this HLS stream. Switch player manually or choose another line.</string>

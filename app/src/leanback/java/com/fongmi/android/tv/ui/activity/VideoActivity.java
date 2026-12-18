@@ -12740,9 +12740,27 @@ public void onLutSelected(LutPreset preset) {
     }
 
     private void setTraffic() {
-        Traffic.setSpeed(mBinding.progress.traffic, service() == null ? null : player());
+        if (!showParseLoadTip()) Traffic.setSpeed(mBinding.progress.traffic, service() == null ? null : player());
         hidePlaybackProgressIfStale();
         App.post(mR3, 1000);
+    }
+
+    /**
+     * 解析/嗅探阶段的加载提示：把加载圈下方那一行从网速换成「嗅探中…/解析中…」。
+     *
+     * <p>直链起播和嗅探在界面上本来都只是一个转圈，看不出在等什么；
+     * 这里按 {@link PlayerManager#isParsingContent()} 与 {@link PlayerManager#isSniffingContent()}
+     * 决定是否接管这一行，返回 true 时调用方就不要再去写网速。解析出结果后状态会被清掉，
+     * 下一拍自然回到网速读数。
+     */
+    private boolean showParseLoadTip() {
+        PlayerManager manager = service() == null ? null : player();
+        if (manager == null || !manager.isParsingContent()) return false;
+        TextView view = mBinding.progress.traffic;
+        String text = getString(manager.isSniffingContent() ? R.string.play_sniffing : R.string.play_parsing);
+        if (!TextUtils.equals(view.getText(), text)) view.setText(text);
+        if (view.getVisibility() != View.VISIBLE) view.setVisibility(View.VISIBLE);
+        return true;
     }
 
 private void refreshLyrics() {

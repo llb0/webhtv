@@ -168,7 +168,8 @@ public class PlayerOsdController {
         }
         // 即使用户关闭所有 OSD，控制栏显示时也需要强制显示标题/分辨率/时间
         // 所以不能在 !isOsdEnabled() 时直接 return
-        if (!PlayerSetting.isOsdEnabled() && !controlsVisible) {
+        // 常驻屏显只属于全屏播放：预览小窗（详情页内嵌、嵌入直播、PiP）里没有它的位置。
+        if ((!PlayerSetting.isOsdEnabled() || !source.isFullscreen()) && !controlsVisible) {
             root.setVisibility(View.GONE);
             return;
         }
@@ -309,8 +310,9 @@ public class PlayerOsdController {
             return true;
         }
 
-        // 控制栏隐藏时，若用户关闭所有 OSD 屏显，停止刷新并隐藏
-        boolean enabled = PlayerSetting.isOsdEnabled();
+        // 控制栏隐藏时，若用户关闭所有 OSD 屏显，停止刷新并隐藏；
+        // 屏显设置只对全屏播放有效：预览小窗（详情页内嵌、嵌入直播、PiP）一律不画常驻屏显。
+        boolean enabled = PlayerSetting.isOsdEnabled() && source.isFullscreen();
         if (!enabled) {
             stopDiagnosticsSampling();
             root.setVisibility(View.GONE);
