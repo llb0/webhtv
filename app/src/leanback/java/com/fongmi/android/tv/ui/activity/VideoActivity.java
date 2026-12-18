@@ -201,6 +201,7 @@ import com.fongmi.android.tv.utils.EpisodeTitleFormatter;
 import com.fongmi.android.tv.utils.FileChooser;
 import com.fongmi.android.tv.utils.ImgUtil;
 import com.fongmi.android.tv.utils.KeyUtil;
+import com.fongmi.android.tv.utils.PictureUtil;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.PiP;
 import com.fongmi.android.tv.utils.PushParser;
@@ -742,6 +743,11 @@ private boolean runtimeHasSourceBundle;
     private String playHealthKey;
     private long detailStartTime;
     private long playerStartTime;
+    private com.fongmi.android.tv.ui.custom.PictureView mPictureView;
+    private String mPictureUrl = "";
+    private Map<String, String> mPictureHeaders;
+    private int mPictureIndex;
+    private int mPictureTotal = 1;
     /** 点缩略图刚跳过的目标点，用于 0.9 秒后复核补跳。 */
     private long previewCommitTarget = C.TIME_UNSET;
     private boolean tmdbHistoryResumePending;
@@ -4386,6 +4392,8 @@ private boolean runtimeHasSourceBundle;
         }
         if (isFinishing() || isDestroyed()) return;
         SpiderDebug.log("video-flow", "player finish cost=%dms useParse=%s multi=%s msg=%s", System.currentTimeMillis() - playerStartTime, result.shouldUseParse(), result.getUrl().isMulti(), result.getMsg());
+        // 图集线路：预览窗显示图片，不建播放器；确认键进全屏看图
+        if (applyPicturePlayback(result)) return;
         // C111: same gate as setDetail(Result) — setPlayer() writes mQualityAdapter before any other guard.
         if (service() == null || mQualityAdapter == null) {
             mPendingPlayer = result;
@@ -4454,6 +4462,70 @@ private boolean runtimeHasSourceBundle;
         SpiderDebug.log("video-flow", "startPlayer return cost=%dms sincePlayerStart=%dms", System.currentTimeMillis() - start, System.currentTimeMillis() - playerStartTime);
         subtitlePlaybackSession.onPlaybackStarted(this, result);
         searchAutoDanmaku(result, danmakuManager, beforeTrace);
+    }
+
+    /**
+     * 图集线路接管（见 {@link PictureUtil}）：预览窗只显示一张图，不再把「一集一张图」当成 15 秒的剧集播放。
+     *
+     * @return true 表示本结果已由图片链路接管，调用方不要再起播
+     */
+    private boolean applyPicturePlayback(Result result) {
+        if (!PictureUtil.isPicture(result)) {
+            exitPictureMode();
+            return false;
+        }
+        Flag flag = getFlag();
+        List<Episode> episodes = flag == null ? null : flag.getEpisodes();
+        int index = episodes == null ? -1 : getSelectedEpisodePosition(episodes);
+        String url = PictureUtil.stripHeaders(result.getUrl().v());
+        String name = index >= 0 && episodes != null && index < episodes.size() ? episodes.get(index).getDisplayName() : "";
+        mPictureUrl = url;
+        mPictureHeaders = new HashMap<>(result.getHeader());
+        mPictureIndex = Math.max(index, 0);
+        mPictureTotal = episodes == null ? 1 : episodes.size();
+        mPlaybackRequestActive = false;
+        mPlaybackPlayerStarted = false;
+        hideProgress();
+        stopPlayback();
+        enterPictureMode(url, mPictureHeaders, name, mPictureIndex, mPictureTotal);
+        SpiderDebug.log("video-flow", "picture mode index=%d/%d url=%s", mPictureIndex + 1, mPictureTotal, url);
+        return true;
+    }
+
+    private void enterPictureMode(String url, Map<String, String> headers, String name, int index, int total) {
+        if (mPictureView == null) {
+            mPictureView = new com.fongmi.android.tv.ui.custom.PictureView(this);
+            mPictureView.setLayoutParams(new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            mBinding.video.addView(mPictureView);
+        }
+        mPictureView.setVisibility(View.VISIBLE);
+        mBinding.exo.setVisibility(View.INVISIBLE);
+        mBinding.widget.setVisibility(View.INVISIBLE);
+        mBinding.control.setVisibility(View.GONE);
+        mBinding.progress.setVisibility(View.GONE);
+        mBinding.osd.setVisibility(View.GONE);
+        mPictureView.bind(url, headers, name, index, total);
+        mBinding.video.requestFocus();
+    }
+
+    /** 回到视频链路（换到视频集/换线路）时撤掉图片层。 */
+    private void exitPictureMode() {
+        if (mPictureView == null || mPictureView.getVisibility() != View.VISIBLE) return;
+        mPictureView.setVisibility(View.GONE);
+        mBinding.exo.setVisibility(View.VISIBLE);
+        mBinding.widget.setVisibility(View.VISIBLE);
+        mPictureUrl = "";
+    }
+
+    private boolean isPictureMode() {
+        return mPictureView != null && mPictureView.getVisibility() == View.VISIBLE && !TextUtils.isEmpty(mPictureUrl);
+    }
+
+    private void openPictureFullscreen() {
+        if (!isPictureMode()) return;
+        Flag flag = getFlag();
+        List<Episode> episodes = flag == null ? null : flag.getEpisodes();
+        PictureViewerActivity.start(this, getKey(), flag == null ? "" : flag.getFlag(), mHistory == null ? "" : mHistory.getVodName(), episodes, mPictureIndex, mPictureUrl, mPictureHeaders);
     }
 
     private boolean redirectToContentHandler(Result result) {
@@ -6145,6 +6217,10 @@ private boolean runtimeHasSourceBundle;
 
     private void onVideo() {
         if (isFullscreen()) return;
+        if (isPictureMode()) {
+            openPictureFullscreen();
+            return;
+        }
         // 手动播放模式（关闭「点播自动播放」）：播放器上的确认键一次完成「全屏 + 起播」，
         // 与详情页“继续播放”按钮的语义一致 —— 用户不必先全屏、再按一次 OK 才看到画面。
         // 自动播放开启时保持原行为：只进全屏，起播由播放器自身负责。
@@ -7339,6 +7415,7 @@ private boolean runtimeHasSourceBundle;
         // 手动模式下详情页会先 prepare（播放器非空但没播），用 isEmpty 会把封面误判成该隐藏。
         boolean show = isManualPlaybackMode()
                 && !mAudioStageVisible
+                && !isPictureMode()
                 && !mManualPlaybackStarted;
         mBinding.videoCover.setVisibility(show ? View.VISIBLE : View.GONE);
         if (!show) return;

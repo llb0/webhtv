@@ -218,6 +218,7 @@ import com.fongmi.android.tv.utils.ImgUtil;
 import com.fongmi.android.tv.utils.EpisodeHistoryTitleResolver;
 import com.fongmi.android.tv.utils.EpisodeTitleFormatter;
 import com.fongmi.android.tv.utils.Formatters;
+import com.fongmi.android.tv.utils.PictureUtil;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.PermissionUtil;
 import com.fongmi.android.tv.utils.PiP;
@@ -691,6 +692,12 @@ private int mAudioBackgroundRandomNonce;
     private int followingUiGeneration;
     private boolean followingActionPending;
     private long playerStartTime;
+    private com.fongmi.android.tv.ui.custom.PictureView mPictureView;
+    private List<Episode> mPictureEpisodes;
+    private String mPictureUrl = "";
+    private Map<String, String> mPictureHeaders;
+    private int mPictureIndex;
+    private int mPictureTotal = 1;
     /** 点缩略图刚跳过的目标点，用于 0.9 秒后复核补跳。 */
     private long previewCommitTarget = C.TIME_UNSET;
     private boolean tmdbHistoryResumePending;
@@ -4343,6 +4350,8 @@ private void setupSeekPreview() {
             return;
         }
         SpiderDebug.log("video-flow", "player finish cost=%dms useParse=%s multi=%s msg=%s", System.currentTimeMillis() - playerStartTime, result.shouldUseParse(), result.getUrl().isMulti(), result.getMsg());
+        // 图集线路：小窗显示图片，不建播放器；点小窗进全屏看图
+        if (applyPicturePlayback(result)) return;
         if (result == mAppliedPlayerResult && !player().isEmpty()) return;
         mAppliedPlayerResult = result;
         VodPlaybackController.applyPlaybackDetails(result, this::updatePlaybackDetails);
@@ -4378,6 +4387,67 @@ private void setupSeekPreview() {
         startPlayer(getPlaybackKey(), result, isUseParse(), getSite().getTimeout(), buildMetadata(), mInitialPlaybackPosition);
         subtitlePlaybackSession.onPlaybackStarted(this, result);
         searchAutoDanmaku(result, danmakuManager, beforeTrace);
+    }
+
+    /**
+     * 图集线路接管（见 {@link com.fongmi.android.tv.utils.PictureUtil}）。
+     *
+     * <p>一条「图集」线路的每一集就是一张图，交给播放器会变成「N 集、每集 15 秒」的假剧集：
+     * 加载圈、进度条、网速、「准备播放：图1」、「已经是最后一集了」全会串味。
+     * 这里改成在小窗里显示这张图，点小窗进全屏看图页。
+     *
+     * @return true 表示本结果已由图片链路接管，调用方不要再起播
+     */
+    private boolean applyPicturePlayback(Result result) {
+        if (!PictureUtil.isPicture(result)) {
+            exitPictureMode();
+            return false;
+        }
+        List<Episode> episodes = getCurrentEpisodeItems();
+        if (episodes == null || episodes.isEmpty()) episodes = getFlag() == null ? List.of() : getFlag().getEpisodes();
+        mPictureEpisodes = episodes;
+        int index = getSelectedEpisodePosition(episodes);
+        String url = PictureUtil.stripHeaders(result.getUrl().v());
+        String name = index >= 0 && index < episodes.size() ? episodes.get(index).getDisplayName() : "";
+        mPictureUrl = url;
+        mPictureHeaders = new HashMap<>(result.getHeader());
+        mPictureIndex = Math.max(index, 0);
+        mPictureTotal = Math.max(episodes.size(), 1);
+        mBinding.swipeLayout.setRefreshing(false);
+        stopPlayback();
+        enterPictureMode(url, mPictureHeaders, name, mPictureIndex, mPictureTotal);
+        SpiderDebug.log("video-flow", "picture mode index=%d/%d url=%s", mPictureIndex + 1, mPictureTotal, url);
+        return true;
+    }
+
+    private void enterPictureMode(String url, Map<String, String> headers, String name, int index, int total) {
+        if (mPictureView == null) {
+            mPictureView = new com.fongmi.android.tv.ui.custom.PictureView(this);
+            mPictureView.setLayoutParams(new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            mPictureView.setOnClickListener(v -> openPictureFullscreen());
+            mBinding.video.addView(mPictureView);
+        }
+        mPictureView.setVisibility(View.VISIBLE);
+        mBinding.exo.setVisibility(View.INVISIBLE);
+        mBinding.widget.setVisibility(View.INVISIBLE);
+        mBinding.control.setVisibility(View.GONE);
+        mBinding.progress.setVisibility(View.GONE);
+        mBinding.osd.setVisibility(View.GONE);
+        mPictureView.bind(url, headers, name, index, total);
+    }
+
+    /** 回到视频链路（换到视频集/换线路）时撤掉图片层，恢复播放器相关视图。 */
+    private void exitPictureMode() {
+        if (mPictureView == null || mPictureView.getVisibility() != View.VISIBLE) return;
+        mPictureView.setVisibility(View.GONE);
+        mBinding.exo.setVisibility(View.VISIBLE);
+        mBinding.widget.setVisibility(View.VISIBLE);
+        mPictureUrl = "";
+    }
+
+    private void openPictureFullscreen() {
+        if (TextUtils.isEmpty(mPictureUrl)) return;
+        PictureViewerActivity.start(this, getKey(), getFlag() == null ? "" : getFlag().getFlag(), mHistory == null ? "" : mHistory.getVodName(), mPictureEpisodes, mPictureIndex, mPictureUrl, mPictureHeaders);
     }
 
     private boolean redirectToAudioIfNeeded(Result result) {
