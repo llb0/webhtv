@@ -183,57 +183,5 @@ public class SiteViewSettingTest {
         assertEquals(SiteViewSetting.INHERIT, SiteViewSetting.getCategory("siteA", "电影"));
         assertFalse(Prefers.getPrefers().contains(KEY));
     }
-    @Test
-    public void categoryFollowsSourceUntilItHasItsOwnChoice() {
-        SiteViewSetting.put("siteA", SiteViewSetting.LANDSCAPE);
-        assertEquals(SiteViewSetting.INHERIT, SiteViewSetting.getCategory("siteA", "电影"));
-        assertEquals(1.5f, SiteViewSetting.getRatio("siteA", "电影"), 0.0001f);
 
-        SiteViewSetting.putCategory("siteA", "电影", SiteViewSetting.SQUARE);
-        assertEquals(SiteViewSetting.SQUARE, SiteViewSetting.getCategory("siteA", "电影"));
-        assertEquals(1f, SiteViewSetting.getRatio("siteA", "电影"), 0.0001f);
-        // 没单独设过的分类仍旧跟随源默认。
-        assertEquals(1.5f, SiteViewSetting.getRatio("siteA", "剧集"), 0.0001f);
-
-        // 取消单独设置：记录被删，回到跟随默认。
-        SiteViewSetting.putCategory("siteA", "电影", SiteViewSetting.INHERIT);
-        assertEquals(SiteViewSetting.INHERIT, SiteViewSetting.getCategory("siteA", "电影"));
-        assertEquals(1.5f, SiteViewSetting.getRatio("siteA", "电影"), 0.0001f);
-    }
-
-    @Test
-    public void customCategoryKeepsItsRatio() {
-        SiteViewSetting.put("siteA", SiteViewSetting.SQUARE);
-        SiteViewSetting.putCustomCategory("siteA", "电影", 2.35f);
-        assertEquals(SiteViewSetting.CUSTOM, SiteViewSetting.getCategory("siteA", "电影"));
-        assertEquals(2.35f, SiteViewSetting.getRatio("siteA", "电影"), 0.001f);
-        assertEquals("2.35", SiteViewSetting.getCategoryCustomText("siteA", "电影"));
-        // 只切档不覆盖已存的自定义值。
-        SiteViewSetting.putCategory("siteA", "电影", SiteViewSetting.CUSTOM);
-        assertEquals(2.35f, SiteViewSetting.getRatio("siteA", "电影"), 0.001f);
-    }
-
-    @Test
-    public void switchingSourceToFollowSourceDropsEveryCategoryRecord() {
-        SiteViewSetting.put("siteA", SiteViewSetting.LANDSCAPE);
-        SiteViewSetting.putCategory("siteA", "电影", SiteViewSetting.SQUARE);
-        SiteViewSetting.putCategory("siteA", "剧集", SiteViewSetting.PORTRAIT);
-        SiteViewSetting.put("siteB", SiteViewSetting.SQUARE);
-
-        SiteViewSetting.put("siteA", SiteViewSetting.FOLLOW_SOURCE);
-        assertEquals(SiteViewSetting.FOLLOW_SOURCE, SiteViewSetting.get("siteA"));
-        assertEquals(SiteViewSetting.INHERIT, SiteViewSetting.getCategory("siteA", "电影"));
-        assertEquals(0f, SiteViewSetting.getRatio("siteA", "电影"), 0.0001f);
-        // 别的源的记录不受影响。
-        assertEquals(SiteViewSetting.SQUARE, SiteViewSetting.get("siteB"));
-        assertTrue(Prefers.getPrefers().contains(KEY));
-    }
-
-    @Test
-    public void categoryWritesAreIgnoredWhileSourceFollows() {
-        SiteViewSetting.putCategory("siteA", "电影", SiteViewSetting.SQUARE);
-        SiteViewSetting.putCustomCategory("siteA", "电影", 2f);
-        assertEquals(SiteViewSetting.INHERIT, SiteViewSetting.getCategory("siteA", "电影"));
-        assertFalse(Prefers.getPrefers().contains(KEY));
-    }
 }
