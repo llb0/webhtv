@@ -704,9 +704,19 @@ public class PlayerManager implements ParseCallback {
         return player.isPlaying();
     }
 
-    /** 用户是否让它播（暂停/预览位为 false）。首帧判据用它区分「还没播起来」与「确实暂停」。 */
+    /** 引擎当前的 playWhenReady：反映的是播放器此刻的意愿，起播前后会短暂为 false。 */
     public boolean isPlayWhenReady() {
         return player != null && player.getPlayWhenReady();
+    }
+
+    /**
+     * 本次起播是否要求自动播放（{@code start/parse} 传入的 playWhenReady）。
+     *
+     * <p>与 {@link #isPlayWhenReady()} 的区别：这个是「发起方意图」而不是引擎瞬时状态。
+     * 起播阶段引擎的 playWhenReady 可能还没置上，用它判断「预览位不自动播」才不会被误判。
+     */
+    public boolean isPlayRequested() {
+        return playWhenReady;
     }
 
     public boolean isReleased() {

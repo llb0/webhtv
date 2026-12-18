@@ -302,6 +302,8 @@ public class VideoActivity extends PlaybackActivity implements AudioMiniSession.
     private static final long SEEK_PROGRESS_RECHECK_MS = 150L;
     /** seek 窗口的绝对上限：信号缺失（引擎不推进位置）时兜底收圈，防止永久转圈。 */
     private static final long SEEK_PROGRESS_CEILING_MS = 3000L;
+    /** 上限重挂次数：片源尚未准备完（总时长 0）时最多再等这么多轮，共约 12 秒。 */
+    private static final int MAX_SEEK_PROGRESS_CEILING_REARMS = 3;
     /**
      * 首帧兜底放行时长：READY 之后这么久还没收到首帧回调，就不再拿圈挡画面。
      *
@@ -668,6 +670,8 @@ private int mAudioBackgroundRandomNonce;
     private Runnable mR4;
     private Runnable mSeekProgressFallback;
     private Runnable mSeekProgressCeiling;
+    /** seek 窗口兜底已重挂的次数：起播续播跳转撞上「片源还没准备完」时，3 秒上限不该立刻收圈。 */
+    private int mSeekProgressCeilingReArms;
     private boolean mSeekProgressPending;
     private boolean playbackFirstFrameRendered;
     /** 本次起播开始等首帧的时刻：只给「首帧根本不回报」的引擎兜底用。 */
@@ -9576,11 +9580,25 @@ private void setupSeekPreview() {
 
     private void onSeekProgressCeiling() {
         if (!mSeekProgressPending) return;
-        SpiderDebug.log("playback", "seek-progress ceiling target=%d position=%d state=%d loading=%b",
+        PlayerManager current = service() == null ? null : player();
+        SpiderDebug.log("playback", "seek-progress ceiling target=%d position=%d state=%d loading=%b duration=%d firstFrame=%b reArms=%d",
                 mSeekProgressTargetMs,
-                player() == null ? -1 : player().getPosition(),
-                player() == null ? -1 : player().getPlaybackState(),
-                player() != null && player().isLoading());
+                current == null ? -1 : current.getPosition(),
+                current == null ? -1 : current.getPlaybackState(),
+                current != null && current.isLoading(),
+                current == null ? -1 : current.getDuration(),
+                playbackFirstFrameRendered,
+                mSeekProgressCeilingReArms);
+        // 片源还没准备完（总时长仍是 0）、首帧也没出来：这时引擎根本不会推进位置，
+        // 3 秒到点就收圈只会「圈没了、画面还是黑的」。给它有限次重挂，等时长出来再判。
+        if (current != null && !current.isReleased() && !current.isEmpty()
+                && !playbackFirstFrameRendered && current.getDuration() <= 0
+                && mSeekProgressCeilingReArms < MAX_SEEK_PROGRESS_CEILING_REARMS) {
+            mSeekProgressCeilingReArms++;
+            SpiderDebug.log("playback", "seek-progress ceiling re-arm reArms=%d", mSeekProgressCeilingReArms);
+            App.post(mSeekProgressCeiling, SEEK_PROGRESS_CEILING_MS);
+            return;
+        }
         closeSeekProgress("ceiling");
     }
 
@@ -9588,6 +9606,7 @@ private void setupSeekPreview() {
         App.removeCallbacks(mSeekProgressFallback, mSeekProgressCeiling);
         mSeekProgressPending = false;
         mSeekProgressStartedAtMs = 0;
+        mSeekProgressCeilingReArms = 0;
         SpiderDebug.log("playback", "seek-progress close reason=%s target=%d", reason, mSeekProgressTargetMs);
         showPlaybackContent();
     }
@@ -9630,9 +9649,9 @@ private void setupSeekPreview() {
      * 此时首个分片可能还在路上，首帧没渲染。旧判据只看 READY 就收圈，于是出现「圈转一下
      * 就消失、画面还是黑的，一直空等到 20~60 秒的缓冲停滞看门狗超时才弹错」。
      *
-     * <p>判据：已经渲染过首帧就收；引擎没有首帧回调（非 Exo）、或用户根本没让它播
-     * （暂停/预览位，不会有帧出来）也收；其余情况一律继续转圈，首帧迟迟不回报时
-     * 由 {@code REVEAL_FIRST_FRAME_TIMEOUT_MS} 兜底放行。
+     * <p>判据：渲染过首帧就收；总时长还是 0 时一律不收（时间线没建立，画面不可能出来）；
+     * 用户没让它播（暂停/预览位）也收；其余继续转圈，首帧迟迟不回报时由
+     * {@code REVEAL_FIRST_FRAME_TIMEOUT_MS} 兜底放行。
      *
      * <p>不要拿「播放头动了」当判据：续播位置本来就不为 0，READY 那一刻位置就已经是
      * 历史进度，据此收圈必然提前。
@@ -9642,12 +9661,25 @@ private void setupSeekPreview() {
         if (playbackFirstFrameRendered) return true;
         PlayerManager current = service() == null ? null : player();
         if (current == null || current.isReleased() || current.isEmpty()) return false;
-        // 非 Exo 引擎没有首帧回调，READY 到这一步就视为能看到画面。
-        if (!current.isExo()) return true;
-        // 用户没让它播（暂停、预览位）：不会有帧出来，圈挂着只是挡住内容。
-        if (!current.isPlayWhenReady() && !current.isPlaying()) return true;
+        // 总时长还是 0 = 时间线都没建立，这时候不可能已经有画面；在此收圈必然黑屏空等。
+        if (current.getDuration() <= 0) {
+            SpiderDebug.log("playback", "reveal hold reason=no-duration state=%d loading=%b pwr=%b",
+                    current.getPlaybackState(), current.isLoading(), current.isPlayWhenReady());
+            return false;
+        }
+        // 发起方就没要求自动播放（预览位）：不会有帧出来，圈挂着只是挡住内容。
+        if (!current.isPlayRequested() && !current.isPlaying()) {
+            SpiderDebug.log("playback", "reveal reason=play-not-requested duration=%d state=%d",
+                    current.getDuration(), current.getPlaybackState());
+            return true;
+        }
         // 首帧迟迟不回报（纯音频流、渲染器异常）：兜底放行，别让圈永久挂在屏上。
-        return SystemClock.elapsedRealtime() - playbackFirstFrameWaitStartedMs >= REVEAL_FIRST_FRAME_TIMEOUT_MS;
+        if (SystemClock.elapsedRealtime() - playbackFirstFrameWaitStartedMs >= REVEAL_FIRST_FRAME_TIMEOUT_MS) {
+            SpiderDebug.log("playback", "reveal reason=first-frame-timeout duration=%d state=%d",
+                    current.getDuration(), current.getPlaybackState());
+            return true;
+        }
+        return false;
     }
 
     @Override
@@ -9675,6 +9707,7 @@ private void setupSeekPreview() {
         // 窗口必须在 showProgress() 之前打开：它内部会立刻投递网速 ticker，
         // 那个 ticker 的兜底收口会读到尚未开始 seek 的 READY。
         mSeekProgressPending = true;
+        mSeekProgressCeilingReArms = 0;
         mSeekProgressStartedAtMs = SystemClock.elapsedRealtime();
         showProgress();
         App.post(mSeekProgressFallback, SEEK_PROGRESS_RECHECK_MS);

@@ -2926,7 +2926,7 @@
     <string name="site_view">視圖設置</string>
 
     <string-array name="select_site_view">
-        <item>隨源</item>
+        <item>隨設定</item>
         <item>豎圖</item>
         <item>橫圖</item>
         <item>方圖</item>
@@ -2937,7 +2937,7 @@
     <string name="site_view_by_category">依分類</string>
     <string name="site_view_category_inherit">跟隨預設</string>
     <string name="site_view_no_category">此來源沒有可選分類</string>
-    <string name="site_view_category_locked">來源預設為隨源時所有分類都隨源；選一個形態後即可依分類單獨設定</string>
+    <string name="site_view_category_locked">來源預設為隨設定時所有分類都隨設定；選一個形態後即可依分類單獨設定</string>
     <string name="site_view_custom">自訂比例</string>
     <string name="site_view_custom_hint">x 或 x:y，如 2 表示 2:1</string>
     <string name="site_view_custom_invalid">請輸入如 2 或 2:1 的比例，範圍 0.1~4</string>
