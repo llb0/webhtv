@@ -410,7 +410,7 @@ public class PictureViewerActivity extends AppCompatActivity {
             return;
         }
         if (TextUtils.isEmpty(page.url)) return;
-        PictureLoader.load(page.url, page.headers, targetDim(), null, null);
+        PictureLoader.load(this, page.url, page.headers, targetDim(), null, null);
     }
 
     private int targetDim() {
@@ -489,7 +489,13 @@ public class PictureViewerActivity extends AppCompatActivity {
     protected void onDestroy() {
         handler.removeCallbacks(hideBarRunnable);
         if (executor != null) executor.shutdownNow();
+        // 断开本页名下的在途图片连接：否则退出后排队中的预载还在跑，日志一直刷 image ok/fail
+        PictureLoader.cancelOwner(this);
         super.onDestroy();
+    }
+
+    private Object getOwner() {
+        return this;
     }
 
     private class PageAdapter extends RecyclerView.Adapter<PageHolder> {
@@ -564,7 +570,7 @@ public class PictureViewerActivity extends AppCompatActivity {
         private void bindImage(PageHolder holder, Page page) {
             holder.error.setVisibility(View.GONE);
             holder.progress.setVisibility(View.VISIBLE);
-            PictureLoader.load(page.url, page.headers, targetDim(), holder.image, new PictureLoader.Callback() {
+            PictureLoader.load(getOwner(), page.url, page.headers, targetDim(), holder.image, new PictureLoader.Callback() {
                 @Override
                 public void onSuccess(android.graphics.Bitmap bitmap) {
                     holder.progress.setVisibility(View.GONE);

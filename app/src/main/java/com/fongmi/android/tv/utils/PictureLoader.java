@@ -70,6 +70,16 @@ public final class PictureLoader {
      */
     public static void load(final String url, final Map<String, String> headers, final int maxDim,
                             final Object tag, final Callback callback) {
+        load(null, url, headers, maxDim, tag, callback);
+    }
+
+    /**
+     * 带「归属者」的加载：owner 通常是看图页 Activity。
+     * 页面退出时 {@link #cancelOwner(Object)} 会断开该页名下所有连接，否则队列里的预载会继续跑，
+     * 退出后日志还在刷 image ok/fail。
+     */
+    public static void load(final Object owner, final String url, final Map<String, String> headers, final int maxDim,
+                            final Object tag, final Callback callback) {
         final String clean = PictureUtil.stripHeaders(url);
         if (TextUtils.isEmpty(clean)) {
             if (callback != null) callback.onError("empty-url");
@@ -97,8 +107,12 @@ public final class PictureLoader {
             Bitmap bitmap = null;
             String reason = "";
             long start = System.currentTimeMillis();
+            if (owner != null && ABANDONED.containsKey(owner)) {
+                finish(key, null, "abandoned");
+                return;
+            }
             try {
-                bitmap = fetch(clean, headers, maxDim);
+                bitmap = fetch(owner, clean, headers, maxDim);
             } catch (Throwable e) {
                 reason = e.getClass().getSimpleName() + ":" + e.getMessage();
             }
@@ -109,22 +123,27 @@ public final class PictureLoader {
             } else {
                 SpiderDebug.log("picture", "image fail url=%s reason=%s ms=%d", clean, reason, cost);
             }
-            final Bitmap result = bitmap;
-            final String failReason = reason;
-            final java.util.List<Entry> listeners;
-            synchronized (LISTENERS) {
-                listeners = LISTENERS.remove(key);
-            }
-            MAIN.post(() -> {
-                if (listeners == null) return;
-                for (Entry listener : listeners) {
-                    // 视图在下载期间被复用/销毁：这一份回调已经过期，贴上去只会串图或一直转圈
-                    if (listener.tag != null && generationOf(listener.tag) != listener.generation) continue;
-                    if (listener.callback == null) continue;
-                    if (result != null && !result.isRecycled()) listener.callback.onSuccess(result);
-                    else listener.callback.onError(failReason.isEmpty() ? "no-bitmap" : failReason);
+            finish(key, bitmap, reason);
+        });
+    }
+
+    private static void finish(String key, Bitmap bitmap, String reason) {
+        final java.util.List<Entry> listeners;
+        synchronized (LISTENERS) {
+            listeners = LISTENERS.remove(key);
+        }
+        if (listeners == null) return;
+        MAIN.post(() -> {
+            for (Entry listener : listeners) {
+                // 视图在下载期间被复用/销毁：这一份回调已经过期，贴上去只会串图或一直转圈
+                if (listener.tag != null && generationOf(listener.tag) != listener.generation) continue;
+                if (listener.callback == null) continue;
+                if (bitmap != null && !bitmap.isRecycled()) {
+                    if (!bitmap.isRecycled()) listener.callback.onSuccess(bitmap);
+                } else {
+                    listener.callback.onError(reason == null || reason.isEmpty() ? "no-bitmap" : reason);
                 }
-            });
+            }
         });
     }
 
@@ -164,17 +183,18 @@ public final class PictureLoader {
         return maxDim + "|" + url;
     }
 
-    private static Bitmap fetch(String url, Map<String, String> headers, int maxDim) throws Exception {
-        Bitmap bitmap = tryFetch(url, headers, maxDim, true);
-        if (bitmap == null) bitmap = tryFetch(url, headers, maxDim, false);
+    private static Bitmap fetch(Object owner, String url, Map<String, String> headers, int maxDim) throws Exception {
+        Bitmap bitmap = tryFetch(owner, url, headers, maxDim, true);
+        if (bitmap == null) bitmap = tryFetch(owner, url, headers, maxDim, false);
         if (bitmap == null) throw new IllegalIOException("decode failed");
         return bitmap;
     }
 
-    private static Bitmap tryFetch(String url, Map<String, String> headers, int maxDim, boolean firstPass) throws Exception {
+    private static Bitmap tryFetch(Object owner, String url, Map<String, String> headers, int maxDim, boolean firstPass) throws Exception {
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(url).openConnection();
+            register(owner, conn);
             conn.setConnectTimeout(CONNECT_TIMEOUT);
             conn.setReadTimeout(READ_TIMEOUT);
             conn.setInstanceFollowRedirects(true);
@@ -205,7 +225,47 @@ public final class PictureLoader {
             if (data.length < 1024) throw new IllegalIOException("too-small:" + data.length);
             return decode(data, maxDim == 0 ? null : maxDim);
         } finally {
+            unregister(owner, conn);
             if (conn != null) try {
+                conn.disconnect();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static final java.util.Map<Object, java.util.List<HttpURLConnection>> CONNS = new java.util.HashMap<>();
+    private static final java.util.Map<Object, Boolean> ABANDONED = new java.util.WeakHashMap<>();
+
+    private static void register(Object owner, HttpURLConnection conn) {
+        if (owner == null || conn == null) return;
+        synchronized (CONNS) {
+            CONNS.computeIfAbsent(owner, key -> new java.util.ArrayList<>()).add(conn);
+        }
+    }
+
+    private static void unregister(Object owner, HttpURLConnection conn) {
+        if (owner == null || conn == null) return;
+        synchronized (CONNS) {
+            java.util.List<HttpURLConnection> list = CONNS.get(owner);
+            if (list == null) return;
+            list.remove(conn);
+            if (list.isEmpty()) CONNS.remove(owner);
+        }
+    }
+
+    /** 页面退出：断掉该页名下所有在途连接，并把排队中的任务直接丢弃。 */
+    public static void cancelOwner(Object owner) {
+        if (owner == null) return;
+        synchronized (ABANDONED) {
+            ABANDONED.put(owner, Boolean.TRUE);
+        }
+        java.util.List<HttpURLConnection> list;
+        synchronized (CONNS) {
+            list = CONNS.remove(owner);
+        }
+        if (list == null) return;
+        for (HttpURLConnection conn : list) {
+            try {
                 conn.disconnect();
             } catch (Throwable ignored) {
             }
