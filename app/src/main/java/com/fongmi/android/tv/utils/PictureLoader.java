@@ -105,12 +105,12 @@ public final class PictureLoader {
         }
 
         @Override
-        public void dnsEnd(okhttp3.Call call, java.net.InetAddress address, java.util.List<java.net.InetAddress> retry) {
+        public void dnsEnd(okhttp3.Call call, String domainName, java.util.List<java.net.InetAddress> inetAddressList) {
             mark(call, 1);
         }
 
         @Override
-        public void connectEnd(okhttp3.Call call, java.net.InetSocketAddress socketAddress, okhttp3.Protocol protocol) {
+        public void connectEnd(okhttp3.Call call, java.net.InetSocketAddress socketAddress, java.net.Proxy proxy, okhttp3.Protocol protocol) {
             mark(call, 2);
         }
 
