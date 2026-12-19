@@ -744,6 +744,7 @@ private boolean runtimeHasSourceBundle;
     private long detailStartTime;
     private long playerStartTime;
     private com.fongmi.android.tv.ui.custom.PictureView mPictureView;
+    private List<Episode> mPictureEpisodes;
     private String mPictureUrl = "";
     private Map<String, String> mPictureHeaders;
     private int mPictureIndex;
@@ -4553,7 +4554,8 @@ private boolean runtimeHasSourceBundle;
     private void openPictureFullscreen() {
         if (!isPictureMode()) return;
         Flag flag = getFlag();
-        List<Episode> episodes = flag == null ? null : flag.getEpisodes();
+        List<Episode> episodes = mPictureEpisodes == null || mPictureEpisodes.isEmpty()
+                ? (flag == null ? null : flag.getEpisodes()) : mPictureEpisodes;
         PictureViewerActivity.start(this, getKey(), flag == null ? "" : flag.getFlag(), mHistory == null ? "" : mHistory.getVodName(), episodes, mPictureIndex, mPictureUrl, mPictureHeaders);
     }
 
