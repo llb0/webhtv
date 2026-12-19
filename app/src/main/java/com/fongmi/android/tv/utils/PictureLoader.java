@@ -36,7 +36,7 @@ import java.util.concurrent.Executors;
 public final class PictureLoader {
 
     private static final int CONNECT_TIMEOUT = 10_000;
-    private static final int READ_TIMEOUT = 20_000;
+    private static final int READ_TIMEOUT = 30_000;
     private static final int MAX_BYTES = 48 * 1024 * 1024;
 
     private static final ExecutorService EXECUTOR = Executors.newFixedThreadPool(3);
@@ -46,8 +46,89 @@ public final class PictureLoader {
             .callTimeout(READ_TIMEOUT + CONNECT_TIMEOUT, java.util.concurrent.TimeUnit.MILLISECONDS)
             .followRedirects(true)
             .retryOnConnectionFailure(true)
+            .eventListener(Timing.EVENTS)
             .build();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
+    /**
+     * 网络计时：把一次请求拆成 dns / connect / tls / 首字节 / 总耗时。
+     *
+     * <p>图集单张能到 20~28 秒，只有把时间落到具体阶段才知道是解析、握手还是传输慢。
+     */
+    private static final class Timing extends okhttp3.EventListener {
+
+        private static final java.util.Map<okhttp3.Call, long[]> STARTS = new java.util.concurrent.ConcurrentHashMap<>();
+        static final Timing EVENTS = new Timing();
+
+        private static void mark(okhttp3.Call call, int slot) {
+            long[] times = STARTS.get(call);
+            if (times == null) return;
+            synchronized (times) {
+                if (times[slot] == 0) times[slot] = System.currentTimeMillis();
+            }
+        }
+
+        private static long cost(long[] times, int slot) {
+            long value;
+            synchronized (times) {
+                value = times[slot];
+            }
+            return value == 0 ? -1 : value - times[0];
+        }
+
+        @Override
+        public void callStart(okhttp3.Call call) {
+            STARTS.put(call, new long[]{System.currentTimeMillis(), 0, 0, 0, 0});
+        }
+
+        @Override
+        public void dnsEnd(okhttp3.Call call, java.net.InetAddress address, java.util.List<java.net.InetAddress> retry) {
+            mark(call, 1);
+        }
+
+        @Override
+        public void connectEnd(okhttp3.Call call, java.net.InetSocketAddress socketAddress, okhttp3.Protocol protocol) {
+            mark(call, 2);
+        }
+
+        @Override
+        public void secureConnectEnd(okhttp3.Call call, okhttp3.Handshake handshake) {
+            mark(call, 3);
+        }
+
+        @Override
+        public void responseHeadersStart(okhttp3.Call call) {
+            mark(call, 4);
+        }
+
+        @Override
+        public void callEnd(okhttp3.Call call) {
+            report(call, null);
+        }
+
+        @Override
+        public void callFailed(okhttp3.Call call, java.io.IOException e) {
+            report(call, e);
+        }
+
+        private void report(okhttp3.Call call, java.io.IOException error) {
+            long[] times = STARTS.remove(call);
+            if (times == null) return;
+            long dns = cost(times, 1);
+            long connect = cost(times, 2);
+            long tls = cost(times, 3);
+            long headers = cost(times, 4);
+            long all = System.currentTimeMillis() - times[0];
+            if (error == null) {
+                SpiderDebug.log("picture", "net call host=%s dns=%d connect=%d tls=%d headers=%d all=%d",
+                        call.request().url().host(), dns, connect, tls, headers, all);
+            } else {
+                SpiderDebug.log("picture", "net failed host=%s dns=%d connect=%d tls=%d headers=%d all=%d reason=%s",
+                        call.request().url().host(), dns, connect, tls, headers, all, error.getClass().getSimpleName());
+            }
+        }
+    }
+
 
     private static final LruCache<String, Bitmap> CACHE = new LruCache<String, Bitmap>(16 * 1024 * 1024) {
         @Override
