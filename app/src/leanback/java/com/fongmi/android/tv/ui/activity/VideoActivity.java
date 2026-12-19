@@ -5301,7 +5301,8 @@ private boolean runtimeHasSourceBundle;
             return;
         }
         if (isPictureMode()) {
-            int at = getSelectedEpisodePosition(getCurrentEpisodeItems());
+            List<Episode> items = getFlag() == null ? List.of() : new ArrayList<>(getFlag().getEpisodes());
+            int at = getSelectedEpisodePosition(items);
             if (at >= 0 && mPictureEpisodes != null && at < mPictureEpisodes.size()) {
                 mPictureIndex = at;
                 mPictureUrl = PictureUtil.stripHeaders(mPictureEpisodes.get(at).getUrl());
