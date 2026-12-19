@@ -3,6 +3,8 @@ package com.fongmi.android.tv.ui.custom;
 import android.content.Context;
 import android.graphics.Color;
 import android.os.Build;
+import android.view.MotionEvent;
+import android.view.ViewConfiguration;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -30,12 +32,18 @@ public class NovelPreviewView extends FrameLayout {
     private final TextView body;
     private final ProgressBar progress;
     private final TextView caption;
+    private final int touchSlop;
+    private float downX;
+    private float downY;
+    private long downAt;
 
     public NovelPreviewView(@NonNull Context context) {
         super(context);
         setBackgroundColor(Color.BLACK);
         setClickable(true);
         setFocusable(true);
+
+        touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
 
         int padH = ResUtil.dp2px(20);
         int padV = ResUtil.dp2px(16);
@@ -45,7 +53,8 @@ public class NovelPreviewView extends FrameLayout {
         body.setTextColor(0xFFEDEDED);
         body.setLineSpacing(ResUtil.dp2px(6), 1.0f);
         body.setIncludeFontPadding(false);
-        body.setPadding(padH, padV, padH, padV + ResUtil.dp2px(28));
+        // 顶部给角标（第 x / y 章）留出一行高度，否则角标会压在正文第一行上
+        body.setPadding(padH, padV + ResUtil.dp2px(26), padH, padV + ResUtil.dp2px(28));
         body.setGravity(Gravity.START);
 
         scroll = new ScrollView(context);
@@ -124,4 +133,33 @@ public class NovelPreviewView extends FrameLayout {
         String title = TextUtils.isEmpty(name) ? position : name + " · " + position;
         return title + "  " + getContext().getString(R.string.novel_preview_fullscreen_hint);
     }
+
+    /**
+     * 点击兜底。
+     *
+     * <p>预览里正文由 ScrollView + TextView 承载，即使把两者都设为不响应触摸，事件仍然先落到它们身上，
+     * 父容器的 onClick 有时收不到——用户反馈「点小窗不进全屏」就是这个。这里自己在父容器上判定
+     * 「按下到抬起没有滑动」，直接算一次点击。
+     */
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        switch (ev.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                downX = ev.getX();
+                downY = ev.getY();
+                downAt = System.currentTimeMillis();
+                break;
+            case MotionEvent.ACTION_UP:
+                if (Math.abs(ev.getX() - downX) < touchSlop && Math.abs(ev.getY() - downY) < touchSlop
+                        && System.currentTimeMillis() - downAt < 600) {
+                    performClick();
+                    return true;
+                }
+                break;
+            default:
+                break;
+        }
+        return super.dispatchTouchEvent(ev);
+    }
+
 }
