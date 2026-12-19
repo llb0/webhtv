@@ -32,8 +32,8 @@ public class PictureUtil {
     /** playerContent 结果是否是一张图片。 */
     public static boolean isPicture(Result result) {
         if (result == null || result.getUrl().isEmpty()) return false;
-        // 需要二次解析或多线路的绝不是一张静态图，交回原链路
-        if (result.needParse() || result.getUrl().isMulti()) return false;
+        // 只认「拿到的地址就是图片」：插件给图集线路挂 parse/多线路标记也很常见，
+        // 对着一个 .jpg 再嗅探一遍拿回来的还是这张图，所以这些标记不参与判定。
         String format = result.getFormat();
         if (!TextUtils.isEmpty(format) && format.toLowerCase(Locale.ROOT).contains("image")) return true;
         return isPictureUrl(result.getUrl().v()) || isPictureUrl(result.getRealUrl());

@@ -92,6 +92,7 @@ public class PictureViewerActivity extends AppCompatActivity {
     private final List<Page> pages = new ArrayList<>();
     private final Set<Integer> inFlight = new HashSet<>();
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable hideBarRunnable = () -> setBarVisible(false);
 
     private ExecutorService executor;
     private ViewPager2 pager;
@@ -206,6 +207,7 @@ public class PictureViewerActivity extends AppCompatActivity {
         adapter = new PageAdapter();
         pager.setAdapter(adapter);
         pager.setOffscreenPageLimit(1);
+        pager.setOrientation(ViewPager2.ORIENTATION_VERTICAL);
         pager.setCurrentItem(current, false);
         pager.registerOnPageChangeCallback(new ViewPager2.OnPageChangeCallback() {
             @Override
@@ -218,7 +220,9 @@ public class PictureViewerActivity extends AppCompatActivity {
         });
         root.addView(pager);
         bar = buildBar();
+        bar.setVisibility(View.GONE);
         root.addView(bar);
+        root.addView(buildCounter());
         return root;
     }
 
@@ -244,13 +248,6 @@ public class PictureViewerActivity extends AppCompatActivity {
         label.setLayoutParams(labelParams);
         layout.addView(label);
 
-        counter = new TextView(this);
-        counter.setTextSize(16);
-        counter.setTextColor(Color.WHITE);
-        counter.setIncludeFontPadding(false);
-        counter.setPadding(padH, 0, padH, 0);
-        layout.addView(counter);
-
         if (!Util.isLeanback()) layout.addView(buildAction(R.string.detail_image_rotate, v -> toggleOrientation()));
         barSave = buildAction(R.string.detail_image_save, v -> saveCurrent());
         layout.addView(barSave);
@@ -260,6 +257,23 @@ public class PictureViewerActivity extends AppCompatActivity {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) barSave.setDefaultFocusHighlightEnabled(false);
         }
         return layout;
+    }
+
+    /** 页码常驻显示，只有工具栏按钮跟着点屏幕显隐。 */
+    private TextView buildCounter() {
+        counter = new TextView(this);
+        counter.setTextSize(14);
+        counter.setTextColor(Color.WHITE);
+        counter.setIncludeFontPadding(false);
+        int padH = ResUtil.dp2px(10);
+        int padV = ResUtil.dp2px(4);
+        counter.setPadding(padH, padV, padH, padV);
+        counter.setBackgroundColor(0x66000000);
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END);
+        int margin = ResUtil.dp2px(10);
+        params.setMargins(margin, margin, margin, margin);
+        counter.setLayoutParams(params);
+        return counter;
     }
 
     private TextView buildAction(int textRes, View.OnClickListener listener) {
@@ -286,10 +300,21 @@ public class PictureViewerActivity extends AppCompatActivity {
         bar.setVisibility(visible ? View.VISIBLE : View.GONE);
     }
 
+    /** 工具栏跟控制栏一样：默认不显示，点一下才出来，过几秒自己收回去。 */
     private void toggleBar() {
         if (bar == null) return;
-        setBarVisible(bar.getVisibility() != View.VISIBLE);
-        if (bar.getVisibility() != View.VISIBLE && Util.isLeanback() && pager != null) pager.requestFocus();
+        handler.removeCallbacks(hideBarRunnable);
+        boolean show = bar.getVisibility() != View.VISIBLE;
+        setBarVisible(show);
+        if (show && !Util.isLeanback()) handler.postDelayed(hideBarRunnable, 4000);
+        if (!show && Util.isLeanback() && pager != null) pager.requestFocus();
+    }
+
+    /** 电视端把焦点交给保存按钮时也要把工具栏亮出来。 */
+    private void showBar() {
+        if (bar == null) return;
+        handler.removeCallbacks(hideBarRunnable);
+        setBarVisible(true);
     }
 
     private void updateCounter(int position) {
@@ -412,21 +437,22 @@ public class PictureViewerActivity extends AppCompatActivity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (Util.isLeanback() && KeyUtil.isActionDown(event) && !pages.isEmpty()) {
-            if (KeyUtil.isLeftKey(event)) {
+            if (KeyUtil.isUpKey(event)) {
+                if (bar != null && bar.hasFocus()) return super.dispatchKeyEvent(event);
                 move(-1);
                 return true;
             }
-            if (KeyUtil.isRightKey(event)) {
+            if (KeyUtil.isDownKey(event)) {
+                if (bar != null && bar.hasFocus()) {
+                    if (pager != null) pager.requestFocus();
+                    return true;
+                }
                 move(1);
                 return true;
             }
-            if (KeyUtil.isUpKey(event)) {
-                setBarVisible(true);
+            if (KeyUtil.isLeftKey(event)) {
+                showBar();
                 if (barSave != null) barSave.requestFocus();
-                return true;
-            }
-            if (KeyUtil.isDownKey(event) && bar != null && bar.hasFocus()) {
-                if (pager != null) pager.requestFocus();
                 return true;
             }
             if (KeyUtil.isEnterKey(event) && (bar == null || !bar.hasFocus())) {
@@ -439,6 +465,7 @@ public class PictureViewerActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        handler.removeCallbacks(hideBarRunnable);
         if (executor != null) executor.shutdownNow();
         super.onDestroy();
     }
