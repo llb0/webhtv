@@ -3382,7 +3382,8 @@ private boolean runtimeHasSourceBundle;
         Episode current = getEpisode();
         Episode next = getAdjacentEpisode(true);
         return flag == null || current == null || next == null || next.isSelected()
-                || next.getUrl().isEmpty() || hasShortDramaStoredPosition(next) ? null
+                || next.getUrl().isEmpty() || PictureUtil.isPictureUrl(next.getUrl())
+                || hasShortDramaStoredPosition(next) ? null
                 : new NextEpisodePreload.Target(getHistoryKey(), getKey(), flag.getFlag(), current.getUrl(),
                         getEpisodePlayFlag(flag, next), next.getUrl());
     }
@@ -4309,8 +4310,35 @@ private boolean runtimeHasSourceBundle;
         return playFlag;
     }
 
+    /**
+     * 集地址本身就是图片时，直接在预览区显示这一张，不建播放器、不请求播放内容。
+     */
+    private boolean applyPictureEpisode(Flag flag, Episode episode) {
+        if (flag == null || episode == null || !PictureUtil.isPictureUrl(episode.getUrl())) return false;
+        List<Episode> items = flag.getEpisodes();
+        if (items == null || items.isEmpty()) return false;
+        int index = Math.max(getSelectedEpisodePosition(items), 0);
+        mPictureEpisodes = items;
+        mPictureIndex = index;
+        mPictureTotal = Math.max(items.size(), 1);
+        mPictureUrl = PictureUtil.stripHeaders(episode.getUrl());
+        mPictureHeaders = new HashMap<>(PictureUtil.inlineHeaders(episode.getUrl()));
+        updateHistory(episode);
+        if (mViewModel != null) mViewModel.cancelPlayerContent();
+        invalidatePlayerContent();
+        mPlaybackRequestActive = false;
+        mPlaybackPlayerStarted = false;
+        hideProgress();
+        stopPlayback();
+        enterPictureMode(mPictureUrl, mPictureHeaders, episode.getDisplayName(), mPictureIndex, mPictureTotal);
+        SpiderDebug.log("picture", "episode name=%s index=%d/%d url=%s", episode.getDisplayName(), mPictureIndex + 1, mPictureTotal, mPictureUrl);
+        return true;
+    }
+
     private void getPlayer(Flag flag, Episode episode, SiteApi.PreparedVodPlayer prepared) {
         String playFlag = prepareVodEpisodeUi(flag, episode);
+        // 集地址本身就是图片：直接进看图预览，不再请求 playerContent
+        if (applyPictureEpisode(flag, episode)) return;
         SpiderDebug.log("video-flow", "player start key=%s flag=%s episode=%s url=%s", getKey(), playFlag, episode.getName(), episode.getUrl());
         beginPlayerContentRequest(getKey(), playFlag, episode.getUrl());
         mPlaybackFlagKey = playbackFlagKey(flag);
