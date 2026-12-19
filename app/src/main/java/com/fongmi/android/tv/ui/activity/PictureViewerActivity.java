@@ -511,7 +511,7 @@ public class PictureViewerActivity extends AppCompatActivity {
             ZoomImageView image = new ZoomImageView(parent.getContext());
             image.setLayoutParams(new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             image.setBackgroundColor(Color.BLACK);
-            image.setOnTap(this::toggleBar);
+            image.setOnTap(PictureViewerActivity.this::toggleBar);
             cell.addView(image);
 
             ProgressBar progress = new ProgressBar(parent.getContext());
