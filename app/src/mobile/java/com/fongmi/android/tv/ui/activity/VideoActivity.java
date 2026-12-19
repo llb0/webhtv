@@ -4429,10 +4429,10 @@ private void setupSeekPreview() {
         }
         mPictureView.setVisibility(View.VISIBLE);
         mBinding.exo.setVisibility(View.INVISIBLE);
-        mBinding.widget.setVisibility(View.INVISIBLE);
-        mBinding.control.setVisibility(View.GONE);
-        mBinding.progress.setVisibility(View.GONE);
-        mBinding.osd.setVisibility(View.GONE);
+        mBinding.widget.getRoot().setVisibility(View.INVISIBLE);
+        mBinding.control.getRoot().setVisibility(View.GONE);
+        mBinding.progress.getRoot().setVisibility(View.GONE);
+        mBinding.osd.getRoot().setVisibility(View.GONE);
         mPictureView.bind(url, headers, name, index, total);
     }
 
@@ -4441,7 +4441,7 @@ private void setupSeekPreview() {
         if (mPictureView == null || mPictureView.getVisibility() != View.VISIBLE) return;
         mPictureView.setVisibility(View.GONE);
         mBinding.exo.setVisibility(View.VISIBLE);
-        mBinding.widget.setVisibility(View.VISIBLE);
+        mBinding.widget.getRoot().setVisibility(View.VISIBLE);
         mPictureUrl = "";
     }
 
