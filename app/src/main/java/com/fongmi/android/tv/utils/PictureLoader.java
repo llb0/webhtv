@@ -15,7 +15,6 @@ import okhttp3.Request;
 import okhttp3.Response;
 
 import java.io.InputStream;
-import java.net.URL;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -176,6 +175,49 @@ public final class PictureLoader {
 
     private static final java.util.Map<Object, Integer> GENERATIONS = new java.util.WeakHashMap<>();
     private static final java.util.Map<String, java.util.List<Entry>> LISTENERS = new java.util.HashMap<>();
+
+    private static final java.util.Map<Object, java.util.List<Call>> CALLS = new java.util.HashMap<>();
+    private static final java.util.Map<Object, Boolean> ABANDONED = new java.util.WeakHashMap<>();
+
+    private static void register(Object owner, Call call) {
+        if (owner == null || call == null) return;
+        synchronized (CALLS) {
+            CALLS.computeIfAbsent(owner, key -> new java.util.ArrayList<>()).add(call);
+        }
+    }
+
+    private static void unregister(Object owner, Call call) {
+        if (owner == null || call == null) return;
+        synchronized (CALLS) {
+            java.util.List<Call> list = CALLS.get(owner);
+            if (list == null) return;
+            list.remove(call);
+            if (list.isEmpty()) CALLS.remove(owner);
+        }
+    }
+
+    /**
+     * 页面退出：取消该页名下所有在途请求，并把该页标记为已放弃，排队中的任务直接丢弃。
+     *
+     * <p>没有这一步，退出看图页后队列里剩下的预载会继续下载，日志一直刷到几十秒后。
+     */
+    public static void cancelOwner(Object owner) {
+        if (owner == null) return;
+        java.util.List<Call> list;
+        synchronized (CALLS) {
+            list = CALLS.remove(owner);
+        }
+        synchronized (ABANDONED) {
+            ABANDONED.put(owner, Boolean.TRUE);
+        }
+        if (list == null) return;
+        for (Call call : list) {
+            try {
+                call.cancel();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
 
     private static int generationOf(Object tag) {
         if (tag == null) return 0;
