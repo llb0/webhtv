@@ -293,7 +293,7 @@ public final class NovelRouter {
         it.putExtra(WebReaderActivity.EXTRA_FLAG, flag == null ? "" : flag);
         // vodId 从 historyKey（siteKey@@@vodId@@@cid）解出：没有它 ReaderHistory 无法标识一本书，
         // 这条分流路径上的阅读进度会既不记录也不恢复。
-        it.putExtra(WebReaderActivity.EXTRA_VOD_ID, vodId == null ? "" : vodId);
+        it.putExtra(WebReaderActivity.EXTRA_VOD_ID, vodIdOf(historyKey));
         it.putExtra(WebReaderActivity.EXTRA_VOD_NAME, vodName == null ? "" : vodName);
         it.putExtra(WebReaderActivity.EXTRA_VOD_PIC, vodPic == null ? "" : vodPic);
         it.putExtra(WebReaderActivity.EXTRA_INDEX, Math.max(0, position));
