@@ -101,17 +101,19 @@ public final class PictureModelLoader implements ModelLoader<PictureModel, Input
             this.model = model;
         }
 
-        @NonNull
         @Override
-        public InputStream loadData(@NonNull Priority priority) throws IOException {
+        public void loadData(@NonNull Priority priority, @NonNull com.bumptech.glide.load.data.DataFetcher.DataCallback<? super InputStream> callback) {
             long start = System.currentTimeMillis();
             byte[] data = fetchChunked();
             if (data == null && System.currentTimeMillis() - start <= FAIL_FAST_MS) {
-                data = single(null);
+                data = single(false);
                 if (data == null) data = single(true);
             }
-            if (data == null) throw new IOException("picture failed");
-            return new ByteArrayInputStream(data);
+            if (data == null) {
+                callback.onLoadFailed(new IOException("picture failed"));
+                return;
+            }
+            callback.onDataReady(new ByteArrayInputStream(data));
         }
 
         @Override
