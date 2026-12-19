@@ -4421,6 +4421,8 @@ private boolean runtimeHasSourceBundle;
         }
         if (isFinishing() || isDestroyed()) return;
         SpiderDebug.log("video-flow", "player finish cost=%dms useParse=%s multi=%s msg=%s", System.currentTimeMillis() - playerStartTime, result.shouldUseParse(), result.getUrl().isMulti(), result.getMsg());
+        // XBPQ 漫画（content 是图片地址数组）：当成一条「图集」线路走同一套看图链路
+        if (applyXbpqComic(result)) return;
         // 图集线路：预览窗显示图片，不建播放器；确认键进全屏看图
         SpiderDebug.log("picture", "check needParse=%s parse=%s multi=%s format=%s url=%s realUrl=%s", result.needParse(), result.shouldUseParse(), result.getUrl().isMulti(), result.getFormat(), result.getUrl().v(), result.getRealUrl());
         if (applyPicturePlayback(result)) return;
@@ -4499,6 +4501,30 @@ private boolean runtimeHasSourceBundle;
      *
      * @return true 表示本结果已由图片链路接管，调用方不要再起播
      */
+    /** XBPQ 漫画内容：一串整页图片，按图集处理。 */
+    private boolean applyXbpqComic(Result result) {
+        List<String> images = com.fongmi.android.tv.utils.XbpqContentUtil.comicImages(result);
+        if (images.isEmpty()) return false;
+        List<Episode> items = new ArrayList<>();
+        for (int i = 0; i < images.size(); i++) items.add(Episode.create(String.format(Locale.ROOT, "图%d", i + 1), images.get(i)));
+        mPictureEpisodes = items;
+        mPictureIndex = 0;
+        mPictureTotal = images.size();
+        mPictureUrl = images.get(0);
+        mPictureHeaders = new HashMap<>();
+        if (result.getHeader() != null) mPictureHeaders.putAll(result.getHeader());
+        mPictureHeaders.putAll(PictureUtil.inlineHeaders(mPictureUrl));
+        if (mViewModel != null) mViewModel.cancelPlayerContent();
+        invalidatePlayerContent();
+        mPlaybackRequestActive = false;
+        mPlaybackPlayerStarted = false;
+        hideProgress();
+        stopPlayback();
+        enterPictureMode(mPictureUrl, mPictureHeaders, items.get(0).getDisplayName(), 0, mPictureTotal);
+        SpiderDebug.log("picture", "xbpq comic count=%d url=%s", mPictureTotal, mPictureUrl);
+        return true;
+    }
+
     private boolean applyPicturePlayback(Result result) {
         if (!PictureUtil.isPicture(result)) {
             exitPictureMode();
@@ -5151,7 +5177,8 @@ private boolean runtimeHasSourceBundle;
 
     @Override
     public void onItemClick(Episode item) {
-        if (shouldEnterFullscreen(item)) {
+        // 图集集「一张图就是一集」：进全屏横屏没有意义，点它只是换一张图看
+        if (!isPictureEpisode(item) && shouldEnterFullscreen(item)) {
             // 手动播放模式：点「当前已选中集」时 shouldEnterFullscreen 只负责进全屏，
             // 而自动播放已关闭意味着取流不会自动起播 —— 这里补一次显式起播，
             // 否则用户会停在全屏的暂停画面上，仍要多按一次 OK。
@@ -5173,7 +5200,7 @@ private boolean runtimeHasSourceBundle;
             updateVideoCover();
         }
         selectEpisode(item, true);
-        if (isManualPlaybackMode() && !isFullscreen()) enterFullscreen();
+        if (isManualPlaybackMode() && !isFullscreen() && !isPictureEpisode(item)) enterFullscreen();
     }
 
     @Override
@@ -6077,7 +6104,12 @@ private boolean runtimeHasSourceBundle;
         return shown.get(0) == items.get(0) && shown.get(shown.size() - 1) == items.get(items.size() - 1);
     }
 
+    private boolean isPictureEpisode(Episode item) {
+        return item != null && PictureUtil.isPictureUrl(item.getUrl());
+    }
+
     private boolean shouldEnterFullscreen(Episode item) {
+        if (isPictureEpisode(item)) return false;
         boolean enter = !isFullscreen() && isPlayingContent(item);
         if (enter) enterFullscreen();
         return enter;

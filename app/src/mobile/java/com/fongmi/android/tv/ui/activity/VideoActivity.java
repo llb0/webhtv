@@ -4379,6 +4379,8 @@ private void setupSeekPreview() {
             return;
         }
         SpiderDebug.log("video-flow", "player finish cost=%dms useParse=%s multi=%s msg=%s", System.currentTimeMillis() - playerStartTime, result.shouldUseParse(), result.getUrl().isMulti(), result.getMsg());
+        // XBPQ 漫画（content 是图片地址数组）：当成一条「图集」线路走同一套看图链路
+        if (applyXbpqComic(result)) return;
         // 图集线路：小窗显示图片，不建播放器；点小窗进全屏看图
         SpiderDebug.log("picture", "check needParse=%s parse=%s multi=%s format=%s url=%s realUrl=%s", result.needParse(), result.shouldUseParse(), result.getUrl().isMulti(), result.getFormat(), result.getUrl().v(), result.getRealUrl());
         if (applyPicturePlayback(result)) return;
@@ -4417,6 +4419,28 @@ private void setupSeekPreview() {
         startPlayer(getPlaybackKey(), result, isUseParse(), getSite().getTimeout(), buildMetadata(), mInitialPlaybackPosition);
         subtitlePlaybackSession.onPlaybackStarted(this, result);
         searchAutoDanmaku(result, danmakuManager, beforeTrace);
+    }
+
+    /** XBPQ 漫画内容：内容本身就是一串整页图片，按图集处理（第 1 张起，可全屏翻页）。 */
+    private boolean applyXbpqComic(Result result) {
+        List<String> images = com.fongmi.android.tv.utils.XbpqContentUtil.comicImages(result);
+        if (images.isEmpty()) return false;
+        List<Episode> items = new ArrayList<>();
+        for (int i = 0; i < images.size(); i++) items.add(Episode.create(String.format(Locale.ROOT, "图%d", i + 1), images.get(i)));
+        mPictureEpisodes = items;
+        mPictureIndex = 0;
+        mPictureTotal = images.size();
+        mPictureUrl = images.get(0);
+        mPictureHeaders = new HashMap<>();
+        if (result.getHeader() != null) mPictureHeaders.putAll(result.getHeader());
+        mPictureHeaders.putAll(PictureUtil.inlineHeaders(mPictureUrl));
+        if (mViewModel != null) mViewModel.cancelPlayerContent();
+        invalidatePlayerContent();
+        mBinding.swipeLayout.setRefreshing(false);
+        stopPlayback();
+        enterPictureMode(mPictureUrl, mPictureHeaders, items.get(0).getDisplayName(), 0, mPictureTotal);
+        SpiderDebug.log("picture", "xbpq comic count=%d url=%s", mPictureTotal, mPictureUrl);
+        return true;
     }
 
     /**
@@ -4473,6 +4497,10 @@ private void setupSeekPreview() {
         mBinding.exo.setVisibility(View.VISIBLE);
         mBinding.widget.getRoot().setVisibility(View.VISIBLE);
         mPictureUrl = "";
+    }
+
+    private boolean isPictureMode() {
+        return mPictureView != null && mPictureView.getVisibility() == View.VISIBLE;
     }
 
     private void openPictureFullscreen() {
@@ -4568,14 +4596,15 @@ private void setupSeekPreview() {
 
     @Override
     public void onItemClick(Episode item) {
-        if (shouldEnterFullscreen(item)) return;
+        // 图集集「一张图就是一集」：不进全屏横屏，也不弹「准备播放」——点它只是在预览窗换一张图
+        if (!PictureUtil.isPictureUrl(item == null ? "" : item.getUrl()) && shouldEnterFullscreen(item)) return;
         invalidateShortDramaQueue("manual-episode");
         syncCurrentAudioPlaylistMetadata();
         Flag flag = getFlag();
         if (mFlagAdapter != null) mFlagAdapter.toggle(item);
         if (flag != null) setEpisodeAdapter(flag.getEpisodes());
         applyAudioQueueMetadata(item);
-        if (isFullscreen()) Notify.show(getString(R.string.play_ready, item.getName()));
+        if (isFullscreen() && !PictureUtil.isPictureUrl(item.getUrl())) Notify.show(getString(R.string.play_ready, item.getName()));
         loadTmdbRelatedVideosForCurrentEpisode();
         onRefresh();
     }
@@ -6868,12 +6897,14 @@ private void setupSeekPreview() {
     }
 
     private boolean shouldEnterFullscreen(Episode item) {
+        if (PictureUtil.isPictureUrl(item == null ? "" : item.getUrl())) return false;
         boolean enter = !isFullscreen() && isPlayingContent(item);
         if (enter) enterFullscreen();
         return enter;
     }
 
     private void enterFullscreen() {
+        if (isPictureMode()) { openPictureFullscreen(); return; }
         if (isFullscreen()) return;
         if (service() == null) {
             SpiderDebug.log("video-flow", "fullscreen enter deferred reason=player-not-ready");

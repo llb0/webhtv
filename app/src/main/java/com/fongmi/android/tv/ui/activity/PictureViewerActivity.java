@@ -269,7 +269,7 @@ public class PictureViewerActivity extends AppCompatActivity {
         int padV = ResUtil.dp2px(4);
         counter.setPadding(padH, padV, padH, padV);
         counter.setBackgroundColor(0x66000000);
-        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END);
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.START);
         int margin = ResUtil.dp2px(10);
         params.setMargins(margin, margin, margin, margin);
         counter.setLayoutParams(params);

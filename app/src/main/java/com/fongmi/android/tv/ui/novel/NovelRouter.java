@@ -205,6 +205,9 @@ public final class NovelRouter {
         if (isReaderPrefix(b)) return b;
         if (!a.isEmpty()) return a;
         if (!b.isEmpty()) return b;
+        // XBPQ 小说：正文直接放在 content（不是 novel:// 前缀，也没有 url）
+        String xbpq = com.fongmi.android.tv.utils.XbpqContentUtil.novelText(r);
+        if (notEmpty(xbpq)) return xbpq;
         if (notEmpty(r.getMsg())) return r.getMsg();
         Map<String, String> header = r.getHeader();
         if (header != null) {
@@ -220,6 +223,9 @@ public final class NovelRouter {
 
     /** 判定 play_url 协议类型：0=非阅读/普通视频；1=novel:// 小说；2=pics:///manga:// 漫画。 */
     public static int readerUrlKind(Result r) {
+        if (r == null) return 0;
+        // XBPQ 小说正文没有协议前缀，按 content 判定（漫画数组不走这里，由播放页的看图链路接管）
+        if (notEmpty(com.fongmi.android.tv.utils.XbpqContentUtil.novelText(r))) return 1;
         String u = readerPayload(r);
         if (u == null) return 0;
         u = u.trim();
