@@ -26,6 +26,8 @@ public class PictureUtil {
 
     private static final String[] HEADER_MARKS = {"@Headers=", "@Cookie=", "@Referer=", "@User-Agent="};
 
+    private static final java.util.regex.Pattern HTTP_PATTERN = java.util.regex.Pattern.compile("https?://[^\\s\"'\\\\<>]+");
+
     private PictureUtil() {
     }
 
@@ -62,7 +64,62 @@ public class PictureUtil {
             int index = text.indexOf(mark);
             if (index > 0 && (cut < 0 || index < cut)) cut = index;
         }
-        return cut > 0 ? text.substring(0, cut) : text;
+        return resolveBase64(cut > 0 ? text.substring(0, cut) : text);
+    }
+
+    /**
+     * 解开插件下发的 {@code b64:} 地址。
+     *
+     * <p>idj 这类站点「一集一张图」，集的 url 是 {@code b64:} 加一串 base64 —— 解出来是
+     * {@code ["g_304361","站点名","http://…/xxx.jpg"]} 这种数组。不先解开，拿到的既不是图片
+     * （{@code Expected URL scheme 'http' or 'https' but was 'b64'}）、也认不出是图片集，
+     * 于是小窗空白、阅读器从第一张开始、回位也回不来。
+     *
+     * <p>只有解出来确实是 http(s) 地址时才替换，别的 b64 载荷原样返回，不影响普通线路。
+     */
+    private static String resolveBase64(String text) {
+        if (text == null) return "";
+        String trimmed = text.trim();
+        if (!trimmed.startsWith("b64:")) return trimmed;
+        try {
+            String decoded = new String(android.util.Base64.decode(trimmed.substring(4), android.util.Base64.DEFAULT),
+                    java.nio.charset.StandardCharsets.UTF_8).trim();
+            String inner = firstHttpUrl(decoded);
+            if (TextUtils.isEmpty(inner)) return trimmed;
+            return stripHeaders(inner);
+        } catch (Throwable e) {
+            return trimmed;
+        }
+    }
+
+    /** 从解码后的载荷里取一个 http(s) 地址：优先图片扩展名，其次第一个 http 地址。 */
+    private static String firstHttpUrl(String decoded) {
+        if (TextUtils.isEmpty(decoded)) return "";
+        String lower = decoded.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("http://") || lower.startsWith("https://")) {
+            int space = decoded.indexOf(' ');
+            return space > 0 ? decoded.substring(0, space) : decoded;
+        }
+        java.util.regex.Matcher matcher = HTTP_PATTERN.matcher(decoded);
+        String first = "";
+        String image = "";
+        while (matcher.find()) {
+            String value = matcher.group();
+            if (first.isEmpty()) first = value;
+            if (isImageExt(value)) {
+                image = value;
+                break;
+            }
+        }
+        return image.isEmpty() ? first : image;
+    }
+
+    private static boolean isImageExt(String url) {
+        String lower = url.toLowerCase(Locale.ROOT);
+        int query = lower.indexOf('?');
+        if (query != -1) lower = lower.substring(0, query);
+        for (String extension : EXTENSIONS) if (lower.endsWith(extension)) return true;
+        return false;
     }
 
     /** 用于图片加载/保存的地址：去掉内联头（头信息另由 Result.header 提供）。 */
@@ -77,6 +134,14 @@ public class PictureUtil {
     public static Map<String, String> inlineHeaders(String url) {
         Map<String, String> headers = new LinkedHashMap<>();
         if (TextUtils.isEmpty(url)) return headers;
+        // b64 载荷里的内联头是藏在 base64 里的，先解开再解析
+        if (url.trim().startsWith("b64:")) {
+            try {
+                url = new String(android.util.Base64.decode(url.trim().substring(4), android.util.Base64.DEFAULT),
+                        java.nio.charset.StandardCharsets.UTF_8);
+            } catch (Throwable ignored) {
+            }
+        }
         try {
             if (url.contains("@Headers=")) {
                 Map<String, String> map = Json.toMap(Json.parse(value(url, "@Headers=")));

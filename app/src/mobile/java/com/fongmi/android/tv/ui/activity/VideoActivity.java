@@ -4523,6 +4523,8 @@ private void setupSeekPreview() {
         mBinding.progress.getRoot().setVisibility(View.GONE);
         mBinding.osd.getRoot().setVisibility(View.GONE);
         mNovelView.bind(mNovelText, name, mNovelIndex, mNovelTotal);
+        // 纯文本浏览没有画面，别让系统在切后台时自动开画中画
+        if (mPiP != null) mPiP.disableAutoEnter(this);
     }
 
     private void exitNovelPreviewMode() {
@@ -4532,6 +4534,7 @@ private void setupSeekPreview() {
         mNovelResult = null;
         mBinding.exo.setVisibility(View.VISIBLE);
         mBinding.widget.getRoot().setVisibility(View.VISIBLE);
+        if (mPiP != null) mPiP.restoreAutoEnter(this);
     }
 
     private boolean isNovelPreviewMode() {
@@ -4592,6 +4595,8 @@ private void setupSeekPreview() {
         mBinding.progress.getRoot().setVisibility(View.GONE);
         mBinding.osd.getRoot().setVisibility(View.GONE);
         mPictureView.bind(url, headers, name, index, total);
+        // 看图形态同样要关掉系统 autoEnter，否则切后台还是会弹悬浮窗
+        if (mPiP != null) mPiP.disableAutoEnter(this);
     }
 
     /** 回到视频链路（换到视频集/换线路）时撤掉图片层，恢复播放器相关视图。 */
@@ -4601,6 +4606,7 @@ private void setupSeekPreview() {
         mBinding.exo.setVisibility(View.VISIBLE);
         mBinding.widget.getRoot().setVisibility(View.VISIBLE);
         mPictureUrl = "";
+        if (mPiP != null) mPiP.restoreAutoEnter(this);
     }
 
     private boolean isPictureMode() {

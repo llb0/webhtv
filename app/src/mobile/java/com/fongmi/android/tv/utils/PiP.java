@@ -122,6 +122,36 @@ public class PiP {
         }
     }
 
+    /**
+     * 关掉系统的「切后台自动进画中画」。
+     *
+     * <p>只拦 {@code onUserLeaveHint} 是不够的：Android 12+ 的 autoEnter 由系统的参数决定，
+     * 一旦早前播视频时把 autoEnterEnabled 设成 true，之后进后台系统会自己开 PiP，
+     * 根本不回调本页。图集/小说这类纯浏览形态必须显式关掉。
+     */
+    public void disableAutoEnter(Activity activity) {
+        try {
+            if (noPiP() || activity == null) return;
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return;
+            builder.setAutoEnterEnabled(false);
+            activity.setPictureInPictureParams(builder.build());
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+    /** 退出浏览形态、回到正常播放时，把 autoEnter 按当前后台播放策略恢复。 */
+    public void restoreAutoEnter(Activity activity) {
+        try {
+            if (noPiP() || activity == null) return;
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return;
+            setAutoEnter();
+            activity.setPictureInPictureParams(builder.build());
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
     private void setAutoEnter() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setAutoEnterEnabled(shouldUsePictureInPicture());

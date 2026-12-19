@@ -57,6 +57,10 @@ public final class PictureLoader {
             .eventListener(Timing.EVENTS)
             .build();
 
+    /** 单张图分段并发下载：实测同一张图单连接 10~100KB/s 剧烈波动，分段并发能把尾延迟压下来。 */
+    private static final int CHUNK_BYTES = 96 * 1024;
+    private static final ExecutorService CHUNKS = Executors.newFixedThreadPool(3);
+
     /** 单线程：图集要按顺序一张张来，并发只会互相拖慢。 */
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -368,13 +372,15 @@ public final class PictureLoader {
     }
 
     private static byte[] fetchBytes(Object owner, String url, Map<String, String> headers) throws Exception {
-        byte[] data = tryFetch(owner, url, headers, true);
+        byte[] data = fetchChunked(owner, url, headers);
+        if (data != null) return data;
+        data = tryFetch(owner, url, headers, true);
         if (data == null) data = tryFetch(owner, url, headers, false);
         if (data == null) throw new IllegalIOException("fetch failed");
         return data;
     }
 
-    private static byte[] tryFetch(Object owner, String url, Map<String, String> headers, boolean firstPass) throws Exception {
+    private static Request build(String url, Map<String, String> headers, boolean firstPass, String range) {
         Request.Builder builder = new Request.Builder().url(url).get()
                 .header("Accept", "image/avif,image/webp,image/*,*/*;q=0.8");
         if (headers != null) {
@@ -391,7 +397,12 @@ public final class PictureLoader {
             builder.header("Referer", originOf(url));
             builder.header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36");
         }
-        Call call = CLIENT.newCall(builder.build());
+        if (range != null) builder.header("Range", range);
+        return builder.build();
+    }
+
+    private static byte[] tryFetch(Object owner, String url, Map<String, String> headers, boolean firstPass) throws Exception {
+        Call call = CLIENT.newCall(build(url, headers, firstPass, null));
         register(owner, call);
         try (Response response = call.execute()) {
             if (!response.isSuccessful() || response.body() == null) {
@@ -406,6 +417,97 @@ public final class PictureLoader {
             return data;
         } finally {
             unregister(owner, call);
+        }
+    }
+
+    /**
+     * 分段并发下载：先要第一段拿到总长度，再把剩余按 {@link #CHUNK_BYTES} 切给 {@link #CHUNKS} 并发拉。
+     *
+     * <p>日志里同一张 300KB 的图，有时 3 秒、有时 26~37 秒、有时直接 40 秒超时——单条连接吞吐在
+     * 10~100KB/s 之间剧烈波动。分段并发把「最慢那一段」的等待摊开，比一条连接硬等更稳。
+     *
+     * <p>服务器不支持 Range（回 200 或没有 Content-Range）时返回 null，交给单连接整段下载。
+     */
+    private static byte[] fetchChunked(Object owner, String url, Map<String, String> headers) {
+        try {
+            byte[] head;
+            long total;
+            Call call = CLIENT.newCall(build(url, headers, true, "bytes=0-" + (CHUNK_BYTES - 1)));
+            register(owner, call);
+            try (Response response = call.execute()) {
+                if (response.body() == null) return null;
+                int code = response.code();
+                if (code == 200) {
+                    byte[] whole = readAll(response.body().byteStream());
+                    if (whole.length < 1024) return null;
+                    SpiderDebug.log("picture", "image chunked=off len=%d url=%s", whole.length, url);
+                    return whole;
+                }
+                if (code != 206) return null;
+                total = parseTotal(response.header("Content-Range"));
+                head = readAll(response.body().byteStream());
+            } finally {
+                unregister(owner, call);
+            }
+            if (total <= 0 || total > MAX_BYTES) return null;
+            if (head.length >= total) return head;
+            long remain = total - head.length;
+            int count = (int) ((remain + CHUNK_BYTES - 1) / CHUNK_BYTES);
+            if (count <= 0 || count > 12) return null;
+            final byte[][] parts = new byte[count][];
+            final java.util.List<java.util.concurrent.Future<?>> futures = new java.util.ArrayList<>();
+            for (int i = 0; i < count; i++) {
+                final long start = head.length + (long) i * CHUNK_BYTES;
+                final long end = Math.min(start + CHUNK_BYTES - 1, total - 1);
+                final int slot = i;
+                futures.add(CHUNKS.submit(() -> parts[slot] = fetchRange(owner, url, headers, start, end)));
+            }
+            for (java.util.concurrent.Future<?> future : futures) {
+                try {
+                    future.get(READ_TIMEOUT, java.util.concurrent.TimeUnit.MILLISECONDS);
+                } catch (Throwable ignored) {
+                }
+            }
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream((int) Math.min(total, MAX_BYTES));
+            out.write(head);
+            for (byte[] part : parts) {
+                if (part == null) return null;
+                out.write(part);
+            }
+            byte[] data = out.toByteArray();
+            if (data.length < total) return null;
+            SpiderDebug.log("picture", "image chunked=%d len=%d total=%d url=%s", count, data.length, total, url);
+            return data;
+        } catch (Throwable e) {
+            SpiderDebug.log("picture", "image chunked failed url=%s reason=%s", url, e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    private static byte[] fetchRange(Object owner, String url, Map<String, String> headers, long start, long end) {
+        Call call = CLIENT.newCall(build(url, headers, true, "bytes=" + start + "-" + end));
+        register(owner, call);
+        try (Response response = call.execute()) {
+            if (response.code() != 206 || response.body() == null) return null;
+            byte[] data = readAll(response.body().byteStream());
+            long expect = end - start + 1;
+            return data.length >= expect ? data : null;
+        } catch (Throwable e) {
+            return null;
+        } finally {
+            unregister(owner, call);
+        }
+    }
+
+    /** 解析 {@code Content-Range: bytes 0-98303/1234567} 里的总长度。 */
+    private static long parseTotal(String contentRange) {
+        if (contentRange == null) return -1;
+        int slash = contentRange.lastIndexOf('/');
+        if (slash < 0) return -1;
+        try {
+            return Long.parseLong(contentRange.substring(slash + 1).trim());
+        } catch (Throwable e) {
+            return -1;
         }
     }
 
