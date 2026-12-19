@@ -107,22 +107,20 @@ public class PictureViewerActivity extends AppCompatActivity {
     private String title = "";
     private int current;
 
-    /** 退出后播放页要接着看同一张：静态记一份「上次看到第几张」。 */
-    private static volatile int lastIndex = -1;
-    private static volatile String lastKey = "";
+    /** 「上次看到第几张」：退出后播放页接着看同一张，再次进入也从这一张开始。 */
+    private static final java.util.Map<String, Integer> LAST_INDEX = new java.util.HashMap<>();
 
     private String viewerKey() {
         return (siteKey == null ? "" : siteKey) + "|" + (flag == null ? "" : flag) + "|" + (title == null ? "" : title);
     }
 
-    /** 取走与本页匹配的上次页码；不匹配返回 -1。 */
-    public static int consumeLastIndex(String siteKey, String flag, String title) {
+    /** 这本书上次看到第几张；没有记录返回 -1。 */
+    public static int rememberedIndex(String siteKey, String flag, String title) {
         String key = (siteKey == null ? "" : siteKey) + "|" + (flag == null ? "" : flag) + "|" + (title == null ? "" : title);
-        int index = lastIndex;
-        if (!key.equals(lastKey)) return -1;
-        lastIndex = -1;
-        lastKey = "";
-        return index;
+        synchronized (LAST_INDEX) {
+            Integer value = LAST_INDEX.get(key);
+            return value == null ? -1 : value;
+        }
     }
 
     private static class Page {
@@ -337,8 +335,9 @@ public class PictureViewerActivity extends AppCompatActivity {
     }
 
     private void updateCounter(int position) {
-        lastIndex = position;
-        lastKey = viewerKey();
+        synchronized (LAST_INDEX) {
+            LAST_INDEX.put(viewerKey(), position);
+        }
         if (counter == null) return;
         counter.setText(getString(R.string.picture_viewer_counter, position + 1, pages.size()));
     }
@@ -398,7 +397,7 @@ public class PictureViewerActivity extends AppCompatActivity {
     }
 
     private void preloadNearby(int position) {
-        preload(position - 1);
+        // 只预载下一张：CDN 单张要十几秒，预载太多只会把下载队列堆到最后变成「退出后还在跑」
         preload(position + 1);
     }
 

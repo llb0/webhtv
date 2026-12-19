@@ -9,8 +9,12 @@ import android.util.LruCache;
 
 import com.github.catvod.crawler.SpiderDebug;
 
+import okhttp3.Call;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+
 import java.io.InputStream;
-import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -22,8 +26,11 @@ import java.util.concurrent.Executors;
  * <p>为什么不用 Glide：本项目 Glide 用的是 catvod 的 OkHttp 客户端（{@code followRedirects(false)}
  * 加自定义 ProxySelector、手写重定向拦截）。实测这批图片 CDN 在该客户端上只有一行 proxy 选择日志，
  * 之后既没有 connect、也没有 response/failed，请求悬在半空直到超时——而同一张图浏览器/curl 直连
- * 一两秒就 200。图集是「一张张翻」的浏览型内容，悬空一次就等于一直转圈，所以这里直接走
- * {@link HttpURLConnection}（与浏览器同一条路径），并显式设置连接/读取超时与重定向跟随。
+ * 一两秒就 200。
+ *
+ * <p>为什么自己建 OkHttp 客户端而不是 HttpURLConnection：图集几百张图全在同一个 CDN 主机上，
+ * 用 HttpURLConnection 每张图都要新建连接、重做 TLS 握手，日志里常见 10s 连接超时、30s+ 才拿到一张；
+ * 独立客户端带连接池 + HTTP/2 + 会话复用，同一批图基本是连续的。
  *
  * <p>缓存：解码后的 Bitmap 走内存 LRU（按字节计），翻回上一张不再重新下载。
  */
@@ -34,6 +41,13 @@ public final class PictureLoader {
     private static final int MAX_BYTES = 48 * 1024 * 1024;
 
     private static final ExecutorService EXECUTOR = Executors.newFixedThreadPool(3);
+    private static final OkHttpClient CLIENT = new OkHttpClient.Builder()
+            .connectTimeout(CONNECT_TIMEOUT, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .readTimeout(READ_TIMEOUT, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .callTimeout(READ_TIMEOUT + CONNECT_TIMEOUT, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .followRedirects(true)
+            .retryOnConnectionFailure(true)
+            .build();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private static final LruCache<String, Bitmap> CACHE = new LruCache<String, Bitmap>(16 * 1024 * 1024) {
@@ -183,92 +197,50 @@ public final class PictureLoader {
         return maxDim + "|" + url;
     }
 
+    /**
+     * 下载一张图。用独立配好的 OkHttp 客户端：连接池 + HTTP/2 + TLS 会话复用。
+     *
+     * <p>对比过 HttpURLConnection：图集同属一个 CDN 主机，每张图都新建连接时握手要几秒，
+     * 日志里常见 10s 连接超时、30s+ 才拿到一张；复用一条连接后同一批图基本是连续的。
+     */
     private static Bitmap fetch(Object owner, String url, Map<String, String> headers, int maxDim) throws Exception {
         Bitmap bitmap = tryFetch(owner, url, headers, maxDim, true);
         if (bitmap == null) bitmap = tryFetch(owner, url, headers, maxDim, false);
-        if (bitmap == null) throw new IllegalIOException("decode failed");
+        if (bitmap == null) throw new IllegalIOException("fetch failed");
         return bitmap;
     }
 
     private static Bitmap tryFetch(Object owner, String url, Map<String, String> headers, int maxDim, boolean firstPass) throws Exception {
-        HttpURLConnection conn = null;
-        try {
-            conn = (HttpURLConnection) new URL(url).openConnection();
-            register(owner, conn);
-            conn.setConnectTimeout(CONNECT_TIMEOUT);
-            conn.setReadTimeout(READ_TIMEOUT);
-            conn.setInstanceFollowRedirects(true);
-            conn.setRequestMethod("GET");
-            conn.setRequestProperty("Accept", "image/avif,image/webp,image/*,*/*;q=0.8");
-            if (headers != null) {
-                for (Map.Entry<String, String> entry : headers.entrySet()) {
-                    if (entry.getKey() == null || entry.getValue() == null) continue;
-                    try {
-                        conn.setRequestProperty(entry.getKey(), entry.getValue());
-                    } catch (Throwable ignored) {
-                    }
+        Request.Builder builder = new Request.Builder().url(url).get()
+                .header("Accept", "image/avif,image/webp,image/*,*/*;q=0.8");
+        if (headers != null) {
+            for (Map.Entry<String, String> entry : headers.entrySet()) {
+                if (entry.getKey() == null || entry.getValue() == null) continue;
+                try {
+                    builder.header(entry.getKey(), entry.getValue());
+                } catch (Throwable ignored) {
                 }
             }
-            if (!firstPass) {
-                // 重试：去掉可能已经失效的 Referer，改用图片所在站点做 Referer（多数图床只校验同站）
-                conn.setRequestProperty("Referer", originOf(conn.getURL() == null ? url : conn.getURL().toString()));
-                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36");
-            }
-            int code = conn.getResponseCode();
-            if (code < 200 || code >= 300) {
-                SpiderDebug.log("picture", "image http code=%d url=%s", code, url);
+        }
+        if (!firstPass) {
+            // 重试：换同站 Referer + 常见浏览器 UA，多数图床只校验这两项
+            builder.header("Referer", originOf(url));
+            builder.header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36");
+        }
+        Call call = CLIENT.newCall(builder.build());
+        register(owner, call);
+        try (Response response = call.execute()) {
+            if (!response.isSuccessful() || response.body() == null) {
+                SpiderDebug.log("picture", "image http code=%d url=%s", response.code(), url);
                 return null;
             }
-            long length = conn.getContentLengthLong();
+            long length = response.body().contentLength();
             if (length > MAX_BYTES) throw new IllegalIOException("too-large:" + length);
-            byte[] data = readAll(conn.getInputStream());
+            byte[] data = readAll(response.body().byteStream());
             if (data.length < 1024) throw new IllegalIOException("too-small:" + data.length);
             return decode(data, maxDim == 0 ? null : maxDim);
         } finally {
-            unregister(owner, conn);
-            if (conn != null) try {
-                conn.disconnect();
-            } catch (Throwable ignored) {
-            }
-        }
-    }
-
-    private static final java.util.Map<Object, java.util.List<HttpURLConnection>> CONNS = new java.util.HashMap<>();
-    private static final java.util.Map<Object, Boolean> ABANDONED = new java.util.WeakHashMap<>();
-
-    private static void register(Object owner, HttpURLConnection conn) {
-        if (owner == null || conn == null) return;
-        synchronized (CONNS) {
-            CONNS.computeIfAbsent(owner, key -> new java.util.ArrayList<>()).add(conn);
-        }
-    }
-
-    private static void unregister(Object owner, HttpURLConnection conn) {
-        if (owner == null || conn == null) return;
-        synchronized (CONNS) {
-            java.util.List<HttpURLConnection> list = CONNS.get(owner);
-            if (list == null) return;
-            list.remove(conn);
-            if (list.isEmpty()) CONNS.remove(owner);
-        }
-    }
-
-    /** 页面退出：断掉该页名下所有在途连接，并把排队中的任务直接丢弃。 */
-    public static void cancelOwner(Object owner) {
-        if (owner == null) return;
-        synchronized (ABANDONED) {
-            ABANDONED.put(owner, Boolean.TRUE);
-        }
-        java.util.List<HttpURLConnection> list;
-        synchronized (CONNS) {
-            list = CONNS.remove(owner);
-        }
-        if (list == null) return;
-        for (HttpURLConnection conn : list) {
-            try {
-                conn.disconnect();
-            } catch (Throwable ignored) {
-            }
+            unregister(owner, call);
         }
     }
 

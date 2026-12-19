@@ -4436,9 +4436,11 @@ private void setupSeekPreview() {
         List<Episode> items = new ArrayList<>();
         for (int i = 0; i < images.size(); i++) items.add(Episode.create(String.format(Locale.ROOT, "图%d", i + 1), images.get(i)));
         mPictureEpisodes = items;
-        mPictureIndex = 0;
+        int remembered = PictureViewerActivity.rememberedIndex(getKey(), getFlag() == null ? "" : getFlag().getFlag(),
+                mHistory == null ? "" : mHistory.getVodName());
+        mPictureIndex = remembered >= 0 && remembered < images.size() ? remembered : 0;
         mPictureTotal = images.size();
-        mPictureUrl = images.get(0);
+        mPictureUrl = images.get(mPictureIndex);
         mPictureHeaders = new HashMap<>();
         if (result.getHeader() != null) mPictureHeaders.putAll(result.getHeader());
         mPictureHeaders.putAll(PictureUtil.inlineHeaders(mPictureUrl));
@@ -4446,7 +4448,7 @@ private void setupSeekPreview() {
         invalidatePlayerContent();
         mBinding.swipeLayout.setRefreshing(false);
         stopPlayback();
-        enterPictureMode(mPictureUrl, mPictureHeaders, items.get(0).getDisplayName(), 0, mPictureTotal);
+        enterPictureMode(mPictureUrl, mPictureHeaders, items.get(mPictureIndex).getDisplayName(), mPictureIndex, mPictureTotal);
         SpiderDebug.log("picture", "xbpq comic count=%d url=%s", mPictureTotal, mPictureUrl);
         return true;
     }
@@ -4578,9 +4580,9 @@ private void setupSeekPreview() {
     /** 从全屏看图页返回时，把小窗切到刚才看到的那一张（否则回来还是第一张）。 */
     private void syncPicturePositionFromViewer() {
         if (!isPictureMode() || mPictureEpisodes == null || mPictureEpisodes.isEmpty()) return;
-        int index = PictureViewerActivity.consumeLastIndex(getKey(),
+        int index = PictureViewerActivity.rememberedIndex(getKey(),
                 getFlag() == null ? "" : getFlag().getFlag(), mHistory == null ? "" : mHistory.getVodName());
-        if (index <= 0 || index >= mPictureEpisodes.size() || index == mPictureIndex) return;
+        if (index < 0 || index >= mPictureEpisodes.size() || index == mPictureIndex) return;
         Episode episode = mPictureEpisodes.get(index);
         mPictureIndex = index;
         mPictureUrl = PictureUtil.stripHeaders(episode.getUrl());
