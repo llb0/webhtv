@@ -21,6 +21,7 @@ import com.bumptech.glide.load.engine.GlideException;
 import com.bumptech.glide.request.RequestListener;
 import com.bumptech.glide.request.target.Target;
 import com.fongmi.android.tv.R;
+import com.fongmi.android.tv.utils.PictureLoader;
 import com.fongmi.android.tv.utils.PictureUtil;
 import com.fongmi.android.tv.utils.ResUtil;
 
@@ -77,29 +78,22 @@ public class PictureView extends FrameLayout {
     public void bind(String url, Map<String, String> headers, String name, int index, int total) {
         showLoading();
         caption.setText(describe(name, index, total));
-        try {
-            Glide.with(this)
-                    .load(PictureUtil.glideModel(url, headers))
-                    .diskCacheStrategy(DiskCacheStrategy.ALL)
-                    .fitCenter()
-                    .listener(new RequestListener<Drawable>() {
-                        @Override
-                        public boolean onLoadFailed(@Nullable GlideException e, Object model, Target<Drawable> target, boolean isFirstResource) {
-                            progress.setVisibility(GONE);
-                            caption.setText(R.string.picture_viewer_error);
-                            return false;
-                        }
+        Glide.with(this).clear(image);
+        final int target = Math.max(ResUtil.getScreenWidth(), ResUtil.getScreenHeight());
+        PictureLoader.load(url, headers, target, image, new PictureLoader.Callback() {
+            @Override
+            public void onSuccess(android.graphics.Bitmap bitmap) {
+                progress.setVisibility(GONE);
+                image.setImageBitmap(bitmap);
+                caption.setTextColor(Color.WHITE);
+            }
 
-                        @Override
-                        public boolean onResourceReady(Drawable resource, Object model, Target<Drawable> target, DataSource dataSource, boolean isFirstResource) {
-                            progress.setVisibility(GONE);
-                            return false;
-                        }
-                    })
-                    .into(image);
-        } catch (Throwable ignored) {
-            progress.setVisibility(GONE);
-        }
+            @Override
+            public void onError(String reason) {
+                progress.setVisibility(GONE);
+                caption.setText(R.string.picture_viewer_error);
+            }
+        });
     }
 
     private void showLoading() {
@@ -107,6 +101,7 @@ public class PictureView extends FrameLayout {
             Glide.with(this).clear(image);
         } catch (Throwable ignored) {
         }
+        PictureLoader.cancel(image);
         image.setImageDrawable(null);
         progress.setVisibility(VISIBLE);
         caption.setTextColor(Color.WHITE);

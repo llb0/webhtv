@@ -41,6 +41,7 @@ import com.fongmi.android.tv.bean.Episode;
 import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.utils.KeyUtil;
 import com.fongmi.android.tv.utils.Notify;
+import com.fongmi.android.tv.utils.PictureLoader;
 import com.fongmi.android.tv.utils.PictureUtil;
 import com.fongmi.android.tv.utils.ResUtil;
 import com.fongmi.android.tv.utils.TmdbImageSaver;
@@ -389,10 +390,11 @@ public class PictureViewerActivity extends AppCompatActivity {
             return;
         }
         if (TextUtils.isEmpty(page.url)) return;
-        try {
-            Glide.with(this).load(model(page)).diskCacheStrategy(DiskCacheStrategy.ALL).preload();
-        } catch (Throwable ignored) {
-        }
+        PictureLoader.load(page.url, page.headers, targetDim(), null, null);
+    }
+
+    private int targetDim() {
+        return Math.max(getResources().getDisplayMetrics().widthPixels, getResources().getDisplayMetrics().heightPixels);
     }
 
     private Object model(Page page) {
@@ -508,10 +510,7 @@ public class PictureViewerActivity extends AppCompatActivity {
         @Override
         public void onBindViewHolder(@NonNull PageHolder holder, int position) {
             Page page = pages.get(position);
-            try {
-                Glide.with(holder.image).clear(holder.image);
-            } catch (Throwable ignored) {
-            }
+            PictureLoader.cancel(holder.image);
             holder.image.setImageDrawable(null);
             holder.error.setVisibility(View.GONE);
             holder.progress.setVisibility(View.VISIBLE);
@@ -545,27 +544,21 @@ public class PictureViewerActivity extends AppCompatActivity {
         private void bindImage(PageHolder holder, Page page) {
             holder.error.setVisibility(View.GONE);
             holder.progress.setVisibility(View.VISIBLE);
-            Glide.with(holder.image)
-                    .load(model(page))
-                    .diskCacheStrategy(DiskCacheStrategy.ALL)
-                    .fitCenter()
-                    .listener(new RequestListener<Drawable>() {
-                        @Override
-                        public boolean onLoadFailed(@Nullable GlideException e, Object model, Target<Drawable> target, boolean isFirstResource) {
-                            holder.progress.setVisibility(View.GONE);
-                            page.state = FAILED;
-                            showError(holder);
-                            return false;
-                        }
+            PictureLoader.load(page.url, page.headers, targetDim(), holder.image, new PictureLoader.Callback() {
+                @Override
+                public void onSuccess(android.graphics.Bitmap bitmap) {
+                    holder.progress.setVisibility(View.GONE);
+                    holder.image.setImageBitmap(bitmap);
+                    page.state = READY;
+                }
 
-                        @Override
-                        public boolean onResourceReady(Drawable resource, Object model, Target<Drawable> target, DataSource dataSource, boolean isFirstResource) {
-                            holder.progress.setVisibility(View.GONE);
-                            page.state = READY;
-                            return false;
-                        }
-                    })
-                    .into(holder.image);
+                @Override
+                public void onError(String reason) {
+                    holder.progress.setVisibility(View.GONE);
+                    page.state = FAILED;
+                    showError(holder);
+                }
+            });
         }
     }
 

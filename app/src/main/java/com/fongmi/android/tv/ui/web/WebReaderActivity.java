@@ -1527,11 +1527,24 @@ public class WebReaderActivity extends AppCompatActivity {
                 com.fongmi.android.tv.bean.Result r = com.fongmi.android.tv.api.SiteApi.playerContent(siteKey, flag, chapterUrl);
                 String u = r.getRealUrl();
                 String t = u == null ? "" : u.trim();
-                if (t.startsWith("novel://")) kindOut = 1;
-                else if (t.startsWith("pics://") || t.startsWith("manga://")) kindOut = 2;
-                else if (r.needParse()) needHost = true;
-                else kindOut = kind; // 站点已判定为阅读源，内容按当前类型处理
-                payloadOut = u;
+                // XBPQ 这类站点的正文放在 content 里，url 为空：先认它，否则切章永远拿不到内容
+                String contentText = com.fongmi.android.tv.utils.XbpqContentUtil.novelText(r);
+                if (!contentText.isEmpty()) {
+                    kindOut = kind == 0 ? 1 : kind;
+                    payloadOut = contentText;
+                } else if (t.startsWith("novel://")) {
+                    kindOut = 1;
+                    payloadOut = u;
+                } else if (t.startsWith("pics://") || t.startsWith("manga://")) {
+                    kindOut = 2;
+                    payloadOut = u;
+                } else if (r.needParse()) {
+                    needHost = true;
+                    payloadOut = u;
+                } else {
+                    kindOut = kind; // 站点已判定为阅读源，内容按当前类型处理
+                    payloadOut = u;
+                }
                 SpiderDebug.log(TAG, "resolveChapter kind=%d needHost=%b len=%d url=%s",
                         kindOut, needHost, u == null ? 0 : u.length(), chapterUrl);
             } catch (Throwable e) {
