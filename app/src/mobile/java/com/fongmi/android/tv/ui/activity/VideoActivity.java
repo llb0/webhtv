@@ -4420,6 +4420,8 @@ private void setupSeekPreview() {
         if (applyXbpqComic(result)) return;
         // 小说正文（content 是文本）：小窗预览正文，点小窗进全屏阅读器，同样不建播放器
         if (applyXbpqNovel(result)) return;
+        // 图文帖（只有站点那句「本帖为图文」，没有视频地址）：同样走预览，不进播放器
+        if (applyPictureText(result)) return;
         // 图集线路：小窗显示图片，不建播放器；点小窗进全屏看图
         SpiderDebug.log("picture", "check needParse=%s parse=%s multi=%s format=%s url=%s realUrl=%s", result.needParse(), result.shouldUseParse(), result.getUrl().isMulti(), result.getFormat(), result.getUrl().v(), result.getRealUrl());
         if (applyPicturePlayback(result)) return;
@@ -4510,6 +4512,38 @@ private void setupSeekPreview() {
         return true;
     }
 
+    /**
+     * 图文帖接管：站点只为「本帖为图文」的帖子返回说明、拿不到视频地址，于是不进播放器、
+     * 不报错，直接沿用小说的预览态（小窗显示说明，点小窗/集标题才进全屏阅读）。
+     *
+     * @return true 表示本结果已由图文预览接管，调用方不要再起播
+     */
+    private boolean applyPictureText(Result result) {
+        if (result == null || !TextUtils.isEmpty(result.getUrl().v())) return false;
+        String notice = NovelRouter.pictureTextNotice(mVod, result.getMsg());
+        if (notice.isEmpty()) return false;
+        showPictureTextPreview(notice);
+        return true;
+    }
+
+    private void showPictureTextPreview(String notice) {
+        List<Episode> episodes = getCurrentEpisodeItems();
+        if (episodes == null || episodes.isEmpty()) episodes = getFlag() == null ? null : getFlag().getEpisodes();
+        int index = Math.max(getSelectedEpisodePosition(episodes), 0);
+        String name = episodes != null && index < episodes.size() ? episodes.get(index).getDisplayName() : "";
+        mNovelResult = null;   // 没有真实正文：点小窗只提示，不开阅读器
+        mNovelText = notice;
+        mNovelEpisodes = episodes;
+        mNovelIndex = index;
+        mNovelTotal = episodes == null ? 1 : Math.max(episodes.size(), 1);
+        if (mViewModel != null) mViewModel.cancelPlayerContent();
+        invalidatePlayerContent();
+        if (mBinding != null) mBinding.swipeLayout.setRefreshing(false);
+        stopPlayback();
+        enterNovelPreviewMode(name);
+        SpiderDebug.log("picture", "picture-text preview index=%d/%d", mNovelIndex + 1, mNovelTotal);
+    }
+
     private void enterNovelPreviewMode(String name) {
         if (mNovelView == null) {
             mNovelView = new com.fongmi.android.tv.ui.custom.NovelPreviewView(this);
@@ -4543,7 +4577,12 @@ private void setupSeekPreview() {
     }
 
     private void openNovelFullscreen() {
-        if (TextUtils.isEmpty(mNovelText) || mNovelResult == null) return;
+        if (TextUtils.isEmpty(mNovelText)) return;
+        if (mNovelResult == null) {
+            // 图文帖只有站点说明、没有正文：说一句实话，不开阅读器（否则返回即无限重开）
+            Notify.show("本帖为图文，站点未提供图文正文");
+            return;
+        }
         com.fongmi.android.tv.ui.novel.NovelRouter.openInlineReader(this, mNovelResult, getKey(),
                 getFlag() == null ? "" : getFlag().getFlag(), mHistory == null ? getId() : mHistory.getVodId(),
                 mHistory == null ? "" : mHistory.getVodName(), mHistory == null ? "" : mHistory.getVodPic(),
@@ -9717,14 +9756,10 @@ private void setupSeekPreview() {
     @Override
     protected void onError(String msg) {
         if (NovelRouter.isPictureTextError(msg)) {
-            // 站点对「本帖为图文」的帖直接抛异常：能拿到正文就走阅读器（沿用小说那套），
-            // 拿不到就只说一句实话，不把 QuickJSException 摊给用户、也不进换线重试循环。
-            boolean opened = NovelRouter.openPictureText(this, getKey(),
-                    getFlag() == null ? "" : getFlag().getFlag(), mVod,
-                    getCurrentEpisodeItems(), getSelectedEpisodePosition(getCurrentEpisodeItems()));
-            stopPlayback();
-            // 正文确实为空时只给一句中性提示，不弹红色错误层、也不进换线重试
-            if (!opened) Notify.show("本帖为图文，站点没有提供图文正文");
+            // 图文帖：跟小说同形态——只在小窗预览里显示站点给的那句说明，点小窗/集标题才进全屏阅读器。
+            // 绝不在这里直接开阅读器：阅读器一返回，播放器又会拿到同一个结果、报同一个错，
+            // 就会不停开新阅读器（只能杀进程）。
+            showPictureTextPreview(NovelRouter.pictureTextNotice(mVod, msg));
             return;
         }
         if (mOrigin != null) {
