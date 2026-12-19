@@ -5295,20 +5295,11 @@ private boolean runtimeHasSourceBundle;
 
     @Override
     public void onItemClick(Episode item) {
-        // 预览小窗模式下点集标题＝进全屏浏览（和点小窗一样），不要再多点一次
-        if (isNovelPreviewMode()) {
-            openNovelFullscreen();
-            return;
-        }
-        if (isPictureMode()) {
-            List<Episode> items = getFlag() == null ? List.of() : new ArrayList<>(getFlag().getEpisodes());
-            int at = getSelectedEpisodePosition(items);
-            if (at >= 0 && mPictureEpisodes != null && at < mPictureEpisodes.size()) {
-                mPictureIndex = at;
-                mPictureUrl = PictureUtil.stripHeaders(mPictureEpisodes.get(at).getUrl());
-                mPictureHeaders = new java.util.HashMap<>(PictureUtil.inlineHeaders(mPictureUrl));
-            }
-            openPictureFullscreen();
+        // 预览小窗里点集标题：只有「点的就是当前选中那一集」（焦点已经在它上面）才直接进全屏；
+        // 点其它集仍然只是在小窗里切换，并把焦点移过去。
+        if ((isPictureMode() || isNovelPreviewMode()) && item != null && item.isSelected()) {
+            if (isNovelPreviewMode()) openNovelFullscreen();
+            else openPictureFullscreen();
             return;
         }
         // 图集集「一张图就是一集」：进全屏横屏没有意义，点它只是换一张图看

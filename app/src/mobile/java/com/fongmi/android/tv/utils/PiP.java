@@ -140,6 +140,18 @@ public class PiP {
         }
     }
 
+    /** 按「当前是否真有可显示的画面」设置系统的切后台自动画中画开关。 */
+    public void setAutoEnterEnabled(Activity activity, boolean enabled) {
+        try {
+            if (noPiP() || activity == null) return;
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return;
+            builder.setAutoEnterEnabled(enabled && shouldUsePictureInPicture());
+            activity.setPictureInPictureParams(builder.build());
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
     /** 退出浏览形态、回到正常播放时，把 autoEnter 按当前后台播放策略恢复。 */
     public void restoreAutoEnter(Activity activity) {
         try {

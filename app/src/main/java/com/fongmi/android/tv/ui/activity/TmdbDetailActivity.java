@@ -8440,6 +8440,9 @@ public class TmdbDetailActivity extends PlaybackActivity implements TrackDialog.
     }
 
     private void stopInlinePlayerForReload() {
+        // 播放器被清空（小说/图集接管、或切集重载）后没有可显示的画面，关掉系统自动画中画，
+        // 否则切后台会弹一个空白的悬浮窗
+        if (inlinePiP != null) inlinePiP.setAutoEnterEnabled(this, false);
         mAdFeedbackGeneration++;
         subtitlePlaybackSession.stop(this);
         inlineStartPosition = C.TIME_UNSET;
@@ -8498,6 +8501,7 @@ public class TmdbDetailActivity extends PlaybackActivity implements TrackDialog.
             return;
         }
         inlineStarted = true;
+        if (inlinePiP != null) inlinePiP.setAutoEnterEnabled(this, canEnterInlinePiP());
         inlinePlayHealthKey = getKeyText();
         SiteHealthStore.recordPlayAttempt(inlinePlayHealthKey);
         inlinePlayHealthRecorded = false;

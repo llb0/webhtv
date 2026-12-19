@@ -397,8 +397,10 @@ public class PictureViewerActivity extends AppCompatActivity {
     }
 
     private void preloadNearby(int position) {
-        // 只预载下一张：CDN 单张要十几秒，预载太多只会把下载队列堆到最后变成「退出后还在跑」
+        // 预载后两张：单张还要十几秒，只备一张等于用户一翻页就得等。
+        // 再多就没意义了——队列是顺序的，堆太多只会让退出后的尾巴更长。
         preload(position + 1);
+        preload(position + 2);
     }
 
     private void preload(int index) {
