@@ -11977,6 +11977,8 @@ public class TmdbDetailActivity extends PlaybackActivity implements TrackDialog.
     @Override
     protected void onFirstFrameRendered() {
         recordInlinePlayHealth(true, "");
+        // 真有视频画面了：解除浏览形态的 autoEnter 压制（图集/小说接管时 stopInlinePlayerForReload 压制过）
+        if (inlinePiP != null) inlinePiP.setAutoEnterEnabled(this, canEnterInlinePiP());
         if (!detailPlayerFullscreenPending || !modeController.isPlayerMode() || !inlineStarted || !isOwner()) return;
         revealDetailPlayerFullscreen();
     }
@@ -11985,6 +11987,9 @@ public class TmdbDetailActivity extends PlaybackActivity implements TrackDialog.
     protected void onPlayingChanged(boolean isPlaying) {
         if (!isInlinePlayerMode() || !inlineStarted || !isOwner()) return;
         syncInlinePauseInfo(isPlaying);
+        // 播放状态一变就按「当前是否真有视频」重算 autoEnter：参数更新路径（update(view/play)）
+        // 只在未压制时才允许写 true，所以压制/解除的结论必须在这里先给出。
+        if (inlinePiP != null) inlinePiP.setAutoEnterEnabled(this, canEnterInlinePiP());
         updateInlinePiPActions(isPlaying);
         updateInlineButtons(isPlaying);
         updateInlineDisplayPanel();

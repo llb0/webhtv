@@ -18,7 +18,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -41,6 +40,7 @@ import com.fongmi.android.tv.bean.Episode;
 import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.utils.KeyUtil;
 import com.fongmi.android.tv.utils.Notify;
+import com.fongmi.android.tv.ui.custom.ZoomImageView;
 import com.fongmi.android.tv.utils.PictureLoader;
 import com.fongmi.android.tv.utils.PictureUtil;
 import com.fongmi.android.tv.utils.ResUtil;
@@ -508,10 +508,10 @@ public class PictureViewerActivity extends AppCompatActivity {
             cell.setLayoutParams(new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             cell.setBackgroundColor(Color.BLACK);
 
-            ImageView image = new ImageView(parent.getContext());
+            ZoomImageView image = new ZoomImageView(parent.getContext());
             image.setLayoutParams(new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            image.setScaleType(ImageView.ScaleType.FIT_CENTER);
             image.setBackgroundColor(Color.BLACK);
+            image.setOnTap(this::toggleBar);
             cell.addView(image);
 
             ProgressBar progress = new ProgressBar(parent.getContext());
@@ -538,6 +538,7 @@ public class PictureViewerActivity extends AppCompatActivity {
         public void onBindViewHolder(@NonNull PageHolder holder, int position) {
             Page page = pages.get(position);
             PictureLoader.cancel(holder.image);
+            holder.image.reset();
             holder.image.setImageDrawable(null);
             holder.error.setVisibility(View.GONE);
             holder.progress.setVisibility(View.VISIBLE);
@@ -591,11 +592,11 @@ public class PictureViewerActivity extends AppCompatActivity {
 
     private static class PageHolder extends RecyclerView.ViewHolder {
 
-        private final ImageView image;
+        private final ZoomImageView image;
         private final ProgressBar progress;
         private final TextView error;
 
-        private PageHolder(@NonNull View itemView, ImageView image, ProgressBar progress, TextView error) {
+        private PageHolder(@NonNull View itemView, ZoomImageView image, ProgressBar progress, TextView error) {
             super(itemView);
             this.image = image;
             this.progress = progress;

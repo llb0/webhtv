@@ -15,7 +15,6 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -31,9 +30,9 @@ import okhttp3.Response;
 /**
  * {@link PictureModel} 的下载器：网络交给我们，缓存/解码交给 Glide。
  *
- * <p>客户端沿用播放器那份 OkHttp（自带 DoH 解析与代理规则），协议固定 HTTP/1.1；单张按 64KB
- * 分段并发（图床单连接吞吐在 10~100KB/s 之间剧烈抖动，分段能把尾延迟摊平），服务器不支持
- * Range 时回落整段下载。
+ * <p>客户端沿用播放器那份 OkHttp（自带 DoH 解析与代理规则），协议交给 ALPN 协商（与浏览器
+ * 一致，能上 HTTP/2 就上）；取图先按浏览器的方式一条请求顺序读到底，只有收不满/报错时才退到
+ * 64KB 分段并发补齐。
  */
 public final class PictureModelLoader implements ModelLoader<PictureModel, InputStream> {
 
@@ -50,7 +49,6 @@ public final class PictureModelLoader implements ModelLoader<PictureModel, Input
             .callTimeout(READ_TIMEOUT + CONNECT_TIMEOUT, TimeUnit.MILLISECONDS)
             .followRedirects(true)
             .retryOnConnectionFailure(true)
-            .protocols(Collections.singletonList(okhttp3.Protocol.HTTP_1_1))
             .eventListener(Timing.EVENTS)
             .build();
 
@@ -104,16 +102,67 @@ public final class PictureModelLoader implements ModelLoader<PictureModel, Input
         @Override
         public void loadData(@NonNull Priority priority, @NonNull com.bumptech.glide.load.data.DataFetcher.DataCallback<? super InputStream> callback) {
             long start = System.currentTimeMillis();
-            byte[] data = fetchChunked();
-            if (data == null && System.currentTimeMillis() - start <= FAIL_FAST_MS) {
-                data = single(false);
-                if (data == null) data = single(true);
-            }
+            // 先照浏览器的做法：一条请求、顺序读到底。之前一上来就 64KB×5 并发分段，
+            // 对不认识 Range 或按连接限速的图床反而更慢（多连接互相抢带宽、每段各自 TTFB）。
+            byte[] data = streamed();
+            long streamedCost = System.currentTimeMillis() - start;
+            // 只有「快速失败」（拒绝、被截断、空包）才值得并发分段补；真慢（等首字节十几秒）
+            // 再分段只会把时间叠加，所以直接带上 Referer/UA 整段重试一次。
+            if (data == null && streamedCost <= FAIL_FAST_MS) data = fetchChunked();
+            if (data == null) data = single(true);
             if (data == null) {
+                SpiderDebug.log("picture", "image failed url=%s streamed=%dms", model.getUrl(), streamedCost);
                 callback.onLoadFailed(new IOException("picture failed"));
                 return;
             }
             callback.onDataReady(new ByteArrayInputStream(data));
+        }
+
+        /**
+         * 顺序流式下载（与浏览器一致）：一条 GET、边收边攒。
+         *
+         * <p>首字节与总耗时分开打点，能直接看出慢在「等首字节」还是「传太慢」；
+         * 收不满（长度对不上）也算失败，交给分段/重试补齐。
+         */
+        private byte[] streamed() {
+            long start = System.currentTimeMillis();
+            Response response = null;
+            long firstByte = 0;
+            try {
+                Call newCall = CLIENT.newCall(build(model, false, null));
+                call = newCall;
+                response = newCall.execute();
+                if (!response.isSuccessful() || response.body() == null) return null;
+                long declared = response.body().contentLength();
+                InputStream in = response.body().byteStream();
+                ByteArrayOutputStream out = new ByteArrayOutputStream(declared > 0 && declared < MAX_BYTES ? (int) declared : 8192);
+                byte[] buffer = new byte[16 * 1024];
+                int read;
+                while ((read = in.read(buffer)) != -1) {
+                    if (firstByte == 0) firstByte = System.currentTimeMillis() - start;
+                    out.write(buffer, 0, read);
+                    if (out.size() > MAX_BYTES) throw new IOException("too-large");
+                }
+                long cost = System.currentTimeMillis() - start;
+                byte[] data = out.toByteArray();
+                if (data.length < 1024) return null;
+                if (declared > 0 && data.length < declared) {
+                    SpiderDebug.log("picture", "image stream truncated url=%s got=%d want=%d ms=%d", model.getUrl(), data.length, declared, cost);
+                    return null;
+                }
+                SpiderDebug.log("picture", "image stream url=%s bytes=%d first=%dms ms=%d proto=%s", model.getUrl(), data.length, firstByte, cost, response.protocol());
+                return data;
+            } catch (Throwable e) {
+                SpiderDebug.log("picture", "image stream fail url=%s reason=%s ms=%d", model.getUrl(), e.getClass().getSimpleName() + ":" + e.getMessage(), System.currentTimeMillis() - start);
+                return null;
+            } finally {
+                if (response != null) {
+                    try {
+                        response.close();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
         }
 
         @Override

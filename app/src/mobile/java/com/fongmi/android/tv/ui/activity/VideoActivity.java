@@ -4626,7 +4626,43 @@ private void setupSeekPreview() {
         if (mPictureHeaders != null) headers.putAll(mPictureHeaders);
         mPictureHeaders = headers;
         enterPictureMode(mPictureUrl, mPictureHeaders, episode.getDisplayName(), mPictureIndex, mPictureTotal);
+        syncEpisodeSelectionToViewer(episode);
         SpiderDebug.log("picture", "resume index=%d/%d url=%s", mPictureIndex + 1, mPictureTotal, mPictureUrl);
+    }
+
+    /**
+     * 全屏看图返回后，选集列表的「当前集」与焦点也要跟到刚看到的那一集。
+     *
+     * <p>此前只换了小窗里显示的图，但选集的 selected 还停在进入全屏前的那一集：列表高亮、
+     * 焦点、以及再点集标题时的「是否已在焦点上」判断全都错位（点当前看图的那集反而只切小窗，
+     * 点旧集反而直接进全屏）。
+     */
+    private void syncEpisodeSelectionToViewer(Episode episode) {
+        if (episode == null) return;
+        Flag flag = getFlag();
+        if (flag != null) flag.toggle(true, episode);
+        EpisodeAdapter adapter = mEpisodeAdapter;
+        if (adapter == null) return;
+        adapter.notifyDataSetChanged();
+        int position = adapter.getPosition(episode);
+        if (position < 0) return;
+        mBinding.episode.post(() -> scrollEpisodeToPosition(position));
+        requestEpisodeFocus(position, 0);
+    }
+
+    private void requestEpisodeFocus(int position, int attempt) {
+        mBinding.episode.postDelayed(() -> {
+            if (isFinishing() || isDestroyed() || !isPictureMode()) return;
+            RecyclerView list = mBinding.episode;
+            for (int i = 0; i < list.getChildCount(); i++) {
+                View child = list.getChildAt(i);
+                RecyclerView.ViewHolder holder = list.findContainingViewHolder(child);
+                if (holder == null || holder.getBindingAdapterPosition() != position) continue;
+                if (!child.hasFocus()) child.requestFocus();
+                return;
+            }
+            if (attempt < 2) requestEpisodeFocus(position, attempt + 1);
+        }, attempt == 0 ? 0 : 120);
     }
 
     private void openPictureFullscreen() {

@@ -4692,7 +4692,26 @@ private boolean runtimeHasSourceBundle;
         if (mPictureHeaders != null) headers.putAll(mPictureHeaders);
         mPictureHeaders = headers;
         enterPictureMode(mPictureUrl, mPictureHeaders, episode.getDisplayName(), mPictureIndex, mPictureTotal);
+        syncEpisodeSelectionToViewer(episode);
         SpiderDebug.log("picture", "resume index=%d/%d url=%s", mPictureIndex + 1, mPictureTotal, mPictureUrl);
+    }
+
+    /**
+     * 全屏看图返回后，选集列表的「当前集」与焦点也要跟到刚看到的那一集。
+     *
+     * <p>此前只换了小窗里的图，选集 selected 还停在进入全屏前那一集：高亮、焦点、以及再点
+     * 集标题时「焦点是否已在它上面」的判断全部错位。
+     */
+    private void syncEpisodeSelectionToViewer(Episode episode) {
+        if (episode == null) return;
+        Flag flag = getFlag();
+        if (flag != null) flag.toggle(true, episode);
+        EpisodeAdapter adapter = mEpisodeAdapter;
+        if (adapter == null) return;
+        int position = adapter.getSelectedPosition();
+        adapter.notifyDataSetChanged();
+        if (position < 0) return;
+        scrollToEpisode(position, true);
     }
 
     private void openPictureFullscreen() {
