@@ -39,6 +39,26 @@ public final class PictureLoader {
     private static final int READ_TIMEOUT = 30_000;
     private static final int MAX_BYTES = 48 * 1024 * 1024;
 
+    /**
+     * IPv4 优先解析。
+     *
+     * <p>图床同时下发 IPv6/IPv4 记录，设备所在网络若 IPv6 不通，OkHttp 会先连 IPv6 一直等到超时
+     * 才回落 IPv4（日志里单张图 20~28 秒、连接阶段占大头就是这个原因）；浏览器有并发探测所以秒开。
+     * 这里把 IPv4 排到前面，把「先撞墙再回落」变成「一次连上」。
+     */
+    private static final okhttp3.Dns IPV4_FIRST = hostname -> {
+        java.util.List<java.net.InetAddress> all = okhttp3.Dns.SYSTEM.lookup(hostname);
+        java.util.List<java.net.InetAddress> v4 = new java.util.ArrayList<>();
+        java.util.List<java.net.InetAddress> v6 = new java.util.ArrayList<>();
+        for (java.net.InetAddress address : all) {
+            if (address instanceof java.net.Inet4Address) v4.add(address);
+            else v6.add(address);
+        }
+        if (v4.isEmpty()) return all;
+        v4.addAll(v6);
+        return v4;
+    };
+
     private static final ExecutorService EXECUTOR = Executors.newFixedThreadPool(3);
     private static final OkHttpClient CLIENT = new OkHttpClient.Builder()
             .connectTimeout(CONNECT_TIMEOUT, java.util.concurrent.TimeUnit.MILLISECONDS)
@@ -47,8 +67,11 @@ public final class PictureLoader {
             .followRedirects(true)
             .retryOnConnectionFailure(true)
             .eventListener(Timing.EVENTS)
+            .dns(IPV4_FIRST)
             .build();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
+
 
     /**
      * 网络计时：把一次请求拆成 dns / connect / tls / 首字节 / 总耗时。
