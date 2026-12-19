@@ -62,6 +62,7 @@ import androidx.transition.TransitionManager;
 import androidx.viewbinding.ViewBinding;
 import com.bumptech.glide.request.transition.Transition;
 import com.fongmi.android.tv.App;
+import com.fongmi.android.tv.ui.novel.NovelRouter;
 import com.fongmi.android.tv.ui.audio.AudioMiniSession;
 import com.fongmi.android.tv.Constant;
 import com.fongmi.android.tv.R;
@@ -9715,6 +9716,17 @@ private void setupSeekPreview() {
 
     @Override
     protected void onError(String msg) {
+        if (NovelRouter.isPictureTextError(msg)) {
+            // 站点对「本帖为图文」的帖直接抛异常：能拿到正文就走阅读器（沿用小说那套），
+            // 拿不到就只说一句实话，不把 QuickJSException 摊给用户、也不进换线重试循环。
+            boolean opened = NovelRouter.openPictureText(this, getKey(),
+                    getFlag() == null ? "" : getFlag().getFlag(), mVod,
+                    getCurrentEpisodeItems(), getSelectedEpisodePosition(getCurrentEpisodeItems()));
+            stopPlayback();
+            // 正文确实为空时只给一句中性提示，不弹红色错误层、也不进换线重试
+            if (!opened) Notify.show("本帖为图文，站点没有提供图文正文");
+            return;
+        }
         if (mOrigin != null) {
             showOriginError(msg);
             return;

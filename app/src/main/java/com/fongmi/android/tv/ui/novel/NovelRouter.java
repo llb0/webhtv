@@ -183,6 +183,44 @@ public final class NovelRouter {
         return true;
     }
 
+    /* ---------------- 图文帖：站点脚本直接抛「没有视频附件」时改走阅读器 ---------------- */
+
+    /**
+     * 站点脚本对「本帖为图文、没有视频附件」的帖直接抛异常（日志里是
+     * {@code QuickJSException: UnhandledPromiseRejectionException: 本帖没有视频附件}）。
+     * 这不是播放器的问题，识别出来交给图文分支，不要把这串异常摊给用户。
+     */
+    public static boolean isPictureTextError(String msg) {
+        if (TextUtils.isEmpty(msg)) return false;
+        return msg.contains("没有视频附件") || msg.contains("本帖为图文");
+    }
+
+    /**
+     * 图文帖按「现有小说流程」读：正文（vod.content，可能含 {@code <img>}）包成一个 Result 的
+     * content，直接交给 {@link #openInlineReader} —— 章节表、书身份、书架收藏、阅读进度、
+     * reader.html 的图文渲染全部复用小说那一套，不另起一条只给图文用的分支。
+     *
+     * <p>正文为空时返回 false，调用方给一句实话，不去伪造内容。
+     */
+    public static boolean openPictureText(Activity activity, String siteKey, String flag, Vod vod,
+                                          List<Episode> episodes, int position) {
+        if (activity == null || vod == null) return false;
+        String body = vod.getContent();
+        if (TextUtils.isEmpty(body)) return false;
+        // Result 没有 content 的 setter：按站点下发 content 时的同一形态反序列化，保证
+        // readerPayload() 取到的就是这段正文（与 XBPQ 小说走的是同一条取值路径）。
+        com.google.gson.JsonObject payload = new com.google.gson.JsonObject();
+        payload.addProperty("content", body.trim());
+        Result result = com.fongmi.android.tv.App.gson().fromJson(payload.toString(), Result.class);
+        if (result == null) return false;
+        openInlineReader(activity, result, siteKey, flag,
+                vod.getId() == null ? "" : vod.getId(),
+                vod.getName() == null ? "" : vod.getName(),
+                vod.getPic() == null ? "" : vod.getPic(),
+                episodes, Math.max(0, position));
+        return true;
+    }
+
     /* ---------------- 内容判定 ---------------- */
 
     private static boolean isComic(String url) {

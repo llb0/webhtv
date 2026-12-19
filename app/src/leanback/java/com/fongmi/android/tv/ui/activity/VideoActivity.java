@@ -64,6 +64,7 @@ import com.fongmi.android.tv.bean.EpisodePositionCache;
 import com.fongmi.android.tv.bean.Flag;
 import com.fongmi.android.tv.bean.FlagPreferenceCache;
 import com.fongmi.android.tv.theme.WebHtvAlertDialogBuilder;
+import com.fongmi.android.tv.ui.novel.NovelRouter;
 import com.fongmi.android.tv.ui.helper.EpisodeSeasonSnapshot;
 import com.fongmi.android.tv.bean.History;
 import com.fongmi.android.tv.bean.Keep;
@@ -8371,6 +8372,18 @@ private boolean runtimeHasSourceBundle;
 
     @Override
     protected void onError(String msg) {
+        if (NovelRouter.isPictureTextError(msg)) {
+            // 站点对「本帖为图文」的帖直接抛异常：能拿到正文就走阅读器（沿用小说那套），
+            // 拿不到就只说一句实话，不把 QuickJSException 摊给用户、也不进换线重试循环。
+            List<Episode> episodes = getFlag() == null ? null : getFlag().getEpisodes();
+            boolean opened = NovelRouter.openPictureText(this, getKey(),
+                    getFlag() == null ? "" : getFlag().getFlag(), mVod,
+                    episodes, getSelectedEpisodePosition(episodes));
+            stopPlayback();
+            // 正文确实为空时只给一句中性提示，不弹红色错误层、也不进换线重试
+            if (!opened) Notify.show("本帖为图文，站点没有提供图文正文");
+            return;
+        }
         if (mOrigin != null) {
             showOriginError(msg);
             return;

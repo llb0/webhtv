@@ -17,12 +17,13 @@ import androidx.appcompat.widget.AppCompatImageView;
  * 看图页用的可缩放图片视图：双指缩放、放大后单指拖动、双击放大/还原。
  *
  * <p>基线永远是「整图 FIT_CENTER」：{@link #baseScale} 由控件尺寸与图片尺寸算出，
- * 缩放范围固定在 baseScale ~ baseScale*{@link #MAX_ZOOM_FACTOR}，所以任何一次手势结束
- * 都不会缩出黑边、也不会比屏幕还小。
+ * 缩放范围固定在 baseScale ~ baseScale*{@link #MAX_ZOOM_FACTOR}，手势结束不会缩出黑边、
+ * 也不会比屏幕还小。
  *
- * <p>与 ViewPager2 的配合：未放大时不消费触摸（翻页手势照旧交给 pager）；
- * 一旦放大或出现第二根手指，就 requestDisallowInterceptTouchEvent 把触摸留在本控件里，
- * 拖动到边界也不还给 pager —— 否则放大状态下想平移会突然翻页。
+ * <p>与 ViewPager2 的配合（关键）：{@code ACTION_DOWN} 一律消费，否则本控件拿不到后续的
+ * POINTER_DOWN / UP，双指与双击都收不到事件（表现就是「双指不缩放、双击被单击吃掉」）；
+ * 未放大时每次 MOVE 把 {@code requestDisallowInterceptTouchEvent} 置回 false，翻页仍由
+ * pager 接管（它拦截时会给我们 ACTION_CANCEL，正好打断手势）。
  */
 public class ZoomImageView extends AppCompatImageView {
 
@@ -98,8 +99,28 @@ public class ZoomImageView extends AppCompatImageView {
         setImageMatrix(matrix);
     }
 
-    private boolean isZoomed() {
+    public boolean isZoomed() {
         return scale > baseScale + 0.01f;
+    }
+
+    /** 电视端遥控器双击 OK：在放大与整图之间切换。 */
+    public void toggleZoom() {
+        if (getDrawable() == null) return;
+        if (isZoomed()) {
+            applyCentered(baseScale);
+            scale = baseScale;
+            return;
+        }
+        zoomAt(getWidth() / 2f, getHeight() / 2f, Math.min(baseScale * MAX_ZOOM_FACTOR, baseScale * 2f));
+    }
+
+    private void zoomAt(float focusX, float focusY, float target) {
+        float applied = target / scale;
+        if (Math.abs(applied - 1f) < 0.0001f) return;
+        matrix.postScale(applied, applied, focusX, focusY);
+        scale = target;
+        setImageMatrix(matrix);
+        drag(0, 0);
     }
 
     @Override
@@ -107,36 +128,32 @@ public class ZoomImageView extends AppCompatImageView {
         if (getDrawable() == null) return super.onTouchEvent(event);
         scaleDetector.onTouchEvent(event);
         tapDetector.onTouchEvent(event);
-        int action = event.getActionMasked();
-        switch (action) {
+        switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 lastX = event.getX();
                 lastY = event.getY();
-                if (isZoomed()) {
-                    getParent().requestDisallowInterceptTouchEvent(true);
-                    return true;
-                }
-                return false;
+                // 未放大时不抢事件：pager 仍能在 MOVE 阶段拦截走翻页
+                getParent().requestDisallowInterceptTouchEvent(isZoomed());
+                return true;
             case MotionEvent.ACTION_POINTER_DOWN:
                 getParent().requestDisallowInterceptTouchEvent(true);
                 return true;
             case MotionEvent.ACTION_MOVE:
-                if (isZoomed() || event.getPointerCount() > 1 || scaleDetector.isInProgress()) {
+                if (isZoomed() || scaleDetector.isInProgress() || event.getPointerCount() > 1) {
+                    getParent().requestDisallowInterceptTouchEvent(true);
                     drag(event.getX() - lastX, event.getY() - lastY);
                     lastX = event.getX();
                     lastY = event.getY();
-                    return true;
+                } else {
+                    getParent().requestDisallowInterceptTouchEvent(false);
                 }
-                return false;
+                return true;
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
-                if (isZoomed()) {
-                    getParent().requestDisallowInterceptTouchEvent(false);
-                    return true;
-                }
-                return false;
+                getParent().requestDisallowInterceptTouchEvent(false);
+                return true;
             default:
-                return isZoomed();
+                return true;
         }
     }
 
@@ -145,14 +162,13 @@ public class ZoomImageView extends AppCompatImageView {
         float scaleX = values[Matrix.MSCALE_X];
         float transX = values[Matrix.MTRANS_X] + dx;
         float transY = values[Matrix.MTRANS_Y] + dy;
-        float iw = getDrawable() == null ? 0 : getDrawable().getIntrinsicWidth();
-        float ih = getDrawable() == null ? 0 : getDrawable().getIntrinsicHeight();
+        Drawable drawable = getDrawable();
+        float iw = drawable == null ? 0 : drawable.getIntrinsicWidth();
+        float ih = drawable == null ? 0 : drawable.getIntrinsicHeight();
         float contentW = iw * scaleX;
         float contentH = ih * scaleX;
-        transX = clamp(transX, getWidth() - contentW, 0);
-        transY = clamp(transY, getHeight() - contentH, 0);
-        values[Matrix.MTRANS_X] = transX;
-        values[Matrix.MTRANS_Y] = transY;
+        values[Matrix.MTRANS_X] = clamp(transX, getWidth() - contentW, 0);
+        values[Matrix.MTRANS_Y] = clamp(transY, getHeight() - contentH, 0);
         matrix.setValues(values);
         setImageMatrix(matrix);
     }
@@ -167,14 +183,8 @@ public class ZoomImageView extends AppCompatImageView {
 
         @Override
         public boolean onScale(ScaleGestureDetector detector) {
-            float factor = detector.getScaleFactor();
-            float target = Math.max(baseScale, Math.min(baseScale * MAX_ZOOM_FACTOR, scale * factor));
-            float applied = target / scale;
-            if (Math.abs(applied - 1f) < 0.0001f) return true;
-            matrix.postScale(applied, applied, detector.getFocusX(), detector.getFocusY());
-            scale = target;
-            setImageMatrix(matrix);
-            drag(0, 0);
+            float target = Math.max(baseScale, Math.min(baseScale * MAX_ZOOM_FACTOR, scale * detector.getScaleFactor()));
+            zoomAt(detector.getFocusX(), detector.getFocusY(), target);
             return true;
         }
     }
@@ -193,11 +203,7 @@ public class ZoomImageView extends AppCompatImageView {
                 applyCentered(baseScale);
                 scale = baseScale;
             } else {
-                float target = Math.min(baseScale * MAX_ZOOM_FACTOR, baseScale * 2f);
-                matrix.postScale(target / scale, target / scale, e.getX(), e.getY());
-                scale = target;
-                setImageMatrix(matrix);
-                drag(0, 0);
+                zoomAt(e.getX(), e.getY(), Math.min(baseScale * MAX_ZOOM_FACTOR, baseScale * 2f));
             }
             return true;
         }

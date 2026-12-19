@@ -9,6 +9,7 @@ import android.graphics.Color;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
@@ -96,6 +97,8 @@ public class PictureViewerActivity extends AppCompatActivity {
     private final Runnable hideBarRunnable = () -> setBarVisible(false);
 
     private ExecutorService executor;
+    private static final long DOUBLE_KEY_WINDOW = 400;
+    private long lastCenterKeyAt;
     private ViewPager2 pager;
     private PageAdapter adapter;
     private TextView counter;
@@ -327,6 +330,35 @@ public class PictureViewerActivity extends AppCompatActivity {
         if (!show && Util.isLeanback() && pager != null) pager.requestFocus();
     }
 
+    /**
+     * 电视端没有触摸，双击缩放用遥控器「双击 OK」：两次 OK 间隔在 400ms 内即视为双击，
+     * 在放大与整图之间切换；单击 OK 仍然走 pager 的默认处理（不出工具栏，保持原行为）。
+     */
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
+            long now = SystemClock.uptimeMillis();
+            if (now - lastCenterKeyAt <= DOUBLE_KEY_WINDOW) {
+                lastCenterKeyAt = 0;
+                ZoomImageView image = currentZoomImage();
+                if (image != null) {
+                    image.toggleZoom();
+                    return true;
+                }
+            }
+            lastCenterKeyAt = now;
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    private ZoomImageView currentZoomImage() {
+        if (pager == null || pager.getChildCount() == 0) return null;
+        View child = pager.getChildAt(0);
+        if (!(child instanceof RecyclerView)) return null;
+        RecyclerView.ViewHolder holder = ((RecyclerView) child).findViewHolderForAdapterPosition(current);
+        return holder instanceof PageHolder ? ((PageHolder) holder).image : null;
+    }
+
     /** 电视端把焦点交给保存按钮时也要把工具栏亮出来。 */
     private void showBar() {
         if (bar == null) return;
@@ -530,7 +562,6 @@ public class PictureViewerActivity extends AppCompatActivity {
             error.setVisibility(View.GONE);
             cell.addView(error);
 
-            cell.setOnClickListener(v -> toggleBar());
             return new PageHolder(cell, image, progress, error);
         }
 
