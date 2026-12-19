@@ -107,6 +107,24 @@ public class PictureViewerActivity extends AppCompatActivity {
     private String title = "";
     private int current;
 
+    /** 退出后播放页要接着看同一张：静态记一份「上次看到第几张」。 */
+    private static volatile int lastIndex = -1;
+    private static volatile String lastKey = "";
+
+    private String viewerKey() {
+        return (siteKey == null ? "" : siteKey) + "|" + (flag == null ? "" : flag) + "|" + (title == null ? "" : title);
+    }
+
+    /** 取走与本页匹配的上次页码；不匹配返回 -1。 */
+    public static int consumeLastIndex(String siteKey, String flag, String title) {
+        String key = (siteKey == null ? "" : siteKey) + "|" + (flag == null ? "" : flag) + "|" + (title == null ? "" : title);
+        int index = lastIndex;
+        if (!key.equals(lastKey)) return -1;
+        lastIndex = -1;
+        lastKey = "";
+        return index;
+    }
+
     private static class Page {
 
         private final Episode episode;
@@ -319,6 +337,8 @@ public class PictureViewerActivity extends AppCompatActivity {
     }
 
     private void updateCounter(int position) {
+        lastIndex = position;
+        lastKey = viewerKey();
         if (counter == null) return;
         counter.setText(getString(R.string.picture_viewer_counter, position + 1, pages.size()));
     }

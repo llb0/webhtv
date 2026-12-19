@@ -293,7 +293,7 @@ public final class NovelRouter {
         it.putExtra(WebReaderActivity.EXTRA_FLAG, flag == null ? "" : flag);
         // vodId 从 historyKey（siteKey@@@vodId@@@cid）解出：没有它 ReaderHistory 无法标识一本书，
         // 这条分流路径上的阅读进度会既不记录也不恢复。
-        it.putExtra(WebReaderActivity.EXTRA_VOD_ID, vodIdOf(historyKey));
+        it.putExtra(WebReaderActivity.EXTRA_VOD_ID, vodId == null ? "" : vodId);
         it.putExtra(WebReaderActivity.EXTRA_VOD_NAME, vodName == null ? "" : vodName);
         it.putExtra(WebReaderActivity.EXTRA_VOD_PIC, vodPic == null ? "" : vodPic);
         it.putExtra(WebReaderActivity.EXTRA_INDEX, Math.max(0, position));
@@ -308,7 +308,7 @@ public final class NovelRouter {
      * 必须打开。之前按播放图标才进阅读器，就是被那套判断吃掉了首次打开。
      */
     public static void openInlineReader(Activity activity, Result result, String siteKey, String flag,
-                                        String vodName, String vodPic, String historyKey,
+                                        String vodId, String vodName, String vodPic,
                                         List<Episode> episodes, int position) {
         if (activity == null || result == null) return;
         int kind = readerUrlKind(result);
@@ -327,7 +327,7 @@ public final class NovelRouter {
         it.putExtra(WebReaderActivity.EXTRA_CACHE_KEY, WebReaderActivity.cacheLargeData(payload, ch));
         it.putExtra(WebReaderActivity.EXTRA_SITE_KEY, pureSiteKey(siteKey));
         it.putExtra(WebReaderActivity.EXTRA_FLAG, flag == null ? "" : flag);
-        it.putExtra(WebReaderActivity.EXTRA_VOD_ID, vodIdOf(historyKey));
+        it.putExtra(WebReaderActivity.EXTRA_VOD_ID, vodId == null ? "" : vodId);
         it.putExtra(WebReaderActivity.EXTRA_VOD_NAME, vodName == null ? "" : vodName);
         it.putExtra(WebReaderActivity.EXTRA_VOD_PIC, vodPic == null ? "" : vodPic);
         it.putExtra(WebReaderActivity.EXTRA_INDEX, index);

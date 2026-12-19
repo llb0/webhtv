@@ -52,6 +52,12 @@ public class NovelPreviewView extends FrameLayout {
         scroll.setLayoutParams(new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setOverScrollMode(OVER_SCROLL_NEVER);
+        // 预览只展示、不滚动：滚动会吃掉点击，导致「点小窗没反应」
+        scroll.setEnabled(false);
+        scroll.setFocusable(false);
+        scroll.setClickable(false);
+        body.setClickable(false);
+        body.setFocusable(false);
         scroll.addView(body);
         addView(scroll);
 

@@ -4585,8 +4585,9 @@ private boolean runtimeHasSourceBundle;
     private void openNovelFullscreen() {
         if (TextUtils.isEmpty(mNovelText) || mNovelResult == null) return;
         com.fongmi.android.tv.ui.novel.NovelRouter.openInlineReader(this, mNovelResult, getKey(),
-                getFlag() == null ? "" : getFlag().getFlag(), mHistory == null ? "" : mHistory.getVodName(),
-                mHistory == null ? "" : mHistory.getVodPic(), getHistoryKey(), mNovelEpisodes, mNovelIndex);
+                getFlag() == null ? "" : getFlag().getFlag(), mHistory == null ? getId() : mHistory.getVodId(),
+                mHistory == null ? "" : mHistory.getVodName(), mHistory == null ? "" : mHistory.getVodPic(),
+                mNovelEpisodes, mNovelIndex);
     }
 
     /**
@@ -4645,6 +4646,22 @@ private boolean runtimeHasSourceBundle;
 
     private boolean isPictureMode() {
         return mPictureView != null && mPictureView.getVisibility() == View.VISIBLE && !TextUtils.isEmpty(mPictureUrl);
+    }
+
+    /** 从全屏看图页返回时，把小窗切到刚才看到的那一张（否则回来还是第一张）。 */
+    private void syncPicturePositionFromViewer() {
+        if (!isPictureMode() || mPictureEpisodes == null || mPictureEpisodes.isEmpty()) return;
+        int index = PictureViewerActivity.consumeLastIndex(getKey(),
+                getFlag() == null ? "" : getFlag().getFlag(), mHistory == null ? "" : mHistory.getVodName());
+        if (index <= 0 || index >= mPictureEpisodes.size() || index == mPictureIndex) return;
+        Episode episode = mPictureEpisodes.get(index);
+        mPictureIndex = index;
+        mPictureUrl = PictureUtil.stripHeaders(episode.getUrl());
+        Map<String, String> headers = new HashMap<>(PictureUtil.inlineHeaders(episode.getUrl()));
+        if (mPictureHeaders != null) headers.putAll(mPictureHeaders);
+        mPictureHeaders = headers;
+        enterPictureMode(mPictureUrl, mPictureHeaders, episode.getDisplayName(), mPictureIndex, mPictureTotal);
+        SpiderDebug.log("picture", "resume index=%d/%d url=%s", mPictureIndex + 1, mPictureTotal, mPictureUrl);
     }
 
     private void openPictureFullscreen() {
@@ -5287,6 +5304,7 @@ private boolean runtimeHasSourceBundle;
     protected void onResume() {
         super.onResume();
         if(isTmdbSourceEnabled() && mTmdbUIAdapter!=null)mTmdbUIAdapter.refreshManualEpisodeMatches();
+        syncPicturePositionFromViewer();
     }
 
     private void onEpisodeLongClick(Episode item) {

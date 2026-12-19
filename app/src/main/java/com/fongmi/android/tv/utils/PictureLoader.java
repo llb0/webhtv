@@ -66,7 +66,7 @@ public final class PictureLoader {
      * @param url     图片地址（可带内联请求头，这里会剥掉）
      * @param headers 需要的请求头（Referer/Cookie/UA 等）
      * @param maxDim  目标长边像素（0 表示按原图解码）
-     * @param tag     调用方标记；若为 View，视图回收时会用 {@link #cancel(Object)} 取消回调
+     * @param tag     调用方标记（通常是承载图片的 View）；配合 {@link #cancel(Object)} 丢弃过期回调
      */
     public static void load(final String url, final Map<String, String> headers, final int maxDim,
                             final Object tag, final Callback callback) {
@@ -75,10 +75,23 @@ public final class PictureLoader {
             if (callback != null) callback.onError("empty-url");
             return;
         }
-        Bitmap cached = CACHE.get(cacheKey(clean, maxDim));
+        final String key = cacheKey(clean, maxDim);
+        Bitmap cached = CACHE.get(key);
         if (cached != null && !cached.isRecycled()) {
             if (callback != null) callback.onSuccess(cached);
             return;
+        }
+        final int generation = generationOf(tag);
+        final Entry entry = new Entry(callback, tag, generation);
+        synchronized (LISTENERS) {
+            java.util.List<Entry> waiting = LISTENERS.get(key);
+            if (waiting != null) {
+                waiting.add(entry);
+                return;
+            }
+            java.util.List<Entry> fresh = new java.util.ArrayList<>();
+            fresh.add(entry);
+            LISTENERS.put(key, fresh);
         }
         EXECUTOR.execute(() -> {
             Bitmap bitmap = null;
@@ -91,28 +104,60 @@ public final class PictureLoader {
             }
             long cost = System.currentTimeMillis() - start;
             if (bitmap != null) {
-                CACHE.put(cacheKey(clean, maxDim), bitmap);
-                SpiderDebug.log("picture", "image ok url=%s bytes=%dx%d ms=%d", clean, bitmap.getWidth(), bitmap.getHeight(), cost);
+                CACHE.put(key, bitmap);
+                SpiderDebug.log("picture", "image ok url=%s %dx%d ms=%d", clean, bitmap.getWidth(), bitmap.getHeight(), cost);
             } else {
                 SpiderDebug.log("picture", "image fail url=%s reason=%s ms=%d", clean, reason, cost);
             }
             final Bitmap result = bitmap;
             final String failReason = reason;
+            final java.util.List<Entry> listeners;
+            synchronized (LISTENERS) {
+                listeners = LISTENERS.remove(key);
+            }
             MAIN.post(() -> {
-                if (tag != null && CANCELED.remove(tag) != null) return;
-                if (callback == null) return;
-                if (result != null && !result.isRecycled()) callback.onSuccess(result);
-                else callback.onError(failReason.isEmpty() ? "no-bitmap" : failReason);
+                if (listeners == null) return;
+                for (Entry listener : listeners) {
+                    // 视图在下载期间被复用/销毁：这一份回调已经过期，贴上去只会串图或一直转圈
+                    if (listener.tag != null && generationOf(listener.tag) != listener.generation) continue;
+                    if (listener.callback == null) continue;
+                    if (result != null && !result.isRecycled()) listener.callback.onSuccess(result);
+                    else listener.callback.onError(failReason.isEmpty() ? "no-bitmap" : failReason);
+                }
             });
         });
     }
 
-    private static final java.util.Map<Object, Boolean> CANCELED = new java.util.WeakHashMap<>();
+    private static final class Entry {
+
+        private final Callback callback;
+        private final Object tag;
+        private final int generation;
+
+        private Entry(Callback callback, Object tag, int generation) {
+            this.callback = callback;
+            this.tag = tag;
+            this.generation = generation;
+        }
+    }
+
+    private static final java.util.Map<Object, Integer> GENERATIONS = new java.util.WeakHashMap<>();
+    private static final java.util.Map<String, java.util.List<Entry>> LISTENERS = new java.util.HashMap<>();
+
+    private static int generationOf(Object tag) {
+        if (tag == null) return 0;
+        synchronized (GENERATIONS) {
+            Integer value = GENERATIONS.get(tag);
+            return value == null ? 0 : value;
+        }
+    }
 
     /** 取消某视图在途回调（视图被复用/销毁时调用，避免把图贴到错误的 holder 上）。 */
     public static void cancel(Object tag) {
         if (tag == null) return;
-        CANCELED.put(tag, Boolean.TRUE);
+        synchronized (GENERATIONS) {
+            GENERATIONS.put(tag, generationOf(tag) + 1);
+        }
     }
 
     private static String cacheKey(String url, int maxDim) {
