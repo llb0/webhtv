@@ -1305,6 +1305,8 @@ public class WebReaderActivity extends AppCompatActivity {
                     } else {
                         LegadoBookService.saveToShelf(readerBook);
                     }
+                    // 收藏成功了就别再在退出时弹「是否加入书架」
+                    previewBook = false;
                     ReaderToast.show(this, "已加入书架");
                 } catch (Throwable e) {
                     ReaderToast.show(this, e.getMessage() == null ? "加入书架失败" : e.getMessage());
@@ -2245,6 +2247,8 @@ public class WebReaderActivity extends AppCompatActivity {
 
     /** 未收藏的临时阅读退出前询问一次；确认后才落书架，阅读本身不自动收藏。 */
     private void confirmExit() {
+        // 阅读过程中已经点五星收藏过，退出就不该再问一次「是否加入书架」
+        if (previewBook && inShelf()) previewBook = false;
         if (!previewBook || addShelfAsked || isFinishing()) {
             finish();
             return;
@@ -2257,6 +2261,16 @@ public class WebReaderActivity extends AppCompatActivity {
                 .setNegativeButton("不加入", (d, w) -> finish())
                 .setOnCancelListener(d -> finish())
                 .show();
+    }
+
+    /** 本书当前是否已在书架（收藏星标 / 退出询问共用这一个判据）。 */
+    private boolean inShelf() {
+        if (readerBook == null) return false;
+        try {
+            return ReaderBookStore.get().find(readerBook.id) != null;
+        } catch (Throwable e) {
+            return false;
+        }
     }
 
     private void addPreviewToShelf() {

@@ -24,14 +24,16 @@ import java.util.concurrent.Executors;
  *
  * <p>为什么不用 Glide：本项目 Glide 用的是 catvod 的 OkHttp 客户端（{@code followRedirects(false)}
  * 加自定义 ProxySelector、手写重定向拦截）。实测这批图片 CDN 在该客户端上只有一行 proxy 选择日志，
- * 之后既没有 connect、也没有 response/failed，请求悬在半空直到超时——而同一张图浏览器/curl 直连
- * 一两秒就 200。
+ * 之后既没有 connect、也没有 response/failed，请求悬在半空直到超时。
  *
- * <p>为什么自己建 OkHttp 客户端而不是 HttpURLConnection：图集几百张图全在同一个 CDN 主机上，
- * 用 HttpURLConnection 每张图都要新建连接、重做 TLS 握手，日志里常见 10s 连接超时、30s+ 才拿到一张；
- * 独立客户端带连接池 + HTTP/2 + 会话复用，同一批图基本是连续的。
+ * <p>为什么用播放器那份客户端派生：{@code OkHttp.player()} 带自定义 DNS（DoH / hosts 覆盖，见
+ * {@code OkDns}）和代理规则（{@code OkProxySelector}）。自己 new 一个客户端就是系统 DNS，
+ * 日志里 dns/connect 阶段能吃掉十几秒。
  *
- * <p>缓存：解码后的 Bitmap 走内存 LRU（按字节计），翻回上一张不再重新下载。
+ * <p>缓存分两层：<b>字节缓存按 URL</b>（{@link #BYTES}）+ 解码后的 Bitmap 按「URL + 目标尺寸」（{@link #BITMAPS}）。
+ * 小窗和全屏目标尺寸不同，只按尺寸做键会导致同一张图下载两遍——「小窗出来了进全屏又转圈」就是这么来的。
+ *
+ * <p>下载<b>单线程顺序执行</b>：几百张图并发抢同一条慢链路只会让当前页更慢，顺序排队反而更快命中。
  */
 public final class PictureLoader {
 
@@ -39,15 +41,11 @@ public final class PictureLoader {
     private static final int READ_TIMEOUT = 30_000;
     private static final int MAX_BYTES = 48 * 1024 * 1024;
 
-
-    private static final ExecutorService EXECUTOR = Executors.newFixedThreadPool(3);
     /**
-     * 独立客户端，但**沿用播放器那份 OkHttp 的解析与代理链路**。
+     * 独立客户端，但沿用播放器那份 OkHttp 的解析与代理链路；协议固定 HTTP/1.1。
      *
-     * <p>这是「同样一张图 Exo 秒开、看图页要 20 多秒」的根因：{@code OkHttp.player()} 带自定义 DNS
-     * （DoH / hosts 覆盖，见 {@code OkDns}）和代理规则（{@code OkProxySelector}）；这里若用
-     * {@code new OkHttpClient()} 就是系统 DNS + 无代理，成人漫画图床的域名在系统 DNS 下解析/连接极慢，
-     * 日志里单张图 20~28 秒、连接阶段占大头就是这个原因。
+     * <p>日志实测：DNS 5ms、connect/tls 1.2s，但从建连到首字节要 12s 以上、整张图 30s+（约 4~6KB/s），
+     * 同样的图浏览器秒开。这种「连接很快、传输被掐」的表现，先排除 HTTP/2 流控（图床的 h2 实现不可靠）。
      */
     private static final OkHttpClient CLIENT = com.github.catvod.net.OkHttp.player().newBuilder()
             .connectTimeout(CONNECT_TIMEOUT, java.util.concurrent.TimeUnit.MILLISECONDS)
@@ -55,16 +53,32 @@ public final class PictureLoader {
             .callTimeout(READ_TIMEOUT + CONNECT_TIMEOUT, java.util.concurrent.TimeUnit.MILLISECONDS)
             .followRedirects(true)
             .retryOnConnectionFailure(true)
+            .protocols(java.util.Collections.singletonList(okhttp3.Protocol.HTTP_1_1))
             .eventListener(Timing.EVENTS)
             .build();
+
+    /** 单线程：图集要按顺序一张张来，并发只会互相拖慢。 */
+    private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
+    /** 原图字节（未解码），按 URL 缓存：小窗/全屏共用同一份下载结果。 */
+    private static final LruCache<String, byte[]> BYTES = new LruCache<String, byte[]>(24 * 1024 * 1024) {
+        @Override
+        protected int sizeOf(String key, byte[] value) {
+            return value == null ? 0 : value.length;
+        }
+    };
 
+    /** 解码后的位图，按 URL + 目标尺寸缓存，避免来回解码。 */
+    private static final LruCache<String, Bitmap> BITMAPS = new LruCache<String, Bitmap>(24 * 1024 * 1024) {
+        @Override
+        protected int sizeOf(String key, Bitmap value) {
+            return value == null ? 0 : value.getByteCount();
+        }
+    };
 
     /**
      * 网络计时：把一次请求拆成 dns / connect / tls / 首字节 / 总耗时。
-     *
-     * <p>图集单张能到 20~28 秒，只有把时间落到具体阶段才知道是解析、握手还是传输慢。
      */
     private static final class Timing extends okhttp3.EventListener {
 
@@ -76,6 +90,23 @@ public final class PictureLoader {
             if (times == null) return;
             synchronized (times) {
                 if (times[slot] == 0) times[slot] = System.currentTimeMillis();
+            }
+        }
+
+        private void report(okhttp3.Call call, java.io.IOException error) {
+            long[] times = STARTS.remove(call);
+            if (times == null) return;
+            long dns = cost(times, 1);
+            long connect = cost(times, 2);
+            long tls = cost(times, 3);
+            long headers = cost(times, 4);
+            long all = System.currentTimeMillis() - times[0];
+            if (error == null) {
+                SpiderDebug.log("picture", "net call host=%s dns=%d connect=%d tls=%d headers=%d all=%d",
+                        call.request().url().host(), dns, connect, tls, headers, all);
+            } else {
+                SpiderDebug.log("picture", "net failed host=%s dns=%d connect=%d tls=%d headers=%d all=%d reason=%s",
+                        call.request().url().host(), dns, connect, tls, headers, all, error.getClass().getSimpleName());
             }
         }
 
@@ -121,32 +152,7 @@ public final class PictureLoader {
         public void callFailed(okhttp3.Call call, java.io.IOException e) {
             report(call, e);
         }
-
-        private void report(okhttp3.Call call, java.io.IOException error) {
-            long[] times = STARTS.remove(call);
-            if (times == null) return;
-            long dns = cost(times, 1);
-            long connect = cost(times, 2);
-            long tls = cost(times, 3);
-            long headers = cost(times, 4);
-            long all = System.currentTimeMillis() - times[0];
-            if (error == null) {
-                SpiderDebug.log("picture", "net call host=%s dns=%d connect=%d tls=%d headers=%d all=%d",
-                        call.request().url().host(), dns, connect, tls, headers, all);
-            } else {
-                SpiderDebug.log("picture", "net failed host=%s dns=%d connect=%d tls=%d headers=%d all=%d reason=%s",
-                        call.request().url().host(), dns, connect, tls, headers, all, error.getClass().getSimpleName());
-            }
-        }
     }
-
-
-    private static final LruCache<String, Bitmap> CACHE = new LruCache<String, Bitmap>(16 * 1024 * 1024) {
-        @Override
-        protected int sizeOf(String key, Bitmap value) {
-            return value == null ? 0 : value.getByteCount();
-        }
-    };
 
     private PictureLoader() {
     }
@@ -161,8 +167,15 @@ public final class PictureLoader {
 
     /** 内存里已有的图（含失败时也返回 null，不阻塞主线程）。 */
     public static Bitmap peek(String url) {
-        String key = cacheKey(url, 0);
-        return CACHE.get(key);
+        String clean = PictureUtil.stripHeaders(url);
+        if (TextUtils.isEmpty(clean)) return null;
+        Bitmap cached = BITMAPS.get(bitmapKey(clean, 0));
+        if (cached != null && !cached.isRecycled()) return cached;
+        byte[] data = BYTES.get(clean);
+        if (data == null) return null;
+        Bitmap bitmap = decode(data, 0);
+        if (bitmap != null) BITMAPS.put(bitmapKey(clean, 0), bitmap);
+        return bitmap;
     }
 
     /**
@@ -180,8 +193,7 @@ public final class PictureLoader {
 
     /**
      * 带「归属者」的加载：owner 通常是看图页 Activity。
-     * 页面退出时 {@link #cancelOwner(Object)} 会断开该页名下所有连接，否则队列里的预载会继续跑，
-     * 退出后日志还在刷 image ok/fail。
+     * 页面退出时 {@link #cancelOwner(Object)} 会取消该页名下所有在途请求，排队中的任务直接丢弃。
      */
     public static void load(final Object owner, final String url, final Map<String, String> headers, final int maxDim,
                             final Object tag, final Callback callback) {
@@ -190,52 +202,68 @@ public final class PictureLoader {
             if (callback != null) callback.onError("empty-url");
             return;
         }
-        final String key = cacheKey(clean, maxDim);
-        Bitmap cached = CACHE.get(key);
-        if (cached != null && !cached.isRecycled()) {
+        Bitmap cached = cachedBitmap(clean, maxDim);
+        if (cached != null) {
             if (callback != null) callback.onSuccess(cached);
             return;
         }
         final int generation = generationOf(tag);
-        final Entry entry = new Entry(callback, tag, generation);
+        final Entry entry = new Entry(callback, tag, generation, maxDim);
+        final boolean pending;
         synchronized (LISTENERS) {
-            java.util.List<Entry> waiting = LISTENERS.get(key);
-            if (waiting != null) {
+            java.util.List<Entry> waiting = LISTENERS.get(clean);
+            pending = waiting != null;
+            if (pending) {
                 waiting.add(entry);
-                return;
+            } else {
+                java.util.List<Entry> fresh = new java.util.ArrayList<>();
+                fresh.add(entry);
+                LISTENERS.put(clean, fresh);
             }
-            java.util.List<Entry> fresh = new java.util.ArrayList<>();
-            fresh.add(entry);
-            LISTENERS.put(key, fresh);
         }
+        if (pending) return;
         EXECUTOR.execute(() -> {
-            Bitmap bitmap = null;
+            byte[] data = BYTES.get(clean);
             String reason = "";
             long start = System.currentTimeMillis();
-            if (owner != null && ABANDONED.containsKey(owner)) {
-                finish(key, null, "abandoned");
-                return;
+            if (data == null) {
+                if (owner != null && ABANDONED.containsKey(owner)) {
+                    finish(clean, null, "abandoned");
+                    return;
+                }
+                try {
+                    data = fetchBytes(owner, clean, headers);
+                } catch (Throwable e) {
+                    reason = e.getClass().getSimpleName() + ":" + e.getMessage();
+                }
+                if (data != null) {
+                    BYTES.put(clean, data);
+                    SpiderDebug.log("picture", "image ok url=%s bytes=%d ms=%d", clean, data.length,
+                            System.currentTimeMillis() - start);
+                } else {
+                    SpiderDebug.log("picture", "image fail url=%s reason=%s ms=%d", clean, reason,
+                            System.currentTimeMillis() - start);
+                }
             }
-            try {
-                bitmap = fetch(owner, clean, headers, maxDim);
-            } catch (Throwable e) {
-                reason = e.getClass().getSimpleName() + ":" + e.getMessage();
-            }
-            long cost = System.currentTimeMillis() - start;
-            if (bitmap != null) {
-                CACHE.put(key, bitmap);
-                SpiderDebug.log("picture", "image ok url=%s %dx%d ms=%d", clean, bitmap.getWidth(), bitmap.getHeight(), cost);
-            } else {
-                SpiderDebug.log("picture", "image fail url=%s reason=%s ms=%d", clean, reason, cost);
-            }
-            finish(key, bitmap, reason);
+            finish(clean, data, reason);
         });
     }
 
-    private static void finish(String key, Bitmap bitmap, String reason) {
+    private static Bitmap cachedBitmap(String url, int maxDim) {
+        String key = bitmapKey(url, maxDim);
+        Bitmap cached = BITMAPS.get(key);
+        if (cached != null && !cached.isRecycled()) return cached;
+        byte[] data = BYTES.get(url);
+        if (data == null) return null;
+        Bitmap bitmap = decode(data, maxDim);
+        if (bitmap != null) BITMAPS.put(key, bitmap);
+        return bitmap;
+    }
+
+    private static void finish(String url, byte[] data, String reason) {
         final java.util.List<Entry> listeners;
         synchronized (LISTENERS) {
-            listeners = LISTENERS.remove(key);
+            listeners = LISTENERS.remove(url);
         }
         if (listeners == null) return;
         MAIN.post(() -> {
@@ -243,11 +271,19 @@ public final class PictureLoader {
                 // 视图在下载期间被复用/销毁：这一份回调已经过期，贴上去只会串图或一直转圈
                 if (listener.tag != null && generationOf(listener.tag) != listener.generation) continue;
                 if (listener.callback == null) continue;
-                if (bitmap != null && !bitmap.isRecycled()) {
-                    if (!bitmap.isRecycled()) listener.callback.onSuccess(bitmap);
-                } else {
+                if (data == null) {
                     listener.callback.onError(reason == null || reason.isEmpty() ? "no-bitmap" : reason);
+                    continue;
                 }
+                // 每个等待者按自己的目标尺寸解码：小窗要小的，全屏要大的，同一份字节不用重下
+                Bitmap bitmap = cachedBitmap(url, listener.maxDim);
+                if (bitmap == null) bitmap = decode(data, listener.maxDim);
+                if (bitmap == null) {
+                    listener.callback.onError("decode-failed");
+                    continue;
+                }
+                BITMAPS.put(bitmapKey(url, listener.maxDim), bitmap);
+                listener.callback.onSuccess(bitmap);
             }
         });
     }
@@ -257,11 +293,13 @@ public final class PictureLoader {
         private final Callback callback;
         private final Object tag;
         private final int generation;
+        private final int maxDim;
 
-        private Entry(Callback callback, Object tag, int generation) {
+        private Entry(Callback callback, Object tag, int generation, int maxDim) {
             this.callback = callback;
             this.tag = tag;
             this.generation = generation;
+            this.maxDim = maxDim;
         }
     }
 
@@ -290,8 +328,6 @@ public final class PictureLoader {
 
     /**
      * 页面退出：取消该页名下所有在途请求，并把该页标记为已放弃，排队中的任务直接丢弃。
-     *
-     * <p>没有这一步，退出看图页后队列里剩下的预载会继续下载，日志一直刷到几十秒后。
      */
     public static void cancelOwner(Object owner) {
         if (owner == null) return;
@@ -327,24 +363,18 @@ public final class PictureLoader {
         }
     }
 
-    private static String cacheKey(String url, int maxDim) {
+    private static String bitmapKey(String url, int maxDim) {
         return maxDim + "|" + url;
     }
 
-    /**
-     * 下载一张图。用独立配好的 OkHttp 客户端：连接池 + HTTP/2 + TLS 会话复用。
-     *
-     * <p>对比过 HttpURLConnection：图集同属一个 CDN 主机，每张图都新建连接时握手要几秒，
-     * 日志里常见 10s 连接超时、30s+ 才拿到一张；复用一条连接后同一批图基本是连续的。
-     */
-    private static Bitmap fetch(Object owner, String url, Map<String, String> headers, int maxDim) throws Exception {
-        Bitmap bitmap = tryFetch(owner, url, headers, maxDim, true);
-        if (bitmap == null) bitmap = tryFetch(owner, url, headers, maxDim, false);
-        if (bitmap == null) throw new IllegalIOException("fetch failed");
-        return bitmap;
+    private static byte[] fetchBytes(Object owner, String url, Map<String, String> headers) throws Exception {
+        byte[] data = tryFetch(owner, url, headers, true);
+        if (data == null) data = tryFetch(owner, url, headers, false);
+        if (data == null) throw new IllegalIOException("fetch failed");
+        return data;
     }
 
-    private static Bitmap tryFetch(Object owner, String url, Map<String, String> headers, int maxDim, boolean firstPass) throws Exception {
+    private static byte[] tryFetch(Object owner, String url, Map<String, String> headers, boolean firstPass) throws Exception {
         Request.Builder builder = new Request.Builder().url(url).get()
                 .header("Accept", "image/avif,image/webp,image/*,*/*;q=0.8");
         if (headers != null) {
@@ -372,7 +402,8 @@ public final class PictureLoader {
             if (length > MAX_BYTES) throw new IllegalIOException("too-large:" + length);
             byte[] data = readAll(response.body().byteStream());
             if (data.length < 1024) throw new IllegalIOException("too-small:" + data.length);
-            return decode(data, maxDim == 0 ? null : maxDim);
+            SpiderDebug.log("picture", "image proto=%s len=%d url=%s", response.protocol(), data.length, url);
+            return data;
         } finally {
             unregister(owner, call);
         }
@@ -390,6 +421,7 @@ public final class PictureLoader {
     }
 
     private static Bitmap decode(byte[] data, Integer maxDim) {
+        if (data == null) return null;
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(data, 0, data.length, bounds);

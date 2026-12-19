@@ -4716,6 +4716,21 @@ private void setupSeekPreview() {
 
     @Override
     public void onItemClick(Episode item) {
+        // 预览小窗模式下点集标题＝进全屏浏览（和点小窗一样），不要再多点一次
+        if (isNovelPreviewMode()) {
+            openNovelFullscreen();
+            return;
+        }
+        if (isPictureMode()) {
+            int at = getSelectedEpisodePosition(getCurrentEpisodeItems());
+            if (at >= 0 && mPictureEpisodes != null && at < mPictureEpisodes.size()) {
+                mPictureIndex = at;
+                mPictureUrl = PictureUtil.stripHeaders(mPictureEpisodes.get(at).getUrl());
+                mPictureHeaders = new HashMap<>(PictureUtil.inlineHeaders(mPictureUrl));
+            }
+            openPictureFullscreen();
+            return;
+        }
         // 图集集「一张图就是一集」：不进全屏横屏，也不弹「准备播放」——点它只是在预览窗换一张图
         if (!PictureUtil.isPictureUrl(item == null ? "" : item.getUrl()) && shouldEnterFullscreen(item)) return;
         invalidateShortDramaQueue("manual-episode");
@@ -11921,6 +11936,8 @@ private void checkOrientation() {
     }
 
     private boolean preparePiP(String reason) {
+        // 图文/图集/小说是纯浏览，没有视频画面，弹悬浮窗只会盖住阅读界面
+        if (isPictureMode() || isNovelPreviewMode()) return false;
         if (isRedirect() || isPlaybackExiting()) return false;
         if (syncPiPForPlaybackMode()) return false;
         if (service() == null || !player().haveTrack(C.TRACK_TYPE_VIDEO)) return false;
@@ -11935,6 +11952,7 @@ private void checkOrientation() {
     }
 
     private boolean enterPiP(String reason) {
+        if (isPictureMode() || isNovelPreviewMode()) return false;
         if (syncPiPForPlaybackMode()) return false;
         if (service() == null || !player().haveTrack(C.TRACK_TYPE_VIDEO)) return false;
         return mPiP.enter(this, player().getVideoWidth(), player().getVideoHeight(), getScale());

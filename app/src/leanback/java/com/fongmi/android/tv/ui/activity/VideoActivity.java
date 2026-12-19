@@ -5295,6 +5295,21 @@ private boolean runtimeHasSourceBundle;
 
     @Override
     public void onItemClick(Episode item) {
+        // 预览小窗模式下点集标题＝进全屏浏览（和点小窗一样），不要再多点一次
+        if (isNovelPreviewMode()) {
+            openNovelFullscreen();
+            return;
+        }
+        if (isPictureMode()) {
+            int at = getSelectedEpisodePosition(getCurrentEpisodeItems());
+            if (at >= 0 && mPictureEpisodes != null && at < mPictureEpisodes.size()) {
+                mPictureIndex = at;
+                mPictureUrl = PictureUtil.stripHeaders(mPictureEpisodes.get(at).getUrl());
+                mPictureHeaders = new java.util.HashMap<>(PictureUtil.inlineHeaders(mPictureUrl));
+            }
+            openPictureFullscreen();
+            return;
+        }
         // 图集集「一张图就是一集」：进全屏横屏没有意义，点它只是换一张图看
         if (!isPictureEpisode(item) && shouldEnterFullscreen(item)) {
             // 手动播放模式：点「当前已选中集」时 shouldEnterFullscreen 只负责进全屏，
