@@ -4364,7 +4364,6 @@ private boolean runtimeHasSourceBundle;
         updateHistory(items.get(mPictureIndex));
         if (mViewModel != null) mViewModel.cancelPlayerContent();
         invalidatePlayerContent();
-        mBinding.swipeLayout.setRefreshing(false);
         stopPlayback();
         enterPictureMode(mPictureUrl, mPictureHeaders, items.get(mPictureIndex).getDisplayName(), mPictureIndex, mPictureTotal);
         SpiderDebug.log("picture", "reopen comic index=%d/%d url=%s", mPictureIndex + 1, mPictureTotal, mPictureUrl);
