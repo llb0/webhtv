@@ -32,6 +32,15 @@ import java.util.zip.ZipFile;
 public final class LocalBookImporter {
 
     private static final int MAX_TEXT_BYTES = 20 * 1024 * 1024;
+    /**
+     * 条目大到这个量级，才可能是「一个文件就是整本小说」，值得读出来解析它自己的目录。
+     * 普通分章文件只有几 KB，直接一章，导入不必把整包读一遍。
+     */
+    private static final long TOC_MIN_BYTES = 64 * 1024;
+    /** 超过这个体积的单个条目不再解析（几乎不可能是正常小说文本），仍按一条一章处理。 */
+    private static final long TOC_MAX_BYTES = 4L * 1024 * 1024;
+    /** 一本书导入时最多读这么多字节用于识别目录，避免超大目录书把导入拖住。 */
+    private static final long TOC_TOTAL_BUDGET = 40L * 1024 * 1024;
     private static final Pattern LEADING_NUMBER = Pattern.compile("^\\s*\\d+\\s*[、.．_\\-]\\s*");
     private static final Pattern BOOK_NAME = Pattern.compile("《([^》]{1,50})》");
     private static final Pattern AUTHOR = Pattern.compile("作\\s*者\\s*[:：]\\s*([^\\n\\r]{1,30})");
@@ -300,8 +309,7 @@ public final class LocalBookImporter {
                     // 只有子文件夹、没有直接文本的目录不算书，也不报错（它的子项是单独的可选节点）。
                     if (chapters == null || chapters.isEmpty()) continue;
                     report(progress, percentOf(done, total), "正在读取 " + done + "/" + total + "：" + node.name + "（" + chapters.size() + " 章）");
-                    books.add(buildZipDir(file.getAbsolutePath(), node.path.substring(0, node.path.length() - 1), chapters,
-                            readHead(zip, chapters.get(0))));
+                    books.add(buildZipDir(file.getAbsolutePath(), node.path.substring(0, node.path.length() - 1), zip, chapters));
                     continue;
                 }
                 ZipEntry entry = zip.getEntry(node.path);
@@ -404,8 +412,13 @@ public final class LocalBookImporter {
         }
     }
 
-    /** 子文件夹书：书指向压缩包内的目录，每章对应一个条目（条目名存在 ReaderChapter.variable）。 */
-    private static ReaderBook buildZipDir(String path, String folder, List<ZipEntry> entries, String head) {
+    /**
+     * 子文件夹书：书指向压缩包内的目录，条目名存在 {@link ReaderChapter#variable()}。
+     *
+     * <p>一个条目默认就是一章；但条目本身就是「整本小说塞一个 txt」时，必须按它自己的
+     * 章节目录拆成多章——否则整本 0.7MB 会被当成一章塞进阅读页，页面直接卡死。
+     */
+    private static ReaderBook buildZipDir(String path, String folder, ZipFile zip, List<ZipEntry> entries) {
         ReaderBook book = new ReaderBook();
         book.id = sha1(path + "|" + folder + "/");
         book.type = ReaderBook.TYPE_LOCAL;
@@ -413,12 +426,35 @@ public final class LocalBookImporter {
         book.entry = folder + "/";
         book.format = ReaderBook.FORMAT_ZIPDIR;
         long size = 0;
+        long budget = TOC_TOTAL_BUDGET;
+        String head = readHead(zip, entries.get(0));
         for (ZipEntry entry : entries) {
-            String name = new File(entry.getName()).getName();
-            String title = stripExt(name);
-            book.chapters.add(new ReaderChapter(title.isEmpty() ? ("第" + (book.chapters.size() + 1) + "章") : title.trim(),
-                    0, 0, "", entry.getName()));
-            if (entry.getSize() > 0) size += entry.getSize();
+            String entryName = entry.getName();
+            String fileTitle = stripExt(new File(entryName).getName()).trim();
+            long bytes = entry.getSize();
+            if (bytes > 0) size += bytes;
+            List<ReaderChapter> toc = null;
+            if (bytes >= TOC_MIN_BYTES && bytes <= TOC_MAX_BYTES && budget >= bytes) {
+                budget -= bytes;
+                try {
+                    byte[] data = readEntry(zip, entry, MAX_TEXT_BYTES, null);
+                    if (data != null) toc = ReaderToc.parse(ReaderText.decode(data));
+                } catch (Exception ignore) {
+                    toc = null;
+                }
+            }
+            if (toc != null && toc.size() > 1) {
+                // 条目内部按目录拆章：正文交给读取侧按 [start, end) 切片，不复制、不落盘。
+                for (ReaderChapter chapter : toc) {
+                    String title = chapter.title() == null ? "" : chapter.title().trim();
+                    if (title.isEmpty()) title = fileTitle;
+                    book.chapters.add(new ReaderChapter(title, chapter.start(), chapter.end(), "", entryName));
+                }
+                continue;
+            }
+            // 正常的一章一个文件：end 留 0，读取时按整条目返回。
+            book.chapters.add(new ReaderChapter(fileTitle.isEmpty()
+                    ? ("第" + (book.chapters.size() + 1) + "章") : fileTitle, 0, 0, "", entryName));
         }
         book.size = size;
         book.updatedAt = System.currentTimeMillis();

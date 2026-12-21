@@ -67,7 +67,15 @@ public final class LocalBookContent {
         String entryName = chapter.variable();
         if (entryName == null || entryName.isEmpty()) return "";
         byte[] bytes = readZipEntry(new File(book.path), entryName);
-        return bytes == null ? "" : ReaderToc.normalize(ReaderText.decode(bytes));
+        if (bytes == null) return "";
+        String text = ReaderToc.normalize(ReaderText.decode(bytes));
+        // 条目内被按目录拆成多章时，按 [start, end) 切片；一条目一章的（end <= start）原样返回。
+        if (chapter.end() > chapter.start()) {
+            int start = Math.max(0, Math.min(chapter.start(), text.length()));
+            int end = Math.max(start, Math.min(chapter.end(), text.length()));
+            return text.substring(start, end);
+        }
+        return text;
     }
 
     /** 子文件夹书的全本：只在需要整本正文时按章拼一次（有总量上限，防止把内存撑爆）。 */

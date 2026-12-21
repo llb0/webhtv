@@ -490,26 +490,85 @@ public class WebReaderActivity extends AppCompatActivity {
         });
     }
 
+    /** 一次 evaluateJavascript 的传参上限：正文整份塞进去会连回执都收不到（log 里 len=747300 之后断掉）。 */
+    private static final int INJECT_DIRECT_LIMIT = 160 * 1024;
+    /** 分块大小：每块 128KB，跨进程安全，一本 0.7MB 的书也就 6 个来回。 */
+    private static final int INJECT_CHUNK_SIZE = 128 * 1024;
+
     private void inject(String json) {
         if (webView == null) return;
         try {
             // 用 typeof 探测模板函数是否就绪，回执写日志：区分「注入没发生」和「注入了但渲染失败」
             json = jsSafe(json);
-            String js = "(function(){try{"
-                    + "if(typeof window.__injectReader!=='function') return 'no-fn';"
-                    + "window.__injectReader(" + json + ");"
-                    + "var r=document.getElementById('reader');"
-                    + "return 'ok children='+(r?r.children.length:-1)+' theme='+document.body.className;"
-                    + "}catch(e){return 'err '+e;}})()";
             SpiderDebug.log(TAG, "inject len=%d head=%s", json.length(), json.substring(0, Math.min(160, json.length())));
-            webView.evaluateJavascript(js, value -> {
-                SpiderDebug.log(TAG, "injectResult %s", value);
-                afterInject();
-            });
+            if (json.length() > INJECT_DIRECT_LIMIT) injectChunked(json);
+            else injectDirect(json);
         } catch (Throwable e) {
             SpiderDebug.log(TAG, e);
             hideLoading();
         }
+    }
+
+    /** 常规尺寸：整份 JSON 作为对象字面量一次注入（行为与以前完全一致）。 */
+    private void injectDirect(String json) {
+        String js = "(function(){try{"
+                + "if(typeof window.__injectReader!=='function') return 'no-fn';"
+                + "window.__injectReader(" + json + ");"
+                + "var r=document.getElementById('reader');"
+                + "return 'ok children='+(r?r.children.length:-1)+' theme='+document.body.className;"
+                + "}catch(e){return 'err '+e;}})()";
+        webView.evaluateJavascript(js, value -> {
+            SpiderDebug.log(TAG, "injectResult %s", value);
+            afterInject();
+        });
+    }
+
+    /**
+     * 大章节：正文切块逐次送进 window.__rcChunks，最后只传元信息让模板拼回完整 data 再渲染。
+     *
+     * <p>模板侧的渲染函数没有任何改动，只是换了一条传输通道。
+     */
+    private void injectChunked(String json) {
+        String meta;
+        String content;
+        try {
+            JSONObject data = new JSONObject(json);
+            content = data.optString("content", "");
+            data.put("content", "");
+            meta = data.toString();
+            SpiderDebug.log(TAG, "injectChunked meta=%d content=%d", meta.length(), content.length());
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "injectChunked parse failed, fallback direct: %s", e.toString());
+            injectDirect(json);
+            return;
+        }
+        // 逐块串行推进（上一块的回执到了再发下一块），块序天然稳定，不会把正文接乱。
+        webView.evaluateJavascript("window.__rcChunks=[];", v -> pushChunk(content, 0, meta));
+    }
+
+    private void pushChunk(String content, int from, String meta) {
+        if (webView == null || isFinishing() || isDestroyed()) return;
+        if (from >= content.length()) {
+            renderChunked(meta);
+            return;
+        }
+        String part = content.substring(from, Math.min(content.length(), from + INJECT_CHUNK_SIZE));
+        webView.evaluateJavascript("window.__rcChunks.push(" + jsSafe(JSONObject.quote(part)) + ");",
+                v -> pushChunk(content, from + part.length(), meta));
+    }
+
+    private void renderChunked(String meta) {
+        if (webView == null) return;
+        String js = "(function(){try{"
+                + "if(typeof window.__injectChunks!=='function') return 'no-fn';"
+                + "var r=window.__injectChunks(" + jsSafe(JSONObject.quote(meta)) + ");"
+                + "var rd=document.getElementById('reader');"
+                + "return r+' children='+(rd?rd.children.length:-1)+' theme='+document.body.className;"
+                + "}catch(e){return 'err '+e;}})()";
+        webView.evaluateJavascript(js, value -> {
+            SpiderDebug.log(TAG, "injectResult %s", value);
+            afterInject();
+        });
     }
 
     /**

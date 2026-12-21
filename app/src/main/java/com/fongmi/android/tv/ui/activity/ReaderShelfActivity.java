@@ -3,7 +3,12 @@ package com.fongmi.android.tv.ui.activity;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.BaseAdapter;
+import android.widget.CheckBox;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.appcompat.app.AlertDialog;
@@ -454,29 +459,12 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
      * <p>子文件夹单独成行，选不选由人决定，不会再把里面的章节顺手打成上千本书。
      */
     private void showZipPicker(String path, List<LocalBookImporter.PackNode> nodes) {
-        String[] labels = new String[nodes.size()];
-        boolean[] checked = new boolean[nodes.size()];
-        for (int i = 0; i < nodes.size(); i++) {
-            LocalBookImporter.PackNode node = nodes.get(i);
-            StringBuilder label = new StringBuilder();
-            for (int d = 0; d < node.depth; d++) label.append("    ");
-            if (node.dir) {
-                label.append(node.name).append('/');
-                if (node.chapters > 0) label.append("  （").append(node.chapters).append(" 章）");
-            } else {
-                label.append(node.name);
-                if (node.size > 0) label.append("  ").append(formatSize(node.size));
-            }
-            labels[i] = label.toString();
-            // 默认一个都不勾：避免又像以前那样一导就是一整包，人自己挑要的那几本。
-            checked[i] = false;
-        }
+        ZipPickerAdapter adapter = new ZipPickerAdapter(nodes, getResources().getDisplayMetrics().density);
         AlertDialog dialog = new WebHtvAlertDialogBuilder(this)
                 .setTitle(R.string.reader_shelf_pick_title)
-                .setMultiChoiceItems(labels, checked, (d, which, isChecked) -> checked[which] = isChecked)
+                .setAdapter(adapter, (d, w) -> { })
                 .setPositiveButton(R.string.reader_shelf_pick_import, (d, w) -> {
-                    List<String> selected = new ArrayList<>();
-                    for (int i = 0; i < checked.length; i++) if (checked[i]) selected.add(nodes.get(i).path);
+                    List<String> selected = adapter.selected();
                     if (selected.isEmpty()) {
                         toastLong(R.string.reader_shelf_pick_empty);
                         return;
@@ -488,17 +476,162 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
                 .setNegativeButton(R.string.reader_shelf_pick_cancel, null)
                 .create();
         dialog.show();
+        // 目录行单击＝展开/收起，文件行单击＝勾选；勾选框自己也能点，两件事不冲突。
+        dialog.getListView().setOnItemClickListener((parent, view, position, id) -> adapter.toggleExpand(position));
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
-            boolean all = true;
-            for (boolean value : checked) all &= value;
-            boolean target = !all;
-            for (int i = 0; i < checked.length; i++) {
-                checked[i] = target;
-                dialog.getListView().setItemChecked(i, target);
-            }
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setText(target
+            boolean selectAll = !adapter.allVisibleSelected();
+            adapter.selectVisible(selectAll);
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setText(selectAll
                     ? R.string.reader_shelf_pick_clear_all : R.string.reader_shelf_pick_select_all);
         });
+    }
+
+    /**
+     * 压缩包内容的选择列表：目录默认折叠，点一下展开，几千个章节才不会一铺到底。
+     *
+     * <p>勾目录 = 一本（里面直接放着的文件当章节），勾文件 = 一本；都在同一棵树里选。
+     * 「全选 / 清空」只作用于当前展开出来的行，避免一下子勾上几万项。
+     */
+    private static final class ZipPickerAdapter extends BaseAdapter {
+
+        private final List<LocalBookImporter.PackNode> all;
+        private final List<LocalBookImporter.PackNode> visible = new ArrayList<>();
+        private final Set<String> expanded = new LinkedHashSet<>();
+        private final Set<String> selected = new LinkedHashSet<>();
+        private final float density;
+
+        ZipPickerAdapter(List<LocalBookImporter.PackNode> nodes, float density) {
+            this.all = nodes;
+            this.density = density;
+            rebuild();
+        }
+
+        private void rebuild() {
+            visible.clear();
+            for (LocalBookImporter.PackNode node : all) {
+                if (ancestorsExpanded(node.path)) visible.add(node);
+            }
+            notifyDataSetChanged();
+        }
+
+        private boolean ancestorsExpanded(String path) {
+            String parent = parentPath(path);
+            while (!parent.isEmpty()) {
+                if (!expanded.contains(parent)) return false;
+                parent = parentPath(stripSlash(parent));
+            }
+            return true;
+        }
+
+        private static String parentPath(String path) {
+            if (path == null || path.isEmpty()) return "";
+            String trimmed = path.endsWith("/") ? path.substring(0, path.length() - 1) : path;
+            int slash = trimmed.lastIndexOf('/');
+            return slash < 0 ? "" : trimmed.substring(0, slash + 1);
+        }
+
+        private static String stripSlash(String dirPath) {
+            return dirPath.endsWith("/") ? dirPath.substring(0, dirPath.length() - 1) : dirPath;
+        }
+
+        void toggleExpand(int position) {
+            LocalBookImporter.PackNode node = position >= 0 && position < visible.size() ? visible.get(position) : null;
+            if (node == null) return;
+            if (!node.dir) {
+                toggleSelected(node);
+                return;
+            }
+            if (!expanded.remove(node.path)) expanded.add(node.path);
+            rebuild();
+        }
+
+        private void toggleSelected(LocalBookImporter.PackNode node) {
+            if (!selected.remove(node.path)) selected.add(node.path);
+            notifyDataSetChanged();
+        }
+
+        void selectVisible(boolean value) {
+            for (LocalBookImporter.PackNode node : visible) {
+                if (value) selected.add(node.path);
+                else selected.remove(node.path);
+            }
+            notifyDataSetChanged();
+        }
+
+        boolean allVisibleSelected() {
+            if (visible.isEmpty()) return false;
+            for (LocalBookImporter.PackNode node : visible) {
+                if (!selected.contains(node.path)) return false;
+            }
+            return true;
+        }
+
+        List<String> selected() {
+            return new ArrayList<>(selected);
+        }
+
+        @Override
+        public int getCount() {
+            return visible.size();
+        }
+
+        @Override
+        public LocalBookImporter.PackNode getItem(int position) {
+            return visible.get(position);
+        }
+
+        @Override
+        public long getItemId(int position) {
+            return position;
+        }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            LocalBookImporter.PackNode node = visible.get(position);
+            LinearLayout row = new LinearLayout(parent.getContext());
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            int pad = (int) (10 * density);
+            row.setPadding((int) (density * (6 + node.depth * 18)), pad, pad, pad);
+
+            TextView arrow = new TextView(parent.getContext());
+            arrow.setText(node.dir ? (expanded.contains(node.path) ? "▾" : "▸") : " ");
+            arrow.setTextSize(16);
+            arrow.setGravity(Gravity.CENTER);
+            if (node.dir) {
+                // 电视上没有触摸：把箭头做成可聚焦的小按钮，D-pad 移过来一按就能展开/收起。
+                arrow.setFocusable(true);
+                arrow.setClickable(true);
+                arrow.setOnClickListener(v -> toggleExpand(position));
+            }
+            row.addView(arrow, new LinearLayout.LayoutParams(
+                    (int) (26 * density), (int) (34 * density)));
+
+            CheckBox box = new CheckBox(parent.getContext());
+            box.setChecked(selected.contains(node.path));
+            box.setOnClickListener(v -> {
+                if (box.isChecked()) selected.add(node.path);
+                else selected.remove(node.path);
+            });
+            row.addView(box, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            TextView label = new TextView(parent.getContext());
+            label.setText(labelOf(node));
+            label.setTextSize(15);
+            if (!node.dir) {
+                label.setSingleLine(true);
+                label.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            }
+            row.addView(label, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            return row;
+        }
+
+        private String labelOf(LocalBookImporter.PackNode node) {
+            if (node.dir) return node.name + "/" + (node.chapters > 0 ? "  （" + node.chapters + " 章）" : "");
+            return node.name + (node.size > 0 ? "  " + formatSize(node.size) : "");
+        }
     }
 
     private static String formatSize(long bytes) {
