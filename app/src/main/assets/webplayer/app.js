@@ -523,9 +523,10 @@
     }
 
     function itemRecord(item, extra) {
-        if (!item || !item.vod_id) return null;
+        var vodId = item && (item.vod_id || item.__id);
+        if (!vodId) return null;
         var record = {
-            vod_id: item.vod_id, vod_name: item.vod_name || '', vod_pic: item.vod_pic || '',
+            vod_id: String(vodId), vod_name: item.vod_name || '', vod_pic: item.vod_pic || '',
             vod_remarks: item.vod_remarks || '', type_name: item.type_name || '', __site: item.__site || state.site,
             time: Date.now(), position: 0, duration: 0, groupFlag: '', epIndex: 0, epName: ''
         };
@@ -652,7 +653,8 @@
 
     function toggleFavorite(item) {
         var record = itemRecord(item);
-        if (!record) return false;
+        // 没有主键时不能假装“已取消收藏”，返回 null 让调用方明确报错。
+        if (!record) return null;
         var list = libraryItems('favorites');
         var index = -1;
         list.forEach(function (one, i) { if (one.vod_id === record.vod_id && one.__site === record.__site) index = i; });
@@ -2269,6 +2271,8 @@
         return api({ key: siteKey || state.site, ids: id }).then(function (data) {
             var item = (data.list || [])[0];
             if (!item) throw new Error('详情为空');
+            // 有的站源详情不下发 vod_id（XBPQ 金牌就是），缺了它历史/收藏都写不出来，用请求的 id 补上。
+            if (!item.vod_id) item.vod_id = String(id);
             item.__site = siteKey || state.site;
             return item;
         });
@@ -2330,6 +2334,7 @@
         fav.textContent = isFavorite(item) ? '★ 已收藏' : '☆ 收藏';
         fav.onclick = function () {
             var added = toggleFavorite(item);
+            if (added === null) { showBanner('这条缺少 ID，无法收藏'); return; }
             fav.textContent = added ? '★ 已收藏' : '☆ 收藏';
             showBanner(added ? '已加入收藏' : '已取消收藏');
         };
@@ -3460,6 +3465,39 @@
         });
     }
 
+    /**
+     * 有声音没画面兜底：HEVC/10bit 这类编码浏览器能解音频、解不出视频，
+     * 表现就是黑屏但声音正常。起播后仍拿不到画面尺寸时明确提示，别让人对着黑屏等。
+     */
+    function armVideoWatch(view) {
+        clearTimeout(state.videoWatch);
+        // 纯音频本来就没有画面，不能当成“解不出画面”。
+        if (view && /\.(mp3|m4a|aac|ogg|oga|wav|flac)(\?|$)/i.test(String(view.target || ''))) return;
+        state.videoWatch = setTimeout(function () {
+            if (!el.video || el.player.hidden || el.fallback && !el.fallback.hidden) return;
+            // 定时器可能在切走视图之后才触发，先确认还停在同一条线路上。
+            var current = topView();
+            if (!current || current.view !== 'play' || state.playingUrl !== view.target) return;
+            var time = Number(el.video.currentTime) || 0;
+            if (time < 3) return;
+            if (el.video.videoWidth > 0) return;
+            var probe = state.lastProbe || {};
+            var codecs = '';
+            try {
+                var engine = state.engine;
+                if (engine && engine.levels && engine.levels.length && engine.levels[0].attrs) {
+                    codecs = engine.levels[0].attrs.CODECS || '';
+                }
+            } catch (e) { }
+            log('video none time=' + time.toFixed(1) + ' width=0 codecs=' + (codecs || 'unknown')
+                + ' container=' + (probe.container || 'unknown') + ' codec=' + (probe.codec || 'unknown'));
+            showFallback(view, {
+                hint: '这条只有声音没有画面：编码是 ' + (codecs || probe.codec || 'HEVC/10bit')
+                + '，浏览器解不出画面。请换一条线路，或在 App 里用同一条线路看。'
+            });
+        }, 6000);
+    }
+
     function playByEngine(view, url) {
         if (!view || !url) return;
         if (view.drm && view.drm.key) log('cenc', String(view.drm.key).substring(0, 12) + '…');
@@ -3481,6 +3519,7 @@
                 : (url === view.target ? '直链播放' : '代理播放');
         showBanner(route + ' · ' + shortUrl(url));
         log('engine', engine, container || '', route, view.target ? view.target.substring(0, 80) : '');
+        armVideoWatch(view);
         if (engine === 'flv' && window.flvjs && window.flvjs.isSupported()) return playFlv(url);
         if (engine === 'live') {
             if (window.mpegts && window.mpegts.isSupported()) return liveStart(view);
@@ -3538,7 +3577,15 @@
         });
         hls.loadSource(url);
         hls.attachMedia(el.video);
-        hls.on(window.Hls.Events.MANIFEST_PARSED, function () {
+        hls.on(window.Hls.Events.MANIFEST_PARSED, function (event, data) {
+            // 把真实编码记下来：只有声音没画面时，这是判 HEVC/10bit 的唯一证据。
+            var codecs = '';
+            try {
+                codecs = ((data && data.levels) || []).map(function (level) {
+                    return level && level.attrs ? (level.attrs.CODECS || '') : '';
+                }).filter(Boolean).join('|');
+            } catch (e) { }
+            log('hls codecs', codecs || 'unknown');
             playVideo();
         });
         hls.on(window.Hls.Events.FRAG_LOADED, function () { retry = 0; markStarted(); });

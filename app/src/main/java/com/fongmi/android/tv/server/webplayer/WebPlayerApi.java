@@ -1564,6 +1564,8 @@ public class WebPlayerApi implements Process {
             String text = body == null ? "" : body.string();
             String mime = upstream.header("Content-Type", "application/json; charset=utf-8");
             if ("config".equals(ac)) text = filterWebPlayerSites(text);
+            String ids = session.getParms().get("ids");
+            if (!TextUtils.isEmpty(ids)) text = backfillDetailIds(text, ids);
             SpiderDebug.log(TAG, "api %s -> %s in %sms bytes=%s", shortUrl(query), upstream.code(), System.currentTimeMillis() - start, text.length());
             Response response = NanoHTTPD.newFixedLengthResponse(status(upstream.code()), mime, text);
             response.addHeader("Cache-Control", "no-store");
@@ -1774,7 +1776,10 @@ public class WebPlayerApi implements Process {
                     read += n;
                 }
                 String[] result = classify(buffer, read);
-                boolean supported = !"mkv".equals(result[0]) && !"hevc".equals(result[1]);
+                // m3u8 里的 HEVC 只记录、不改判定：master 播放列表的 CODECS 未必覆盖全部线路，
+                // 直接判“不支持”会把本来能放的线路一起挡住。起播后前端另有“无画面”兜底提示。
+                boolean supported = !"mkv".equals(result[0])
+                        && !("hevc".equals(result[1]) && !"m3u8".equals(result[0]));
                 String hint = "";
                 if (!supported) {
                     hint = "mkv".equals(result[0])
@@ -1808,10 +1813,25 @@ public class WebPlayerApi implements Process {
         }
         if (length >= 4 && buffer[0] == 'F' && buffer[1] == 'L' && buffer[2] == 'V') return new String[]{"flv", "h264"};
         // 无后缀地址也可能是 HLS：按文本头认，别一律当 unknown 交给原生。
+        // 主播放列表里的 CODECS="hvc1..."就是编码白名单，HEVC/10bit 在浏览器里只有声音没有画面，
+        // 这里认出来就让它和正常视频一样走“不支持”的分支，前端能据此提示换源或换端。
         if (length >= 7 && new String(buffer, 0, 7, java.nio.charset.StandardCharsets.ISO_8859_1).equals("#EXTM3U")) {
-            return new String[]{"m3u8", "unknown"};
+            return new String[]{"m3u8", hlsCodecOf(buffer, length)};
         }
         return new String[]{"unknown", "unknown"};
+    }
+
+    /**
+     * HLS 主播放列表里的编码：只看 CODECS 属性。
+     *
+     * <p>同时给了 h264 和 hevc 的（多线路）按 h264 记，至少有一条能放；
+     * 全是 HEVC（hvc1/hev1，含 10bit 的 Main 10）才判成 hevc。
+     */
+    private String hlsCodecOf(byte[] buffer, int length) {
+        String text = new String(buffer, 0, length, java.nio.charset.StandardCharsets.ISO_8859_1).toLowerCase(Locale.US);
+        if (text.contains("avc1") || text.contains("avc3")) return "h264";
+        if (text.contains("hvc1") || text.contains("hev1") || text.contains("h.265") || text.contains("hevc")) return "hevc";
+        return "unknown";
     }
 
     /** 在样本里找四字符编码标识（大小写不敏感），找不到就当未知，不阻断播放。 */
@@ -2785,6 +2805,36 @@ public class WebPlayerApi implements Process {
         Response response = json(body.toString());
         response.addHeader("Cache-Control", "no-store");
         return response;
+    }
+
+    /**
+     * 详情补 vod_id。
+     *
+     * <p>有些站源（例如 XBPQ 的金牌影视）详情里只给 vod_name/vod_pic，不回 vod_id，
+     * 网页端拿这条件去写历史/收藏时找不到主键，于是“播放不进历史”“收藏点了就说已取消”。
+     * vod_id 本来就是这次请求的 ids，这里直接补回去，前端和后续链路都按真实 id 走。
+     */
+    private String backfillDetailIds(String text, String ids) {
+        try {
+            String first = ids.split(",")[0].trim();
+            if (TextUtils.isEmpty(first)) return text;
+            com.google.gson.JsonElement element = com.google.gson.JsonParser.parseString(text);
+            if (element == null || !element.isJsonObject()) return text;
+            com.google.gson.JsonObject root = element.getAsJsonObject();
+            JsonArray list = root.getAsJsonArray("list");
+            if (list == null || list.size() != 1) return text;
+            com.google.gson.JsonElement one = list.get(0);
+            if (one == null || !one.isJsonObject()) return text;
+            com.google.gson.JsonObject item = one.getAsJsonObject();
+            String current = item.has("vod_id") && item.get("vod_id").isJsonPrimitive() ? item.get("vod_id").getAsString() : "";
+            if (!TextUtils.isEmpty(current) && !"0".equals(current)) return text;
+            item.addProperty("vod_id", first);
+            SpiderDebug.log(TAG, "detail vod_id backfilled id=%s", first);
+            return root.toString();
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "detail vod_id backfill failed: %s", e.getMessage());
+            return text;
+        }
     }
 
     /** 从 ac=config 的返回里剔掉网页端屏蔽的站点，其余字段原样保留。 */
