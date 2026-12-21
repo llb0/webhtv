@@ -282,4 +282,3 @@ final class WebPlayerBookPage {
         }
     }
 }
-</content>
