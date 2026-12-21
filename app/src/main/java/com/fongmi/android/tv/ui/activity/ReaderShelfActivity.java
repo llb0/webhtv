@@ -498,11 +498,17 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
         private final List<LocalBookImporter.PackNode> visible = new ArrayList<>();
         private final Set<String> expanded = new LinkedHashSet<>();
         private final Set<String> selected = new LinkedHashSet<>();
+        /** 目录下直接包含的文件总大小：判断「这目录是不是就一本小说」一眼看大小最省事。 */
+        private final java.util.Map<String, Long> dirBytes = new java.util.LinkedHashMap<>();
         private final float density;
 
         ZipPickerAdapter(List<LocalBookImporter.PackNode> nodes, float density) {
             this.all = nodes;
             this.density = density;
+            for (LocalBookImporter.PackNode node : nodes) {
+                if (node.dir || node.size <= 0) continue;
+                dirBytes.merge(parentPath(node.path), node.size, Long::sum);
+            }
             rebuild();
         }
 
@@ -617,20 +623,34 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
             TextView label = new TextView(parent.getContext());
-            label.setText(labelOf(node));
+            label.setText(nameOf(node));
             label.setTextSize(15);
-            if (!node.dir) {
-                label.setSingleLine(true);
-                label.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            }
+            label.setSingleLine(true);
+            label.setEllipsize(android.text.TextUtils.TruncateAt.END);
             row.addView(label, new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            // 大小单独一列右对齐：长文件名被截断时也不会把大小吃掉。
+            TextView size = new TextView(parent.getContext());
+            size.setText(sizeOf(node));
+            size.setTextSize(13);
+            size.setAlpha(0.6f);
+            size.setSingleLine(true);
+            size.setPadding((int) (8 * density), 0, 0, 0);
+            row.addView(size, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             return row;
         }
 
-        private String labelOf(LocalBookImporter.PackNode node) {
+        private String nameOf(LocalBookImporter.PackNode node) {
             if (node.dir) return node.name + "/" + (node.chapters > 0 ? "  （" + node.chapters + " 章）" : "");
-            return node.name + (node.size > 0 ? "  " + formatSize(node.size) : "");
+            return node.name;
+        }
+
+        /** 文件显示自身大小；目录显示它下面直接放着的文件合计。 */
+        private String sizeOf(LocalBookImporter.PackNode node) {
+            if (node.dir) return formatSize(dirBytes.getOrDefault(node.path, 0L));
+            return formatSize(node.size);
         }
     }
 
