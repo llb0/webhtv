@@ -2870,7 +2870,8 @@ public class WebPlayerApi implements Process {
         com.google.gson.JsonElement error = body.get("error");
         if (error != null && error.isJsonPrimitive()) return jsonError(Response.Status.BAD_REQUEST, error.getAsString());
         // 只记这个令牌自己的进度，不碰 App 书架里的 lastChapter。
-        saveReaderProgress(token, id, Number(body.has("current") ? body.get("current").getAsInt() : chapter));
+        int current = body.has("current") ? body.get("current").getAsInt() : chapter;
+        saveReaderProgress(token, id, current);
         Response response = json(body.toString());
         response.addHeader("Cache-Control", "no-store");
         return response;
