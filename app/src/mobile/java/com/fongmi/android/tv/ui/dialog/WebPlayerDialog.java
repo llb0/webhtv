@@ -19,12 +19,15 @@ import androidx.fragment.app.FragmentActivity;
 
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.server.webplayer.WebPlayerService;
+import com.fongmi.android.tv.server.webplayer.WebPlayerSettings;
 import com.fongmi.android.tv.server.webplayer.WebPlayerState;
 import com.fongmi.android.tv.server.webplayer.WebPlayerToken;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.Util;
 import com.github.catvod.crawler.SpiderDebug;
+import com.google.android.material.checkbox.MaterialCheckBox;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.google.android.material.materialswitch.MaterialSwitch;
 
 /**
  * 网播服务面板：开关服务、展示并复制多个令牌链接、手动追加或自动生成令牌。
@@ -87,6 +90,8 @@ public final class WebPlayerDialog {
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
             root.addView(tokenRow(), new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            root.addView(optionsRow(), new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
             root.addView(serviceRow(), new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
@@ -145,6 +150,87 @@ public final class WebPlayerDialog {
             auto.setOnClickListener(v -> autoToken());
             row.addView(auto, params);
             return row;
+        }
+
+        /**
+         * 网播服务的两个展示开关：是否在网页端显示书架、网页端要屏蔽哪些站源。
+         *
+         * <p>两项都只作用于网播页面，存在独立偏好里，不动手机自己的来源屏蔽和书架数据。
+         */
+        private View optionsRow() {
+            LinearLayout row = new LinearLayout(activity);
+            row.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            params.topMargin = dp(10);
+
+            LinearLayout books = new LinearLayout(activity);
+            books.setOrientation(LinearLayout.HORIZONTAL);
+            books.setGravity(Gravity.CENTER_VERTICAL);
+            TextView label = new TextView(activity);
+            label.setText(R.string.web_player_show_books);
+            label.setTextSize(14);
+            label.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            MaterialSwitch sw = new MaterialSwitch(activity);
+            sw.setChecked(WebPlayerSettings.showsBooks());
+            sw.setOnCheckedChangeListener((button, checked) -> WebPlayerSettings.setShowsBooks(checked));
+            books.addView(label);
+            books.addView(sw);
+
+            Button block = new Button(activity);
+            block.setAllCaps(false);
+            block.setText(R.string.web_player_block_sites);
+            block.setSingleLine(true);
+            block.setOnClickListener(v -> openBlockSites());
+
+            row.addView(books, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            row.addView(block, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            return row;
+        }
+
+        /** 网页端来源屏蔽：勾选＝网页端不显示该站源，手机端自己的来源屏蔽不受影响。 */
+        private void openBlockSites() {
+            java.util.List<com.fongmi.android.tv.bean.Site> sites = WebPlayerSettings.currentSites();
+            if (sites.isEmpty()) {
+                Notify.show(R.string.web_player_block_sites_empty);
+                return;
+            }
+            float density = activity.getResources().getDisplayMetrics().density;
+            int pad = Math.round(16 * density);
+            LinearLayout box = new LinearLayout(activity);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setPadding(pad, Math.round(4 * density), pad, Math.round(4 * density));
+            final MaterialCheckBox[] boxes = new MaterialCheckBox[sites.size()];
+            for (int i = 0; i < sites.size(); i++) {
+                com.fongmi.android.tv.bean.Site site = sites.get(i);
+                String name = TextUtils.isEmpty(site.getName()) ? site.getKey() : site.getName();
+                MaterialCheckBox item = new MaterialCheckBox(activity);
+                item.setText(name);
+                item.setTextSize(15);
+                item.setChecked(WebPlayerSettings.isSiteBlocked(site.getKey()));
+                item.setPadding(0, Math.round(6 * density), 0, Math.round(6 * density));
+                boxes[i] = item;
+                box.addView(item, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            }
+            ScrollView scroll = new ScrollView(activity);
+            scroll.addView(box);
+            new MaterialAlertDialogBuilder(activity)
+                    .setTitle(R.string.web_player_block_sites)
+                    .setMessage(R.string.web_player_block_sites_hint)
+                    .setView(scroll)
+                    .setPositiveButton(R.string.dialog_positive, (d, w) -> {
+                        java.util.LinkedHashSet<String> blocked = new java.util.LinkedHashSet<>();
+                        for (int i = 0; i < boxes.length; i++) {
+                            if (boxes[i].isChecked()) blocked.add(sites.get(i).getKey());
+                        }
+                        WebPlayerSettings.setBlockedSites(blocked);
+                        Notify.show(activity.getString(R.string.web_player_block_sites_done, blocked.size()));
+                    })
+                    .setNegativeButton(R.string.dialog_negative, null)
+                    .show();
         }
 
         private void editToken() {

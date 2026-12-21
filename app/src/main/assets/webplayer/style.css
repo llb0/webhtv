@@ -454,3 +454,14 @@ select:focus, input:focus { border-color: var(--accent-on); }
     border-bottom: 1px solid var(--line);
     font-size: 13px;
 }
+
+/* 书架阅读视图：正文按段排，图集按容器宽度顺序铺开 —— 不给固定高度，避免图片被裁 */
+.reader { display: flex; flex-direction: column; gap: 12px; }
+.reader-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.reader-title { flex: 1; min-width: 0; font-size: 16px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reader-head .settings-select { max-width: 42vw; }
+.reader-body { color: var(--text); font-size: 15px; line-height: 1.85; }
+.read-chapter { color: var(--dim); font-size: 13px; margin-bottom: 10px; }
+.read-p { margin: 0 0 0.9em; text-indent: 2em; overflow-wrap: anywhere; }
+.read-images { display: flex; flex-direction: column; gap: 8px; }
+.read-images img { width: 100%; height: auto; border-radius: 6px; background: #0b0e12; }

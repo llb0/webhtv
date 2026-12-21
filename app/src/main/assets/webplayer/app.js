@@ -31,7 +31,10 @@
         rotateDeg: 0,
         searchScope: 'current',
         webhome: null,
-        pushRev: 0
+        pushRev: 0,
+        // 服务端能力位：书架为空就不显示书架按钮，局域网里没有 SMB 主机在线就不显示 SMB 按钮。
+        // 默认 true，接口失败时保持按钮可见，不因为一次网络抖动把入口藏掉。
+        caps: { books: true, smb: true }
     };
     var SETTINGS_KEY = 'webplayer.settings';
     var settings = null;
@@ -41,6 +44,14 @@
         btnLive: document.getElementById('btnLive'),
         btnFile: document.getElementById('btnFile'),
         btnSmb: document.getElementById('btnSmb'),
+        btnBooks: document.getElementById('btnBooks'),
+        reader: document.getElementById('reader'),
+        readBack: document.getElementById('readBack'),
+        readTitle: document.getElementById('readTitle'),
+        readChapters: document.getElementById('readChapters'),
+        readPrev: document.getElementById('readPrev'),
+        readNext: document.getElementById('readNext'),
+        readBody: document.getElementById('readBody'),
         btnHistory: document.getElementById('btnHistory'),
         btnFavorites: document.getElementById('btnFavorites'),
         btnSettings: document.getElementById('btnSettings'),
@@ -156,8 +167,16 @@
         // WebHome 是覆盖在列表上的整页 iframe；进入历史/直播/文件等其它视图时必须先让出界面，
         // 否则它一直盖在 main 上面，用户点历史只会看到空网格或原网页。
         if (state.webhome && view.view !== 'list') hideWebHomeOverlay();
+        if (el.reader) el.reader.hidden = view.view !== 'read';
         if (view.view === 'list') {
             closePlayer();
+            // 回到主页时顺手复核一次入口能力位（30 秒内不重复问）：App 里新加了书、
+            // 或者局域网里的 SMB 主机刚上线，按钮不用刷新页面就会出现。
+            var now = Date.now();
+            if (!state.capsAt || now - state.capsAt > 30000) {
+                state.capsAt = now;
+                refreshCaps();
+            }
             showList(view);
         } else if (view.view === 'detail') {
             closePlayer();
@@ -173,6 +192,10 @@
         } else if (view.view === 'smb') {
             closePlayer();
             renderSmb(view);
+        } else if (view.view === 'books') {
+            renderBooks(view);
+        } else if (view.view === 'read') {
+            renderReader(view);
         } else if (view.view === 'library') {
             // 从播放页返回时重新读本地库，历史里刚写入的进度才会显示出来。
             view.items = libraryItems(view.kind);
@@ -188,9 +211,9 @@
             osd: { res: true, time: true, progress: true },
             playOrder: ['play', 'episodes', 'prev', 'next', 'speed', 'full', 'link', 'rotate', 'intro', 'outro'],
             playHidden: [],
-            homeOrder: ['site', 'search', 'home', 'live', 'file', 'smb', 'history', 'favorites', 'settings'],
+            homeOrder: ['site', 'search', 'home', 'live', 'file', 'smb', 'books', 'history', 'favorites', 'settings'],
             homeHidden: [],
-            homeOrderVersion: 3
+            homeOrderVersion: 4
         };
     }
 
@@ -225,6 +248,18 @@
             // 只迁移仍保持旧默认顺序的用户；自己拖过的顺序保留。
             if (sameOrder(legacyOrder) || sameOrder(v2Order)) settings.homeOrder = defaultSettings().homeOrder;
             settings.homeOrderVersion = 3;
+        }
+        // v4 新增「书架」：只有仍保持 v3 默认顺序的用户才自动插到 SMB 与历史之间。
+        if ((Number(saved.homeOrderVersion) || 0) < 4) {
+            var v3Order = ['site', 'search', 'home', 'live', 'file', 'smb', 'history', 'favorites', 'settings'];
+            var sameV3 = settings.homeOrder.length === v3Order.length
+                    && v3Order.every(function (key, i) { return settings.homeOrder[i] === key; });
+            if (sameV3) settings.homeOrder = defaultSettings().homeOrder;
+            else if (settings.homeOrder.indexOf('books') < 0) {
+                var at = settings.homeOrder.indexOf('history');
+                settings.homeOrder.splice(at < 0 ? settings.homeOrder.length : at, 0, 'books');
+            }
+            settings.homeOrderVersion = 4;
         }
         // 设置永远允许排序但禁止隐藏。
         settings.homeHidden = (settings.homeHidden || []).filter(function (key) { return key !== 'settings'; });
@@ -302,8 +337,13 @@
         applyLayout();
     }
 
-    var HOME_BUTTONS = { home: 'btnHome', search: 'searchForm', live: 'btnLive', file: 'btnFile', smb: 'btnSmb', history: 'btnHistory', favorites: 'btnFavorites', site: 'sitePick', settings: 'btnSettings' };
+    var HOME_BUTTONS = { home: 'btnHome', search: 'searchForm', live: 'btnLive', file: 'btnFile', smb: 'btnSmb', books: 'btnBooks', history: 'btnHistory', favorites: 'btnFavorites', site: 'sitePick', settings: 'btnSettings' };
     var PLAY_BUTTONS = { play: 'btnPlay', episodes: 'btnEpisodes', prev: 'btnPrev', next: 'btnNext', speed: 'speedSelect', full: 'btnFull', link: 'btnLink', rotate: 'btnRotate', intro: 'btnIntro', outro: 'btnOutro' };
+
+    /** 服务端能力位：决定首页按钮是否还该出现（书架无书 / 局域网无 SMB 主机）。 */
+    function capOn(key) {
+        return !(state.caps && state.caps[key] === false);
+    }
 
     function applyLayout() {
         var i, key, node;
@@ -312,7 +352,7 @@
             node = document.getElementById(HOME_BUTTONS[key]);
             if (!node) continue;
             node.style.order = String(i);
-            node.style.display = settings.homeHidden.indexOf(key) >= 0 ? 'none' : '';
+            node.style.display = (settings.homeHidden.indexOf(key) >= 0 || !capOn(key)) ? 'none' : '';
         }
         for (i = 0; i < settings.playOrder.length; i++) {
             key = settings.playOrder[i];
@@ -367,10 +407,10 @@
         document.getElementById('setOsdProgress').checked = !!settings.osd.progress;
         fillSearchScopes();
         var playLabels = { play: '播放/暂停', episodes: '选集', prev: '上一集', next: '下一集', speed: '倍速', full: '全屏', link: '链接', rotate: '旋转', intro: '设片头', outro: '设片尾' };
-        var homeLabels = { home: '首页', search: '搜索框', live: '直播', file: '本地', smb: 'SMB', history: '历史', favorites: '收藏', site: '站点', settings: '设置' };
+        var homeLabels = { home: '首页', search: '搜索框', live: '直播', file: '本地', smb: 'SMB', books: '书架', history: '历史', favorites: '收藏', site: '站点', settings: '设置' };
         var rebuild = function () {
             settingsList(document.getElementById('setPlayButtons'), playLabels, settings.playOrder, settings.playHidden, function () { saveSettings(); rebuild(); });
-            settingsList(document.getElementById('setHomeButtons'), homeLabels, settings.homeOrder, settings.homeHidden, function () { saveSettings(); rebuild(); }, ['settings']);
+            settingsList(document.getElementById('setHomeButtons'), homeLabels, settings.homeOrder.filter(capOn), settings.homeHidden, function () { saveSettings(); rebuild(); }, ['settings']);
         };
         rebuild();
     }
@@ -690,6 +730,175 @@
             card.appendChild(del);
             el.grid.appendChild(card);
         });
+    }
+
+    /* ---------------- 书架：读手机端书架，按章取正文 / 图片 ---------------- */
+
+    /** 当前正在读的那一章：上一章/下一章按钮与章节下拉都按它算。 */
+    var readView = null;
+
+    function openBooks() {
+        if (state.webhome) hideWebHomeOverlay();
+        busy(true);
+        fetch(withToken('/webplayer/books'), { cache: 'no-store' })
+                .then(function (res) { return res.ok ? res.json() : null; })
+                .then(function (data) {
+                    busy(false);
+                    var items = (data && data.list) || [];
+                    if (!items.length) { showBanner('手机端书架是空的，先在 App 里导入或收藏一本书'); return; }
+                    pushView({ view: 'books', items: items });
+                    applyView();
+                })
+                .catch(function () { busy(false); showBanner('书架读取失败'); });
+    }
+
+    function renderBooks(view) {
+        closePlayer();
+        el.reader.hidden = true;
+        el.detail.hidden = true;
+        el.pager.hidden = true;
+        el.cats.hidden = false;
+        el.filters.hidden = true;
+        el.grid.hidden = false;
+        el.cats.innerHTML = '';
+        var tip = document.createElement('span');
+        tip.className = 'crumb';
+        tip.textContent = '手机端书架 · ' + (view.items || []).length + ' 本';
+        el.cats.appendChild(tip);
+        el.grid.className = 'grid portrait';
+        el.grid.style.setProperty('--ratio', '0.75');
+        el.grid.innerHTML = '';
+        (view.items || []).forEach(function (item) {
+            var card = document.createElement('div');
+            card.className = 'card';
+            if (item.cover) {
+                var img = document.createElement('img');
+                img.src = imgUrl(item.cover);
+                img.loading = 'lazy';
+                card.appendChild(img);
+            }
+            var name = document.createElement('p');
+            name.className = 'card-name';
+            name.textContent = item.title || '未命名';
+            card.appendChild(name);
+            var remark = document.createElement('p');
+            remark.className = 'card-remark';
+            var total = Number(item.chapters) || 0;
+            // 优先用这个令牌自己的阅读进度（resume），没有时才退回 App 书架里的进度。
+            var at = Number(item.resume != null ? item.resume : item.chapter) || 0;
+            var progress = total ? '看到 ' + Math.min(total, at + 1) + ' / ' + total : '';
+            remark.textContent = [item.author, progress].filter(Boolean).join(' · ');
+            card.appendChild(remark);
+            card.onclick = function () { openBook(item, at); };
+            el.grid.appendChild(card);
+        });
+    }
+
+    function openBook(item, chapter) {
+        if (!item || !item.id) return;
+        pushView({ view: 'read', id: item.id, title: item.title || '', chapter: Math.max(0, chapter || 0) });
+        applyView();
+    }
+
+    function renderReader(view) {
+        closePlayer();
+        readView = view;
+        el.detail.hidden = true;
+        el.grid.hidden = true;
+        el.pager.hidden = true;
+        el.cats.hidden = true;
+        el.filters.hidden = true;
+        el.reader.hidden = false;
+        el.readTitle.textContent = view.title || '';
+        el.readBody.innerHTML = '<div class="empty">正在解析…</div>';
+        el.readChapters.innerHTML = '';
+        el.readPrev.disabled = true;
+        el.readNext.disabled = true;
+        busy(true);
+        fetch(withToken('/webplayer/book?id=' + encodeURIComponent(view.id) + '&chapter=' + (view.chapter || 0)), { cache: 'no-store' })
+                .then(function (res) { return res.json(); })
+                .then(function (data) {
+                    busy(false);
+                    if (!data || data.error) { renderReaderError(data && data.error); return; }
+                    renderChapter(view, data);
+                })
+                .catch(function () { busy(false); renderReaderError('章节读取失败'); });
+    }
+
+    function renderReaderError(message) {
+        el.readBody.innerHTML = '';
+        var box = document.createElement('div');
+        box.className = 'empty';
+        box.textContent = message || '这一章读不出来';
+        el.readBody.appendChild(box);
+        el.readPrev.disabled = true;
+        el.readNext.disabled = true;
+    }
+
+    function renderChapter(view, data) {
+        view.chapter = Number(data.current) || 0;
+        if (data.title) view.title = data.title;
+        el.readTitle.textContent = view.title || '';
+        var total = Number(data.total) || 1;
+        el.readPrev.disabled = view.chapter <= 0;
+        el.readNext.disabled = view.chapter >= total - 1;
+        el.readChapters.innerHTML = '';
+        (data.chapters || []).forEach(function (name, index) {
+            var option = document.createElement('option');
+            option.value = String(index);
+            option.textContent = name;
+            if (index === view.chapter) option.selected = true;
+            el.readChapters.appendChild(option);
+        });
+        el.readBody.innerHTML = '';
+        var head = document.createElement('div');
+        head.className = 'read-chapter';
+        head.textContent = (data.chapterTitle || '') + '　' + (view.chapter + 1) + ' / ' + total;
+        el.readBody.appendChild(head);
+        if (data.kind === 'pics') {
+            var images = data.images || [];
+            if (!images.length) { renderReaderError('这一章没有图片'); return; }
+            var wrap = document.createElement('div');
+            wrap.className = 'read-images';
+            images.forEach(function (one, index) {
+                var img = document.createElement('img');
+                img.src = bookImageUrl(one);
+                img.loading = 'lazy';
+                img.alt = '第 ' + (index + 1) + ' 张';
+                wrap.appendChild(img);
+            });
+            el.readBody.appendChild(wrap);
+            return;
+        }
+        var text = String(data.text || '');
+        if (!text.trim()) { renderReaderError('这一章没有正文'); return; }
+        text.replace(/\r\n|\r/g, '\n').split('\n').forEach(function (line) {
+            var value = line.trim();
+            if (!value) return;
+            var p = document.createElement('p');
+            p.className = 'read-p';
+            p.textContent = value;
+            el.readBody.appendChild(p);
+        });
+    }
+
+    /** 图片带防盗链头时走 /webplayer/stream 代理，服务端补 Referer / User-Agent。 */
+    function bookImageUrl(one) {
+        if (!one) return '';
+        if (typeof one === 'string') return isHttpUrl(one) ? streamUrl(one) : one;
+        return streamUrl(one.u || '', one.h || null);
+    }
+
+    function isHttpUrl(value) {
+        return /^https?:\/\//i.test(String(value || ''));
+    }
+
+    function goChapter(delta) {
+        if (!readView || !readView.id) return;
+        var next = (Number(readView.chapter) || 0) + delta;
+        if (next < 0) return;
+        pushView({ view: 'read', id: readView.id, title: readView.title, chapter: next });
+        applyView();
     }
 
     /** 历史卡片直接按上次的线路/集数和进度起播，不再先进详情页。 */
@@ -4345,6 +4554,15 @@
     el.btnLive.onclick = function () { openLive(); };
     el.btnFile.onclick = function () { openFile(''); };
     el.btnSmb.onclick = function () { openSmb('', '', ''); };
+    el.btnBooks.onclick = function () { openBooks(); };
+    el.readBack.onclick = function () { history.back(); };
+    el.readPrev.onclick = function () { goChapter(-1); };
+    el.readNext.onclick = function () { goChapter(1); };
+    el.readChapters.onchange = function () {
+        if (!readView || !readView.id) return;
+        pushView({ view: 'read', id: readView.id, title: readView.title, chapter: Number(this.value) || 0 });
+        applyView();
+    };
 
     el.searchForm.onsubmit = function (event) {
         event.preventDefault();
@@ -4607,8 +4825,22 @@
         try { el.speedSelect.value = String(state.speed); } catch (e) { }
     }
 
+    /** 启动时问一次服务端：书架是否为空、局域网里有没在线的 SMB 主机。 */
+    function refreshCaps() {
+        fetch(withToken('/webplayer/features'), { cache: 'no-store' })
+                .then(function (res) { return res.ok ? res.json() : null; })
+                .then(function (data) {
+                    if (!data) return;
+                    state.capsAt = Date.now();
+                    state.caps = { books: data.books !== false, smb: data.smb !== false };
+                    if (settings) applyLayout();
+                })
+                .catch(function () { });
+    }
+
     function startWebPlayer() {
         loadSettings();
+        refreshCaps();
         applyOsdItems();
         updatePlayButton();
         startPlayQueue();
