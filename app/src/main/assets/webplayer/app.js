@@ -1185,7 +1185,8 @@
         var text = args.map(function (v) { return String(v); }).join(' ');
         try { console.log.apply(console, ['[webplayer]'].concat(args)); } catch (e) { }
         // 浏览器控制台用户拿不到；关键失败同时发到手机端日志端点，方便一次性排查。
-        if (/hls error|probe failed|watchdog|fallback|video error|web resolve failed/i.test(text)) remoteLog(text);
+        // 编码证据（hls codecs / video none）必须在内，否则判断“是不是 HEVC”永远没有实据。
+        if (/hls error|hls codecs|video none|probe failed|watchdog|fallback|video error|web resolve failed/i.test(text)) remoteLog(text);
     }
 
     function remoteLog(message) {
@@ -3466,6 +3467,30 @@
     }
 
     /**
+     * hls.js 解析出的线路编码：主列表的 CODECS 属性，以及媒体列表解析后的 videoCodec/audioCodec。
+     * 只取编码、尺寸这类能拿证据的字段，判断“有声音没画面”到底是不是 HEVC/10bit。
+     */
+    function hlsCodecText(engine) {
+        try {
+            var levels = (engine && engine.levels) || [];
+            var parts = [];
+            for (var i = 0; i < levels.length; i++) {
+                var level = levels[i];
+                if (!level) continue;
+                var one = [];
+                if (level.attrs && level.attrs.CODECS) one.push('attr=' + level.attrs.CODECS);
+                if (level.videoCodec) one.push('video=' + level.videoCodec);
+                if (level.audioCodec) one.push('audio=' + level.audioCodec);
+                if (level.width) one.push('dims=' + level.width + 'x' + level.height);
+                if (one.length) parts.push(one.join(','));
+            }
+            return parts.join(' | ') || 'unknown';
+        } catch (e) {
+            return 'unknown';
+        }
+    }
+
+    /**
      * 有声音没画面兜底：HEVC/10bit 这类编码浏览器能解音频、解不出视频，
      * 表现就是黑屏但声音正常。起播后仍拿不到画面尺寸时明确提示，别让人对着黑屏等。
      */
@@ -3482,13 +3507,7 @@
             if (time < 3) return;
             if (el.video.videoWidth > 0) return;
             var probe = state.lastProbe || {};
-            var codecs = '';
-            try {
-                var engine = state.engine;
-                if (engine && engine.levels && engine.levels.length && engine.levels[0].attrs) {
-                    codecs = engine.levels[0].attrs.CODECS || '';
-                }
-            } catch (e) { }
+            var codecs = hlsCodecText(state.engine);
             log('video none time=' + time.toFixed(1) + ' width=0 codecs=' + (codecs || 'unknown')
                 + ' container=' + (probe.container || 'unknown') + ' codec=' + (probe.codec || 'unknown'));
             showFallback(view, {
@@ -3545,6 +3564,8 @@
             var detail = 'hls error type=' + (data.type || '') + ' details=' + (data.details || '')
                     + ' fatal=' + !!data.fatal + ' code=' + (response.code || '')
                     + ' text=' + String(response.text || '').slice(0, 80)
+                    + ' vw=' + ((el.video && el.video.videoWidth) || 0)
+                    + ' codecs=' + hlsCodecText(hls)
                     + ' url=' + diagUrl(response.url || data.url || (data.frag && data.frag.url) || '')
                     + ' src=' + diagUrl(el.video.currentSrc || '');
             log(detail);
@@ -3577,15 +3598,9 @@
         });
         hls.loadSource(url);
         hls.attachMedia(el.video);
-        hls.on(window.Hls.Events.MANIFEST_PARSED, function (event, data) {
+        hls.on(window.Hls.Events.MANIFEST_PARSED, function () {
             // 把真实编码记下来：只有声音没画面时，这是判 HEVC/10bit 的唯一证据。
-            var codecs = '';
-            try {
-                codecs = ((data && data.levels) || []).map(function (level) {
-                    return level && level.attrs ? (level.attrs.CODECS || '') : '';
-                }).filter(Boolean).join('|');
-            } catch (e) { }
-            log('hls codecs', codecs || 'unknown');
+            log('hls codecs', hlsCodecText(hls));
             playVideo();
         });
         hls.on(window.Hls.Events.FRAG_LOADED, function () { retry = 0; markStarted(); });
