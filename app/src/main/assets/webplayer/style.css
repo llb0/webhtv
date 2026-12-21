@@ -242,6 +242,14 @@ select:focus, input:focus { border-color: var(--accent-on); }
 .grid.list .card-title { padding: 0; line-height: 1.4; }
 .grid.list .card-remark { padding: 6px 0 0; line-height: 1.4; }
 
+/* 无海报（多为目录卡）：不收图位，卡片按文字内容收紧，别留一大块空图。 */
+.card.no-pic img { display: none; }
+.grid:not(.list) .card.no-pic { align-self: start; }
+.grid:not(.list) .card.no-pic .card-title { padding: 9px 10px 0; }
+.grid:not(.list) .card.no-pic .card-remark { padding: 5px 10px 9px; }
+.grid.list .card.no-pic { align-items: center; }
+.grid.list .card.no-pic .card-body { padding: 9px 10px; }
+
 .pager { display: flex; gap: 10px; align-items: center; justify-content: center; padding: 18px 0 6px; color: var(--dim); }
 
 .empty { color: var(--dim); padding: 30px 0; text-align: center; }

@@ -2214,11 +2214,17 @@
             var isFolder = item.vod_tag === 'folder';
             var card = document.createElement('div');
             card.className = 'card' + (isFolder ? ' folder' : '');
+            var pic = imgUrl(item.vod_pic);
             var img = document.createElement('img');
             img.loading = 'lazy';
             img.alt = item.vod_name || '';
-            img.src = imgUrl(item.vod_pic);
-            img.onerror = function () { img.style.visibility = 'hidden'; };
+            // 没有海报就整块收紧（目录卡尤其常见），不要留一个按比例撑开的空图位。
+            if (!pic) card.classList.add('no-pic');
+            img.onerror = function () {
+                card.classList.add('no-pic');
+                if (img.parentNode) img.parentNode.removeChild(img);
+            };
+            if (pic) img.src = pic;
             var body = document.createElement('div');
             if (isList) body.className = 'card-body';
             var title = document.createElement('div');
@@ -2229,7 +2235,7 @@
             remark.textContent = item.vod_remarks || (isFolder ? '目录 · 点开看下级' : '');
             body.appendChild(title);
             body.appendChild(remark);
-            card.appendChild(img);
+            if (pic) card.appendChild(img);
             card.appendChild(body);
             card.onclick = function () {
                 if (isFolder) openFolder(item);
