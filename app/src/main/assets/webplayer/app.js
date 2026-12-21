@@ -23,6 +23,7 @@
         engine: null, group: null, groups: null, index: 0, item: null, liveCtx: null, autoMuted: false,
         unmuteTried: false, bannerKind: '', progressTimer: null, progressMark: null,
         pendingSeek: 0, wantFullscreen: false, titleLines: 0, handoff: 'ask', lastProbe: null, fallbackView: null, hlsNativeTried: false,
+        videoWatch: 0, videoWatch2: 0, frameCount: 0, frameHandle: null, lumaCanvas: null, decodedBase: -1,
         introApplied: false, outroHandled: false, introSeconds: 0, outroSeconds: 0,
         webPageProbe: null,
         configKey: localStorage.getItem('webplayer.configKey') || '',
@@ -1186,7 +1187,7 @@
         try { console.log.apply(console, ['[webplayer]'].concat(args)); } catch (e) { }
         // 浏览器控制台用户拿不到；关键失败同时发到手机端日志端点，方便一次性排查。
         // 编码证据（hls codecs / video none）必须在内，否则判断“是不是 HEVC”永远没有实据。
-        if (/hls error|hls codecs|video none|probe failed|watchdog|fallback|video error|web resolve failed/i.test(text)) remoteLog(text);
+        if (/hls error|hls codecs|video none|video check|mse recover|switch native|stage fixed|probe failed|watchdog|fallback|video error|web resolve failed/i.test(text)) remoteLog(text);
     }
 
     function remoteLog(message) {
@@ -3181,6 +3182,9 @@
     function destroyEngine() {
         clearProgressWatch();
         clearWebPageProbe();
+        clearTimeout(state.videoWatch);
+        clearTimeout(state.videoWatch2);
+        clearFrameCount();
         if (state.engine) {
             // hls.js 必须先 detach 再 destroy，否则旧 MSE 的画面会残留在同一个 video 上：
             // 换集后声音已经是新流，画面却停在上一条流的最后一帧。
@@ -3493,31 +3497,204 @@
         }
     }
 
+    /** 取当前这一帧的平均亮度：真黑帧（HDR/10bit/加密）和“解出来了但没显示”是两回事。 */
+    function frameLuma() {
+        try {
+            var v = el.video;
+            if (!v || !v.videoWidth || v.readyState < 2) return -1;
+            var canvas = state.lumaCanvas || (state.lumaCanvas = document.createElement('canvas'));
+            canvas.width = 64;
+            canvas.height = 36;
+            var ctx = canvas.getContext('2d', { willReadFrequently: true });
+            if (!ctx) return -1;
+            ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+            var data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+            var sum = 0;
+            for (var i = 0; i < data.length; i += 4) sum += (data[i] * 299 + data[i + 1] * 587 + data[i + 2] * 114) / 1000;
+            return Math.round(sum / (data.length / 4));
+        } catch (e) {
+            // 直链跨域时 canvas 会被污染，读到 SecurityError：拿不到亮度，不能当成结论。
+            return -1;
+        }
+    }
+
+    /** 出帧计数：requestVideoFrameCallback 在走 = 确实在出帧，与 videoWidth 一起判断解码是否活着。 */
+    function armFrameCount() {
+        clearFrameCount();
+        state.decodedBase = (el.video && typeof el.video.webkitDecodedFrameCount === 'number')
+                ? el.video.webkitDecodedFrameCount : -1;
+        if (!el.video || !el.video.requestVideoFrameCallback) return;
+        var tick = function () {
+            state.frameCount = (state.frameCount || 0) + 1;
+            if (state.frameHandle !== null && el.video.requestVideoFrameCallback) {
+                state.frameHandle = el.video.requestVideoFrameCallback(tick);
+            }
+        };
+        state.frameHandle = el.video.requestVideoFrameCallback(tick);
+    }
+
+    function clearFrameCount() {
+        state.frameCount = 0;
+        if (state.frameHandle !== null && state.frameHandle !== undefined && el.video && el.video.cancelVideoFrameCallback) {
+            try { el.video.cancelVideoFrameCallback(state.frameHandle); } catch (e) { }
+        }
+        state.frameHandle = null;
+    }
+
+    /** 呈现层复位：元素被藏起来、或亮度遮罩压到接近全黑，都会是“有声无图”而不是解码失败。 */
+    function normalizeStage() {
+        try {
+            if (el.video) {
+                if (el.video.style.display === 'none') el.video.style.display = '';
+                el.video.hidden = false;
+            }
+            if (el.stage) el.stage.hidden = false;
+            if (el.dim && parseFloat(el.dim.style.opacity || '0') >= 0.9) {
+                el.dim.style.opacity = '0';
+                state.brightness = 1;
+            }
+        } catch (e) { }
+    }
+
+    /** 手机竖屏 / 内嵌 webview 里 .stage 的 flex 高度可能算成 0，按视口高度补一层 inline 兜底。 */
+    function fixStageHeight() {
+        try {
+            var h = window.innerHeight || 0;
+            if (h <= 0 || !el.stage || !el.player) return el.stage ? el.stage.clientHeight : 0;
+            var head = document.querySelector('.player-head');
+            var headH = head ? head.offsetHeight : 44;
+            el.player.style.height = h + 'px';
+            el.stage.style.height = Math.max(120, h - headH) + 'px';
+            // 兜底高度只针对这一次方向；旋转后再按新视口重算，不然旧的固定像素会一直压着布局。
+            if (!state.stageFixBound) {
+                state.stageFixBound = true;
+                window.addEventListener('orientationchange', function () { setTimeout(clearStageFix, 300); });
+                window.addEventListener('resize', clearStageFix);
+            }
+            return el.stage.clientHeight;
+        } catch (e) {
+            return 0;
+        }
+    }
+
+    function clearStageFix() {
+        try {
+            if (state.stageFixBound && el.player && el.stage) {
+                el.player.style.height = '';
+                el.stage.style.height = '';
+                state.stageFixBound = false;
+            }
+        } catch (e) { }
+    }
+
+    /** hls.js 的 MSE 自愈：追加失败后重建 MediaSource，多数情况下能接着放，不必直接进兜底。 */
+    function recoverMse(reason) {
+        var engine = state.engine;
+        if (!engine || !engine.recoverMediaError) return false;
+        try {
+            engine.recoverMediaError();
+            log('mse recover ' + reason);
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    /** 换浏览器原生解码再试一次；Chrome 没有原生 HLS 时返回 false，交由下一分支处理。 */
+    function switchToNative(reason) {
+        var view = state.fallbackView;
+        if (!view || !el.video || state.hlsNativeTried) return false;
+        if (!el.video.canPlayType('application/vnd.apple.mpegurl')) return false;
+        state.hlsNativeTried = true;
+        log('switch native ' + reason);
+        var url = state.playingUrl || sourceUrl(view);
+        destroyEngine();
+        showBanner('已改用浏览器原生解码重试…', true);
+        playNative(url);
+        armFrameCount();
+        armVideoWatch(view);
+        return true;
+    }
+
+    function showVideoNone(view, evidence) {
+        var probe = state.lastProbe || {};
+        var codecs = hlsCodecText(state.engine);
+        log('video none ' + evidence + ' codecs=' + (codecs || 'unknown')
+            + ' container=' + (probe.container || 'unknown') + ' codec=' + (probe.codec || 'unknown'));
+        showFallback(view, {
+            hint: '这条只有声音没有画面（' + evidence + '，编码 ' + (codecs || probe.codec || '未知')
+                    + '）。可以换一条线路，或在本机播放器里用同一条线路看。'
+        });
+    }
+
+    /** 体检只在“确实在播、且还停在这条线路”时进行，用户切走或自己暂停都不打扰。 */
+    function videoCheckGate(view) {
+        if (!view || !el.video || !el.player) return false;
+        if (el.player.hidden) return false;
+        if (el.fallback && !el.fallback.hidden) return false;
+        if (state.fallbackView !== view) return false;
+        var current = topView();
+        if (!current || current.view !== 'play') return false;
+        var time = Number(el.video.currentTime) || 0;
+        return time >= 2.5 && !el.video.paused;
+    }
+
     /**
-     * 有声音没画面兜底：HEVC/10bit 这类编码浏览器能解音频、解不出视频，
-     * 表现就是黑屏但声音正常。起播后仍拿不到画面尺寸时明确提示，别让人对着黑屏等。
+     * 观影体检：把「有声无图」的几种可能各走一条处理分支，而不是只记日志。
+     *
+     * <ol>
+     *   <li>呈现层：尺寸塌陷补高度、元素被藏起来或遮罩残留则复位；</li>
+     *   <li>有帧且亮度正常：画面本身没问题，复位后不再打扰；</li>
+     *   <li>videoWidth=0（视频轨没解出来）：先 hls.js 自愈，再换原生解码，最后才进兜底；</li>
+     *   <li>有帧但整帧接近全黑（HDR/10bit/加密）：换引擎试一次，仍黑才进兜底；</li>
+     *   <li>亮度读不到（直链跨域污染 canvas）：不下结论，只记录，留给下一轮。</li>
+     * </ol>
      */
+    function checkVideo(view, round) {
+        if (!videoCheckGate(view)) return;
+        var width = el.video.videoWidth || 0;
+        var frames = state.frameCount || 0;
+        var luma = frameLuma();
+        var stageH = el.stage ? el.stage.clientHeight : 0;
+        var time = Number(el.video.currentTime) || 0;
+        log('video check r' + round + ' t=' + time.toFixed(1) + ' width=' + width + ' frames=' + frames
+            + ' luma=' + luma + ' stageH=' + stageH + ' disp=' + (el.video.style.display || 'default')
+            + ' codecs=' + hlsCodecText(state.engine));
+        var decoded = (typeof el.video.webkitDecodedFrameCount === 'number') ? el.video.webkitDecodedFrameCount : -1;
+        // 视频轨停住：音频还在走、currentTime 在涨，但解码帧数一直不涨——MSE 里视频轨已经废了。
+        var frozen = decoded >= 0 && state.decodedBase >= 0 && decoded <= state.decodedBase;
+        normalizeStage();
+        if (stageH < 80) log('stage fixed h=' + fixStageHeight());
+        log('video check decoded=' + decoded + ' base=' + state.decodedBase + ' frozen=' + frozen);
+        // 画面有内容（含正常暗场或轻微暗场）就到此为止。
+        if (width > 0 && luma >= 3 && !frozen) return;
+        if (round === 1) {
+            if (!width) { recoverMse('no video track'); return; }
+            if (frozen) { recoverMse('video frozen'); return; }
+            if (luma < 0) return;
+            switchToNative('black frames');
+            return;
+        }
+        if (!width || frozen) {
+            if (recoverMse('no video track r2')) return;
+            if (switchToNative('no video track r2')) return;
+            showVideoNone(view, (!width ? 'width=0' : 'video frozen') + ' frames=' + frames + ' decoded=' + decoded);
+            return;
+        }
+        if (luma >= 0) {
+            if (switchToNative('black frames r2')) return;
+            showVideoNone(view, 'black frames luma=' + luma + ' frames=' + frames);
+            return;
+        }
+    }
+
     function armVideoWatch(view) {
         clearTimeout(state.videoWatch);
+        clearTimeout(state.videoWatch2);
         // 纯音频本来就没有画面，不能当成“解不出画面”。
         if (view && /\.(mp3|m4a|aac|ogg|oga|wav|flac)(\?|$)/i.test(String(view.target || ''))) return;
-        state.videoWatch = setTimeout(function () {
-            if (!el.video || el.player.hidden || el.fallback && !el.fallback.hidden) return;
-            // 定时器可能在切走视图之后才触发，先确认还停在同一条线路上。
-            var current = topView();
-            if (!current || current.view !== 'play' || state.playingUrl !== view.target) return;
-            var time = Number(el.video.currentTime) || 0;
-            if (time < 3) return;
-            if (el.video.videoWidth > 0) return;
-            var probe = state.lastProbe || {};
-            var codecs = hlsCodecText(state.engine);
-            log('video none time=' + time.toFixed(1) + ' width=0 codecs=' + (codecs || 'unknown')
-                + ' container=' + (probe.container || 'unknown') + ' codec=' + (probe.codec || 'unknown'));
-            showFallback(view, {
-                hint: '这条只有声音没有画面：编码是 ' + (codecs || probe.codec || 'HEVC/10bit')
-                + '，浏览器解不出画面。请换一条线路，或在 App 里用同一条线路看。'
-            });
-        }, 6000);
+        state.videoWatch = setTimeout(function () { checkVideo(view, 1); }, 8000);
+        state.videoWatch2 = setTimeout(function () { checkVideo(view, 2); }, 20000);
     }
 
     function playByEngine(view, url) {
@@ -3541,6 +3718,9 @@
                 : (url === view.target ? '直链播放' : '代理播放');
         showBanner(route + ' · ' + shortUrl(url));
         log('engine', engine, container || '', route, view.target ? view.target.substring(0, 80) : '');
+        // 每次起播都复位一次呈现层：上一条线路走过兜底时可能留下 display:none、遮罩或塌陷的尺寸。
+        normalizeStage();
+        armFrameCount();
         armVideoWatch(view);
         if (engine === 'flv' && window.flvjs && window.flvjs.isSupported()) return playFlv(url);
         if (engine === 'live') {
@@ -3561,6 +3741,7 @@
     function playHls(url) {
         var hls = new window.Hls({ enableWorker: false, maxBufferLength: 30 });
         var retry = 0;
+        var mseRecover = 0;
         hls.on(window.Hls.Events.ERROR, function (event, data) {
             if (!data) return;
             var response = data.response || {};
@@ -3573,6 +3754,16 @@
                     + ' src=' + diagUrl(el.video.currentSrc || '');
             log(detail);
             if (!data.fatal) return;
+            // MSE 追加失败（bufferAppendError 之类）不是不可恢复：先让 hls.js 重建 MediaSource，
+            // 常见于某一片 TS 被 SourceBuffer 拒绝，重建后能接着放。以前这里直接进兜底，就成了“有声无图”。
+            if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR && mseRecover < 2) {
+                mseRecover++;
+                try {
+                    hls.recoverMediaError();
+                    log('mse recover error handler try=' + mseRecover + ' ' + (data.details || ''));
+                    return;
+                } catch (e) { }
+            }
             // 网络错误只重试一次：无限 startLoad 会一直黑屏，用户永远等不到失败提示。
             if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR && retry < 1) {
                 retry++;
