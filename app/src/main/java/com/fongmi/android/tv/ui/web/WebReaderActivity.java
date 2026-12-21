@@ -460,6 +460,14 @@ public class WebReaderActivity extends AppCompatActivity {
         webView.loadUrl("file:///android_asset/reader.html");
         // 兜底：WebView 迟迟不回调时也要放开占位层，不能让它永久遮挡页面
         loading.postDelayed(this::hideLoading, 8000);
+        // 页面根本没起来（WebView 渲染进程被系统回收/崩溃）时，屏幕上只剩一张空白纸、
+        // JS 也死了，返回键会卡在这里只能杀进程。这种情况直接提示并退出。
+        loading.postDelayed(() -> {
+            if (isFinishing() || isDestroyed() || pageFinished) return;
+            SpiderDebug.log(TAG, "reader page never finished, exit");
+            ReaderToast.show(this, "阅读页加载失败，已退出");
+            finish();
+        }, 15000);
     }
 
     /**
@@ -795,6 +803,8 @@ public class WebReaderActivity extends AppCompatActivity {
             }
             data.put("content", content);
             data.put("restore", restoreAnchor > 0);
+            SpiderDebug.log(TAG, "readerBookJson id=%s format=%s chapters=%d at=%d content=%d",
+                    book.id, book.format, book.chapterCount(), safe, content.length());
             return data.toString();
         } catch (Throwable e) {
             SpiderDebug.log(TAG, e);
@@ -2234,9 +2244,23 @@ public class WebReaderActivity extends AppCompatActivity {
             confirmExit();
             return;
         }
+        // 页面渲染卡住/WebView 已崩时，evaluateJavascript 的回调可能永远不来，
+        // 以前就直接卡在阅读页出不去。这里给一个超时兜底：JS 不回话也照常退出。
+        final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+        final boolean[] answered = new boolean[]{false};
+        Runnable fallback = () -> {
+            if (answered[0]) return;
+            answered[0] = true;
+            SpiderDebug.log(TAG, "readerBack timeout, exit directly");
+            confirmExit();
+        };
+        handler.postDelayed(fallback, 600);
         webView.evaluateJavascript(
                 "(function(){try{return !!(window.readerHandleBack&&window.readerHandleBack())}catch(e){return false}})()",
                 value -> {
+                    if (answered[0]) return;
+                    answered[0] = true;
+                    handler.removeCallbacks(fallback);
                     // evaluateJavascript 返回的是 JSON 字面量，布尔 true 会带引号（"true"）。
                     // 直接和 "true" 比较永远不成立，导致有浮层时也退出阅读。
                     String result = value == null ? "" : value.replace("\"", "").trim();

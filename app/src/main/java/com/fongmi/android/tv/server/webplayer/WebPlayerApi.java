@@ -101,6 +101,8 @@ public class WebPlayerApi implements Process {
     /** 网页端书架：列 App 书架里的书，并按章取正文/图片（站源书现场调 playerContent）。 */
     private static final String BOOKS = PATH + "/books";
     private static final String BOOK = PATH + "/book";
+    /** 网页端阅读页的「章内滚动位置」：按令牌 + 书 id 存，回到同一章时从原位置接着读。 */
+    private static final String PROGRESS = PATH + "/progress";
     /** 前端入口能力位：书架空 / SMB 离线时前端把按钮藏掉，而不是让人点了报错。 */
     private static final String FEATURES = PATH + "/features";
     /** 网页端直接浏览站源时，按「站点 + 剧集地址」解析一条阅读内容（小说正文 / 漫画图片）。 */
@@ -169,6 +171,7 @@ public class WebPlayerApi implements Process {
             if (READ.equals(url)) return read(session);
             if (BOOKS.equals(url)) return books(token);
             if (BOOK.equals(url)) return book(session, token);
+            if (PROGRESS.equals(url)) return progressSave(session, token);
             if (STORE.equals(url)) return store(session, files, token);
             if (STREAM.equals(url)) return stream(session);
             if (CENC.equals(url)) return cenc(session);
@@ -923,6 +926,14 @@ public class WebPlayerApi implements Process {
     private long parseLong(String value, long fallback) {
         try {
             return Long.parseLong(value == null ? "" : value.trim());
+        } catch (Throwable ignored) {
+            return fallback;
+        }
+    }
+
+    private double parseDouble(String value, double fallback) {
+        try {
+            return Double.parseDouble(value == null ? "" : value.trim());
         } catch (Throwable ignored) {
             return fallback;
         }
@@ -2875,7 +2886,7 @@ public class WebPlayerApi implements Process {
             String id = item.has("id") ? item.get("id").getAsString() : "";
             if (!TextUtils.isEmpty(id) && progress.has(id)) {
                 try {
-                    item.addProperty("resume", progress.get(id).getAsInt());
+                    item.addProperty("resume", progressChapter(progress.get(id)));
                 } catch (Throwable ignored) {
                 }
             }
@@ -2899,10 +2910,45 @@ public class WebPlayerApi implements Process {
         if (error != null && error.isJsonPrimitive()) return jsonError(Response.Status.BAD_REQUEST, error.getAsString());
         // 只记这个令牌自己的进度，不碰 App 书架里的 lastChapter。
         int current = body.has("current") ? body.get("current").getAsInt() : chapter;
-        saveReaderProgress(token, id, current);
+        // 读的就是上次那一章时，把章内滚动位置一并带回去，长章节不用又从头翻。
+        double scroll = savedScroll(token, id, current);
+        body.addProperty("scroll", scroll);
+        saveReaderProgress(token, id, current, scroll);
         Response response = json(body.toString());
         response.addHeader("Cache-Control", "no-store");
         return response;
+    }
+
+    /** 章内滚动位置（0~1）：回到上次那一章时从原处接着读。 */
+    private Response progressSave(IHTTPSession session, String token) {
+        String id = session.getParms().get("id");
+        if (TextUtils.isEmpty(id)) return jsonError(Response.Status.BAD_REQUEST, "缺少书 id");
+        int chapter = (int) parseLong(session.getParms().get("chapter"), 0L);
+        double scroll = parseDouble(session.getParms().get("scroll"), 0d);
+        saveReaderProgress(token, id, Math.max(0, chapter), Math.max(0d, Math.min(1d, scroll)));
+        return json("{\"ok\":true}");
+    }
+
+    private double savedScroll(String token, String id, int chapter) {
+        try {
+            com.google.gson.JsonElement element = readerProgress(token).get(id);
+            // 老格式是纯章节号，没有滚动位置可用
+            if (element == null || !element.isJsonObject()) return 0d;
+            JsonObject entry = element.getAsJsonObject();
+            if (progressChapter(entry) != chapter) return 0d;
+            return entry.has("p") ? entry.get("p").getAsDouble() : 0d;
+        } catch (Throwable e) {
+            return 0d;
+        }
+    }
+
+    /** 进度条目老格式是纯章节号，新格式是 {c:章号, p:滚动比例}，两种都要能读。 */
+    private int progressChapter(com.google.gson.JsonElement entry) {
+        if (entry == null) return 0;
+        if (entry.isJsonPrimitive()) return entry.getAsInt();
+        if (!entry.isJsonObject()) return 0;
+        JsonObject object = entry.getAsJsonObject();
+        return object.has("c") ? object.get("c").getAsInt() : 0;
     }
 
     /** 令牌分区里的阅读进度：{书 id: 章节下标}。 */
@@ -2918,12 +2964,15 @@ public class WebPlayerApi implements Process {
     }
 
     /** 只存这个令牌自己的进度，条目超过 60 本时清空重来，避免偏好无限膨胀。 */
-    private void saveReaderProgress(String token, String id, int chapter) {
+    private void saveReaderProgress(String token, String id, int chapter, double scroll) {
         if (TextUtils.isEmpty(token) || TextUtils.isEmpty(id)) return;
         try {
             JsonObject progress = readerProgress(token);
             if (progress.size() > 60) progress = new JsonObject();
-            progress.addProperty(id, Math.max(0, chapter));
+            JsonObject entry = new JsonObject();
+            entry.addProperty("c", Math.max(0, chapter));
+            entry.addProperty("p", Math.max(0d, Math.min(1d, scroll)));
+            progress.add(id, entry);
             storePrefs(token).edit().putString(READER_PROGRESS, progress.toString()).apply();
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "reader progress save failed id=%s: %s", id, e.toString());

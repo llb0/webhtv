@@ -351,68 +351,184 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
         else if (requestCode == REQUEST_PICK_SOURCE) importSources(uri.getPath());
     }
 
+    /**
+     * 选完文件后的统一入口。
+     *
+     * <p>判断「是不是 Legado 书单」、扫压缩包目录都要过一遍包索引，一律放在导入线程里做；
+     * 在主线程上碰 1GB 的压缩包就会直接触发「应用无响应」。
+     */
     private void importFile(String path) {
-        if (LegadoShelfImporter.looksLikeShelf(path)) {
-            importShelf(path);
-            return;
-        }
-        importPercent = -1;
-        mBinding.loading.setVisibility(View.VISIBLE);
-        mBinding.loadingProgress.setIndeterminate(true);
-        mBinding.loadingProgress.setProgress(0);
-        mBinding.loadingText.setText(R.string.reader_shelf_importing);
+        if (path == null || path.isEmpty()) return;
+        showBusy(getString(R.string.reader_shelf_importing));
         IMPORT_EXECUTOR.execute(() -> {
-            LocalBookImporter.Result result = LocalBookImporter.importFile(path, (percent, message) -> {
-                if (percent == importPercent && percent < 100) return;
-                importPercent = percent;
-                runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed() || mBinding.loading.getVisibility() != View.VISIBLE) return;
-                    mBinding.loadingProgress.setIndeterminate(false);
-                    mBinding.loadingProgress.setProgress(percent);
-                    mBinding.loadingText.setText(message);
-                });
-            });
-            runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                mBinding.loading.setVisibility(View.GONE);
-                if (result.books().isEmpty()) {
-                    String error = result.errors().isEmpty() ? getString(R.string.reader_shelf_import_none) : result.errors().get(0);
-                    toastLong(getString(R.string.reader_shelf_import_failed, error));
-                    return;
-                }
-                int chapters = 0;
-                for (ReaderBook book : result.books()) chapters += book.chapterCount();
-                toastLong(getString(R.string.reader_shelf_import_result, result.books().size(), chapters));
-                refresh();
-            });
+            boolean shelf;
+            try {
+                shelf = LegadoShelfImporter.looksLikeShelf(path);
+            } catch (Throwable e) {
+                shelf = false;
+            }
+            if (shelf) {
+                importShelfWorker(path);
+            } else if (path.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+                scanZipWorker(path);
+            } else {
+                importBookWorker(path, null);
+            }
         });
     }
 
-    /** Legado 备份里的书架（bookshelf.json）导入：只落书目，章节等打开时再拉。 */
-    private void importShelf(String path) {
-        mBinding.loading.setVisibility(View.VISIBLE);
-        mBinding.loadingProgress.setIndeterminate(true);
-        mBinding.loadingText.setText("正在导入书单");
-        IMPORT_EXECUTOR.execute(() -> {
-            try {
-                LegadoShelfImporter.Result result = LegadoShelfImporter.importFile(path);
-                runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed()) return;
-                    mBinding.loading.setVisibility(View.GONE);
-                    String text = "导入书单：新增 " + result.added + "，更新 " + result.updated
-                            + (result.skipped > 0 ? "，跳过 " + result.skipped + "（书源不存在）" : "");
-                    toastLong(text);
-                    refresh();
-                });
-            } catch (Throwable e) {
-                runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed()) return;
-                    mBinding.loading.setVisibility(View.GONE);
-                    toastLong("导入书单失败：" + (e.getMessage() == null
-                            ? e.getClass().getSimpleName() : e.getMessage()));
-                });
-            }
+    private void showBusy(String text) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            mBinding.loading.setVisibility(View.VISIBLE);
+            mBinding.loadingProgress.setIndeterminate(true);
+            mBinding.loadingProgress.setProgress(0);
+            mBinding.loadingText.setText(text);
         });
+    }
+
+    private void hideBusy() {
+        if (isFinishing() || isDestroyed()) return;
+        mBinding.loading.setVisibility(View.GONE);
+    }
+
+    /** 导入正文：{@code selected} 为 null 时按整包/整文件导入，否则只导压缩包里选中的节点。 */
+    private void importBookWorker(String path, List<String> selected) {
+        importPercent = -1;
+        LocalBookImporter.Progress progress = (percent, message) -> {
+            if (percent == importPercent && percent < 100) return;
+            importPercent = percent;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || mBinding.loading.getVisibility() != View.VISIBLE) return;
+                mBinding.loadingProgress.setIndeterminate(false);
+                mBinding.loadingProgress.setProgress(percent);
+                mBinding.loadingText.setText(message);
+            });
+        };
+        LocalBookImporter.Result result = selected == null
+                ? LocalBookImporter.importFile(path, progress)
+                : LocalBookImporter.importSelection(path, selected, progress);
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            hideBusy();
+            if (result.books().isEmpty()) {
+                String error = result.errors().isEmpty() ? getString(R.string.reader_shelf_import_none) : result.errors().get(0);
+                toastLong(getString(R.string.reader_shelf_import_failed, error));
+                return;
+            }
+            int chapters = 0;
+            for (ReaderBook book : result.books()) chapters += book.chapterCount();
+            toastLong(getString(R.string.reader_shelf_import_result, result.books().size(), chapters));
+            refresh();
+        });
+    }
+
+    /** 压缩包只扫中央目录，把可导入的目录/文件列出来，让人像文件管理器一样挑着导。 */
+    private void scanZipWorker(String path) {
+        List<LocalBookImporter.PackNode> nodes;
+        try {
+            nodes = LocalBookImporter.scan(path);
+        } catch (Throwable e) {
+            String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                hideBusy();
+                toastLong("读取压缩包失败：" + message);
+            });
+            return;
+        }
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            hideBusy();
+            if (nodes.isEmpty()) {
+                toastLong(getString(R.string.reader_shelf_import_none));
+                return;
+            }
+            showZipPicker(path, nodes);
+        });
+    }
+
+    /**
+     * 压缩包多选面板：目录 = 一本（里面直接放着的文件当章节），文件 = 一本。
+     *
+     * <p>子文件夹单独成行，选不选由人决定，不会再把里面的章节顺手打成上千本书。
+     */
+    private void showZipPicker(String path, List<LocalBookImporter.PackNode> nodes) {
+        String[] labels = new String[nodes.size()];
+        boolean[] checked = new boolean[nodes.size()];
+        for (int i = 0; i < nodes.size(); i++) {
+            LocalBookImporter.PackNode node = nodes.get(i);
+            StringBuilder label = new StringBuilder();
+            for (int d = 0; d < node.depth; d++) label.append("    ");
+            if (node.dir) {
+                label.append(node.name).append('/');
+                if (node.chapters > 0) label.append("  （").append(node.chapters).append(" 章）");
+            } else {
+                label.append(node.name);
+                if (node.size > 0) label.append("  ").append(formatSize(node.size));
+            }
+            labels[i] = label.toString();
+            // 默认一个都不勾：避免又像以前那样一导就是一整包，人自己挑要的那几本。
+            checked[i] = false;
+        }
+        AlertDialog dialog = new WebHtvAlertDialogBuilder(this)
+                .setTitle(R.string.reader_shelf_pick_title)
+                .setMultiChoiceItems(labels, checked, (d, which, isChecked) -> checked[which] = isChecked)
+                .setPositiveButton(R.string.reader_shelf_pick_import, (d, w) -> {
+                    List<String> selected = new ArrayList<>();
+                    for (int i = 0; i < checked.length; i++) if (checked[i]) selected.add(nodes.get(i).path);
+                    if (selected.isEmpty()) {
+                        toastLong(R.string.reader_shelf_pick_empty);
+                        return;
+                    }
+                    showBusy(getString(R.string.reader_shelf_importing));
+                    IMPORT_EXECUTOR.execute(() -> importBookWorker(path, selected));
+                })
+                .setNeutralButton(R.string.reader_shelf_pick_select_all, null)
+                .setNegativeButton(R.string.reader_shelf_pick_cancel, null)
+                .create();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+            boolean all = true;
+            for (boolean value : checked) all &= value;
+            boolean target = !all;
+            for (int i = 0; i < checked.length; i++) {
+                checked[i] = target;
+                dialog.getListView().setItemChecked(i, target);
+            }
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setText(target
+                    ? R.string.reader_shelf_pick_clear_all : R.string.reader_shelf_pick_select_all);
+        });
+    }
+
+    private static String formatSize(long bytes) {
+        if (bytes <= 0) return "";
+        if (bytes < 1024) return bytes + "B";
+        if (bytes < 1024 * 1024) return String.format(Locale.ROOT, "%.0fKB", bytes / 1024.0);
+        return String.format(Locale.ROOT, "%.1fMB", bytes / (1024.0 * 1024.0));
+    }
+
+    /** Legado 备份里的书架（bookshelf.json）导入：只落书目，章节等打开时再拉。 */
+    private void importShelfWorker(String path) {
+        showBusy("正在导入书单");
+        try {
+            LegadoShelfImporter.Result result = LegadoShelfImporter.importFile(path);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                hideBusy();
+                String text = "导入书单：新增 " + result.added + "，更新 " + result.updated
+                        + (result.skipped > 0 ? "，跳过 " + result.skipped + "（书源不存在）" : "");
+                toastLong(text);
+                refresh();
+            });
+        } catch (Throwable e) {
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                hideBusy();
+                toastLong("导入书单失败：" + (e.getMessage() == null
+                        ? e.getClass().getSimpleName() : e.getMessage()));
+            });
+        }
     }
 
     private void openSources() {

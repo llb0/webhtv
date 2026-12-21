@@ -3648,6 +3648,12 @@
     <string name="reader_shelf_import_none">Nothing was imported</string>
     <string name="reader_shelf_import_result">Imported %1$d books, %2$d chapters</string>
     <string name="reader_shelf_import_failed">Import failed: %1$s</string>
+<string name="reader_shelf_pick_title">Pick what to import</string>
+<string name="reader_shelf_pick_import">Import</string>
+<string name="reader_shelf_pick_select_all">Select all</string>
+<string name="reader_shelf_pick_clear_all">Clear all</string>
+<string name="reader_shelf_pick_cancel">Cancel</string>
+<string name="reader_shelf_pick_empty">Select at least one item</string>
     <string name="home_reader">Bookshelf</string>
     <string name="reader_shelf_sources">Book sources</string>
     <string name="reader_shelf_source_search">Find books</string>

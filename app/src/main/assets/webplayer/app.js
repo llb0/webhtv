@@ -52,6 +52,8 @@
         readPrev: document.getElementById('readPrev'),
         readNext: document.getElementById('readNext'),
         readBody: document.getElementById('readBody'),
+        readFoot: document.getElementById('readFoot'),
+        readBackFloat: document.getElementById('readBackFloat'),
         btnHistory: document.getElementById('btnHistory'),
         btnFavorites: document.getElementById('btnFavorites'),
         btnSettings: document.getElementById('btnSettings'),
@@ -164,6 +166,8 @@
 
     function applyView() {
         var view = topView() || { view: 'list', tid: '', mode: 'list', page: 1 };
+        // 从阅读页切走（返回书架/回主页）前把当前滚动位置落地。
+        if (view.view !== 'read') flushReadScroll(true);
         // WebHome 是覆盖在列表上的整页 iframe；进入历史/直播/文件等其它视图时必须先让出界面，
         // 否则它一直盖在 main 上面，用户点历史只会看到空网格或原网页。
         if (state.webhome && view.view !== 'list') hideWebHomeOverlay();
@@ -829,10 +833,8 @@
             img.loading = 'lazy';
             card.appendChild(img);
         }
-        var badge = document.createElement('span');
-        badge.className = 'card-badge';
-        badge.textContent = bookSourceLabel(item.type);
-        card.appendChild(badge);
+        // 不再往卡片上贴来源角标：它会压住书名（无封面的卡片还压住正文首行）。
+        // 来源用顶部筛选 chips 区分，卡片只显示书名/作者/进度。
         var name = document.createElement('p');
         name.className = 'card-name';
         name.textContent = item.title || '未命名';
@@ -855,6 +857,71 @@
         applyView();
     }
 
+    /* ---------- 阅读页的章内滚动位置 ---------- */
+
+    // 会话内缓存（站源阅读没有书 id 时只靠它）+ 服务端按令牌持久化（书架里的书重开也能接着读）。
+    var readScrollCache = {};
+    var readScrollTimer = 0;
+    var readScrollBound = false;
+
+    function readKey(view) {
+        if (!view) return '';
+        return (view.id || ('site:' + (view.siteKey || ''))) + '#' + (Number(view.chapter) || 0);
+    }
+
+    function readBodyPercent() {
+        var body = el.readBody;
+        if (!body) return 0;
+        var max = body.scrollHeight - body.clientHeight;
+        if (max <= 0) return 0;
+        return Math.min(1, Math.max(0, body.scrollTop / max));
+    }
+
+    function applyReadScroll(percent) {
+        var body = el.readBody;
+        if (!body) return;
+        var value = Math.min(1, Math.max(0, Number(percent) || 0));
+        body.scrollTop = value * Math.max(0, body.scrollHeight - body.clientHeight);
+    }
+
+    /** 记录当前滚动位置：先写本地缓存，节流后再提交给手机端。 */
+    function trackReadScroll() {
+        if (readScrollBound) return;
+        readScrollBound = true;
+        el.readBody.addEventListener('scroll', function () {
+            if (!readView) return;
+            var percent = readBodyPercent();
+            readScrollCache[readKey(readView)] = percent;
+            if (readScrollTimer) return;
+            readScrollTimer = setTimeout(function () {
+                readScrollTimer = 0;
+                flushReadScroll(false);
+            }, 1200);
+        }, { passive: true });
+    }
+
+    function flushReadScroll(immediate) {
+        if (!readView) return;
+        var percent = readBodyPercent();
+        readScrollCache[readKey(readView)] = percent;
+        // 站源阅读（view.eps）没有书 id，只在本次会话里记，服务端不存。
+        if (!readView.id) return;
+        request('/webplayer/progress', {
+            id: readView.id,
+            chapter: Number(readView.chapter) || 0,
+            scroll: percent
+        }, 8000).catch(function () { });
+    }
+
+    /** 回到同一章时接着上次的位置读；图片章不做恢复。 */
+    function restoreReadScroll(view, data) {
+        var percent = Number(data && data.scroll) || readScrollCache[readKey(view)] || 0;
+        if (percent <= 0) return;
+        applyReadScroll(percent);
+        // 正文分页/图片懒加载会改变高度，稍后再校一次。
+        setTimeout(function () { applyReadScroll(percent); }, 400);
+    }
+
     function renderReader(view) {
         closePlayer();
         readView = view;
@@ -865,6 +932,10 @@
         el.filters.hidden = true;
         el.reader.hidden = false;
         el.readTitle.textContent = view.title || '';
+        trackReadScroll();
+        // 默认按小说显示底部翻章栏；取到内容后若是图集则换成浮动返回按钮。
+        el.readFoot.style.display = 'flex';
+        el.readBackFloat.style.display = 'none';
         el.readBody.innerHTML = '<div class="empty">正在解析…</div>';
         el.readChapters.innerHTML = '';
         el.readPrev.disabled = true;
@@ -892,6 +963,8 @@
     }
 
     function renderReaderError(message) {
+        el.readFoot.style.display = 'flex';
+        el.readBackFloat.style.display = 'none';
         el.readBody.innerHTML = '';
         var box = document.createElement('div');
         box.className = 'empty';
@@ -931,6 +1004,9 @@
         head.textContent = (data.chapterTitle || '') + '　' + (view.chapter + 1) + ' / ' + total;
         el.readBody.appendChild(head);
         if (data.kind === 'pics') {
+            // 图集/漫画没有“上一章/下一章”的概念，底部那一行整条收掉，只留一个浮动返回。
+            el.readFoot.style.display = 'none';
+            el.readBackFloat.style.display = 'inline-block';
             var images = data.images || [];
             if (!images.length) { renderReaderError('这一章没有图片'); return; }
             var wrap = document.createElement('div');
@@ -955,6 +1031,8 @@
             p.textContent = value;
             el.readBody.appendChild(p);
         });
+        // 长章节每次重进都从头翻太难受：恢复到上次读到的地方（同章才有值）。
+        restoreReadScroll(view, data);
     }
 
     /** 图片带防盗链头时走 /webplayer/stream 代理，服务端补 Referer / User-Agent。 */
@@ -970,6 +1048,7 @@
 
     function goChapter(delta) {
         if (!readView || !readView.id) return;
+        flushReadScroll(true);
         var next = (Number(readView.chapter) || 0) + delta;
         if (next < 0) return;
         pushView({ view: 'read', id: readView.id, title: readView.title, chapter: next });
@@ -4690,11 +4769,13 @@
     el.btnFile.onclick = function () { openFile(''); };
     el.btnSmb.onclick = function () { openSmb('', '', ''); };
     el.btnBooks.onclick = function () { openBooks(); };
-    el.readBack.onclick = function () { history.back(); };
+    el.readBack.onclick = function () { flushReadScroll(true); history.back(); };
+    el.readBackFloat.onclick = function () { flushReadScroll(true); history.back(); };
     el.readPrev.onclick = function () { goChapter(-1); };
     el.readNext.onclick = function () { goChapter(1); };
     el.readChapters.onchange = function () {
         if (!readView || !readView.id) return;
+        flushReadScroll(true);
         pushView({ view: 'read', id: readView.id, title: readView.title, chapter: Number(this.value) || 0 });
         applyView();
     };

@@ -104,66 +104,213 @@ public final class LocalBookImporter {
         return new Result(books, errors);
     }
 
-    private static void importZip(File file, List<ReaderBook> books, List<String> errors, Progress progress) throws Exception {
-        ZipFile zip = openZip(file);
-        try {
-            // 先按目录分组：根目录 = 一本书一个文件；子文件夹 = 一本书（文件是它的章）。
-            java.util.Map<String, List<ZipEntry>> groups = new java.util.LinkedHashMap<>();
-            int textCount = 0;
-            long totalBytes = 0;
+    /** 压缩包里的一个可选节点：一个文本文件，或一个目录（目录就是「文件夹小说」）。 */
+    public static final class PackNode {
+        /** 目录以 / 结尾；文件是完整条目名。 */
+        public String path = "";
+        public String name = "";
+        public boolean dir;
+        public int depth;
+        /** 目录里直接包含的文本文件数；文件恒为 1。 */
+        public int chapters;
+        public long size;
+    }
+
+    /**
+     * 只读中央目录，列出压缩包里可导入的节点（目录 + 文本文件），不做任何解压。
+     *
+     * <p>上千条目的包也只花一次索引扫描的时间，导入前就能像文件管理器一样挑。
+     */
+    public static List<PackNode> scan(String zipPath) throws Exception {
+        File file = new File(zipPath == null ? "" : zipPath);
+        if (!file.isFile()) throw new IllegalStateException("压缩包不存在：" + zipPath);
+        java.util.Map<String, PackNode> dirs = new java.util.LinkedHashMap<>();
+        java.util.Map<String, PackNode> files = new java.util.LinkedHashMap<>();
+        try (ZipFile zip = openZip(file)) {
             Enumeration<? extends ZipEntry> entries = zip.entries();
             while (entries.hasMoreElements()) {
                 ZipEntry entry = entries.nextElement();
-                if (entry.isDirectory() || entry.getName() == null || !TEXT_ENTRY.matcher(entry.getName()).matches()) continue;
-                String folder = folderOf(entry.getName());
-                groups.computeIfAbsent(folder, key -> new ArrayList<>()).add(entry);
-                textCount++;
-                if (entry.getSize() > 0) totalBytes += entry.getSize();
+                String name = entry.getName();
+                if (name == null || entry.isDirectory()) continue;
+                ensureDirs(dirs, name);
+                if (!TEXT_ENTRY.matcher(name).matches()) continue;
+                PackNode node = new PackNode();
+                node.path = name;
+                node.name = new File(name).getName();
+                node.dir = false;
+                node.chapters = 1;
+                node.size = entry.getSize() > 0 ? entry.getSize() : 0;
+                files.put(name, node);
             }
-            if (textCount == 0) {
-                errors.add(file.getName() + "：压缩包里没有 TXT 文件");
-                return;
+        }
+        for (PackNode dir : dirs.values()) {
+            int chapters = 0;
+            for (PackNode child : files.values()) if (pathParent(child.path).equals(dir.path)) chapters++;
+            dir.chapters = chapters;
+        }
+        // 目录子项计数为 0 的（纯中间层级或没有 txt）仍然要显示，让人能往里翻。
+        return orderTree(dirs, files);
+    }
+
+    private static void ensureDirs(java.util.Map<String, PackNode> dirs, String entryName) {
+        String parent = pathParent(entryName);
+        while (!parent.isEmpty() && !dirs.containsKey(parent)) {
+            PackNode dir = new PackNode();
+            dir.path = parent;
+            dir.name = new File(parent.substring(0, parent.length() - 1)).getName();
+            dir.dir = true;
+            dir.depth = depthOf(parent);
+            dirs.put(parent, dir);
+            parent = pathParent(parent.substring(0, parent.length() - 1));
+        }
+    }
+
+    /** 父目录路径（以 / 结尾，根为空串）。 */
+    private static String pathParent(String path) {
+        if (path == null || path.isEmpty()) return "";
+        String trimmed = path.endsWith("/") ? path.substring(0, path.length() - 1) : path;
+        int slash = trimmed.lastIndexOf('/');
+        return slash < 0 ? "" : trimmed.substring(0, slash + 1);
+    }
+
+    private static int depthOf(String dirPath) {
+        if (dirPath == null || dirPath.isEmpty()) return 0;
+        int depth = 0;
+        for (int i = 0; i < dirPath.length(); i++) if (dirPath.charAt(i) == '/') depth++;
+        return depth;
+    }
+
+    /** 按「目录在前、同级按自然序」排成扁平列表，深度用于缩进显示。 */
+    private static List<PackNode> orderTree(java.util.Map<String, PackNode> dirs, java.util.Map<String, PackNode> files) {
+        List<PackNode> out = new ArrayList<>();
+        java.util.Map<String, List<PackNode>> children = new java.util.LinkedHashMap<>();
+        for (PackNode dir : dirs.values()) {
+            dir.depth = depthOf(dir.path);
+            children.computeIfAbsent(pathParent(dir.path.substring(0, dir.path.length() - 1)), key -> new ArrayList<>()).add(dir);
+        }
+        for (PackNode entry : files.values()) children.computeIfAbsent(pathParent(entry.path), key -> new ArrayList<>()).add(entry);
+        for (List<PackNode> list : children.values()) {
+            list.sort((a, b) -> {
+                if (a.dir != b.dir) return a.dir ? -1 : 1;
+                return compareNatural(a.name, b.name);
+            });
+        }
+        walk("", children, out, 0);
+        return out;
+    }
+
+    private static void walk(String parent, java.util.Map<String, List<PackNode>> children, List<PackNode> out, int depth) {
+        List<PackNode> list = children.get(parent);
+        if (list == null) return;
+        for (PackNode node : list) {
+            node.depth = depth;
+            out.add(node);
+            if (node.dir) walk(node.path, children, out, depth + 1);
+        }
+    }
+
+    /** 全选：目录和文件都要，用于「老行为」等价导入。 */
+    public static List<String> allPaths(List<PackNode> nodes) {
+        List<String> paths = new ArrayList<>();
+        for (PackNode node : nodes) paths.add(node.path);
+        return paths;
+    }
+
+    /** 只导入选中的节点：目录 = 一本（直接子文件是章节），文件 = 一本。 */
+    public static Result importSelection(String zipPath, List<String> selected, Progress progress) {
+        List<ReaderBook> books = new ArrayList<>();
+        List<String> errors = new ArrayList<>();
+        if (selected == null || selected.isEmpty()) {
+            errors.add("没有选任何内容");
+            return new Result(books, errors);
+        }
+        try {
+            File file = new File(zipPath == null ? "" : zipPath);
+            if (!file.isFile()) {
+                errors.add("压缩包不存在：" + zipPath);
+                return new Result(books, errors);
             }
-            int bookCount = countBooks(groups);
-            final long total = totalBytes;
-            report(progress, 2, "正在扫描压缩包，共 " + bookCount + " 本");
-            long processed = 0;
+            importZipSelected(file, scan(file.getAbsolutePath()), selected, books, errors, progress);
+            if (!books.isEmpty()) {
+                report(progress, 92, "正在保存书架");
+                save(books);
+            }
+            report(progress, 100, "导入完成");
+        } catch (Exception e) {
+            errors.add("导入失败：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+        }
+        return new Result(books, errors);
+    }
+
+    private static void save(List<ReaderBook> books) {
+        ReaderBookStore store = ReaderBookStore.get();
+        for (ReaderBook book : books) {
+            ReaderBook old = store.find(book.id);
+            if (old != null) {
+                book.lastChapter = old.lastChapter;
+                book.lastAnchor = old.lastAnchor;
+                book.lastTotal = old.lastTotal;
+            }
+        }
+        store.upsertAll(books);
+    }
+
+    private static void importZip(File file, List<ReaderBook> books, List<String> errors, Progress progress) throws Exception {
+        List<PackNode> nodes = scan(file.getAbsolutePath());
+        importZipSelected(file, nodes, allPaths(nodes), books, errors, progress);
+    }
+
+    /**
+     * 按选中的节点导入。
+     *
+     * <p>选中的目录只取它「直接子文件」当章节（子文件夹是单独的可选节点，不会被顺手吞掉）；
+     * 若某个目录已被选中，它里面单独选中的文件会被跳过，避免同一份正文导成两本书。
+     */
+    private static void importZipSelected(File file, List<PackNode> nodes, List<String> selected,
+                                          List<ReaderBook> books, List<String> errors, Progress progress) throws Exception {
+        java.util.Set<String> wanted = new java.util.LinkedHashSet<>(selected);
+        java.util.Map<String, PackNode> byPath = new java.util.LinkedHashMap<>();
+        for (PackNode node : nodes) byPath.put(node.path, node);
+        int total = 0;
+        for (String path : wanted) if (byPath.containsKey(path)) total++;
+        if (total == 0) {
+            errors.add(file.getName() + "：选中的内容在压缩包里已经找不到了");
+            return;
+        }
+        // 一次索引：目录 → 直接子文本条目，避免每个目录都把全部条目扫一遍。
+        java.util.Map<String, List<ZipEntry>> children = new java.util.LinkedHashMap<>();
+        ZipFile zip = openZip(file);
+        try {
+            Enumeration<? extends ZipEntry> entries = zip.entries();
+            while (entries.hasMoreElements()) {
+                ZipEntry entry = entries.nextElement();
+                String name = entry.getName();
+                if (name == null || entry.isDirectory() || !TEXT_ENTRY.matcher(name).matches()) continue;
+                children.computeIfAbsent(pathParent(name), key -> new ArrayList<>()).add(entry);
+            }
+            for (List<ZipEntry> list : children.values()) sortChapters(list);
+            report(progress, 2, "准备导入 " + total + " 项");
             int done = 0;
-            for (java.util.Map.Entry<String, List<ZipEntry>> group : groups.entrySet()) {
-                String folder = group.getKey();
-                List<ZipEntry> chapters = group.getValue();
-                if (chapters.isEmpty()) continue;
-                sortChapters(chapters);
-                // 子文件夹一整个就是一个书；根目录的文件要逐个计数，所以放到下面的循环里加。
-                if (!folder.isEmpty()) done++;
-                String label = folder.isEmpty() ? stripExt(new File(chapters.get(0).getName()).getName()) + " 等 " + chapters.size() + " 本"
-                        : folder + "（" + chapters.size() + " 章）";
-                report(progress, zipPercent(processed, total, done, bookCount, 5), "正在读取 " + done + "/" + bookCount + "：" + label);
-                if (folder.isEmpty()) {
-                    // 根目录：一个文件一本书，正文整份读进来交给目录解析。
-                    for (int i = 0; i < chapters.size(); i++) {
-                        ZipEntry entry = chapters.get(i);
-                        done++;
-                        byte[] bytes = readForBook(zip, entry, errors, progress, processed, total, done, bookCount);
-                        if (entry.getSize() > 0) processed += entry.getSize();
-                        if (bytes == null) continue;
-                        String base = stripExt(new File(entry.getName()).getName());
-                        books.add(build(file.getAbsolutePath(), entry.getName(), entry.getSize(), base, ReaderText.decode(bytes)));
-                    }
+            for (PackNode node : nodes) {
+                if (!wanted.contains(node.path)) continue;
+                if (!node.dir && parentSelected(node.path, wanted)) continue;
+                done++;
+                if (node.dir) {
+                    List<ZipEntry> chapters = children.get(node.path);
+                    // 只有子文件夹、没有直接文本的目录不算书，也不报错（它的子项是单独的可选节点）。
+                    if (chapters == null || chapters.isEmpty()) continue;
+                    report(progress, percentOf(done, total), "正在读取 " + done + "/" + total + "：" + node.name + "（" + chapters.size() + " 章）");
+                    books.add(buildZipDir(file.getAbsolutePath(), node.path.substring(0, node.path.length() - 1), chapters,
+                            readHead(zip, chapters.get(0))));
                     continue;
                 }
-                // 子文件夹：一章一个条目，正文不进内存也不再落盘，只读第一章开头认作者。
-                if (chapters.size() == 1) {
-                    ZipEntry entry = chapters.get(0);
-                    byte[] bytes = readForBook(zip, entry, errors, progress, processed, total, done, bookCount);
-                    if (entry.getSize() > 0) processed += entry.getSize();
-                    if (bytes == null) continue;
-                    books.add(build(file.getAbsolutePath(), entry.getName(), entry.getSize(),
-                            stripExt(new File(entry.getName()).getName()), ReaderText.decode(bytes)));
-                    continue;
-                }
-                books.add(buildZipDir(file.getAbsolutePath(), folder, chapters, readHead(zip, chapters.get(0))));
-                for (ZipEntry chapter : chapters) if (chapter.getSize() > 0) processed += chapter.getSize();
+                ZipEntry entry = zip.getEntry(node.path);
+                if (entry == null || entry.isDirectory()) continue;
+                report(progress, percentOf(done, total), "正在读取 " + done + "/" + total + "：" + node.name);
+                byte[] bytes = readForBook(zip, entry, errors, progress, 0, 0, done, total);
+                if (bytes == null) continue;
+                books.add(build(file.getAbsolutePath(), entry.getName(), entry.getSize(),
+                        stripExt(new File(entry.getName()).getName()), ReaderText.decode(bytes)));
             }
         } finally {
             try {
@@ -173,19 +320,18 @@ public final class LocalBookImporter {
         }
     }
 
-    /** 条目所在的目录（不含条目名本身）；根目录返回空串。 */
-    private static String folderOf(String entryName) {
-        int slash = entryName.lastIndexOf('/');
-        return slash <= 0 ? "" : entryName.substring(0, slash);
+    private static boolean parentSelected(String path, java.util.Set<String> wanted) {
+        String parent = pathParent(path);
+        while (!parent.isEmpty()) {
+            if (wanted.contains(parent)) return true;
+            parent = pathParent(parent.substring(0, parent.length() - 1));
+        }
+        return false;
     }
 
-    /** 预计会导入多少本书：根目录文件各算一本，子文件夹各算一本。 */
-    private static int countBooks(java.util.Map<String, List<ZipEntry>> groups) {
-        int count = 0;
-        for (java.util.Map.Entry<String, List<ZipEntry>> group : groups.entrySet()) {
-            count += group.getKey().isEmpty() ? group.getValue().size() : 1;
-        }
-        return count;
+    private static int percentOf(int done, int total) {
+        int value = total <= 0 ? 5 : 5 + (int) Math.round((done * 84.0) / total);
+        return Math.max(2, Math.min(90, value));
     }
 
     /** 章节按文件名自然序排：01、02、10 要按数字大小排，不能按字典序排成 01、10、02。 */
