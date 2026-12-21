@@ -1248,7 +1248,9 @@
         params = params || {};
         // 网页端自选接口时，后续请求都带 configKey：网关按该配置解析，不切换手机端当前源。
         if (state.configKey && !params.configKey) params.configKey = state.configKey;
-        return request(API, params);
+        // 站源解析（首页/分类/详情/搜索/播放包）不给前端超时：站点本身慢，12 秒掐断后用户只能再点一次，
+        // 等于对同一站点连发两遍请求，慢站和解封风险都是这样来的。等它返回，真正断网时 fetch 自己会失败。
+        return request(API, params, 0);
     }
 
     function request(path, params, timeout) {
@@ -1257,8 +1259,9 @@
         log('api', query);
         // 请求必须能失败：没有超时的时候，手机端一旦卡住，页面就是一个永远的转圈和「点啥都没反应」。
         var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-        var wait = timeout || 12000;
-        var timer = controller ? setTimeout(function () { controller.abort(); }, wait) : null;
+        // timeout 传 0 表示不设超时：站源解析这种要靠外站响应的请求等到底，别在半路掐断再重发。
+        var wait = timeout === 0 ? 0 : (timeout || 12000);
+        var timer = controller && wait > 0 ? setTimeout(function () { controller.abort(); }, wait) : null;
         var init = { credentials: 'same-origin' };
         if (controller) init.signal = controller.signal;
         return fetch(url, init).then(function (res) {
@@ -3407,7 +3410,7 @@
         var params = { u: target };
         if (headers && Object.keys(headers).length) params.h = JSON.stringify(headers);
         else if (headerKey) params.hk = headerKey;
-        var call = request('/webplayer/probe', params)
+        var call = request('/webplayer/probe', params, 0)
                 .then(function (data) {
                     var info = {
                         supported: data.supported !== false,
