@@ -1776,8 +1776,13 @@ public class WebPlayerApi implements Process {
                     read += n;
                 }
                 String[] result = classify(buffer, read);
-                // m3u8 里的 HEVC 只记录、不改判定：master 播放列表的 CODECS 未必覆盖全部线路，
-                // 直接判“不支持”会把本来能放的线路一起挡住。起播后前端另有“无画面”兜底提示。
+                // m3u8 自己的文本头看不出编码（清单里有 CODECS 的极少），真正的编码在分片里：
+                // 顺着播放列表取第一个分片读头部，解 TS 的 PMT 表拿 stream_type，才知道是 h264 还是 hevc。
+                // 只记录、不改 supported：master 列表的 CODECS/分片未必代表全部线路，别把能放的线路挡住。
+                if ("m3u8".equals(result[0])) {
+                    String codec = playlistCodec(target, headers);
+                    if (!TextUtils.isEmpty(codec)) result[1] = codec;
+                }
                 boolean supported = !"mkv".equals(result[0])
                         && !("hevc".equals(result[1]) && !"m3u8".equals(result[0]));
                 String hint = "";
@@ -1832,6 +1837,188 @@ public class WebPlayerApi implements Process {
         if (text.contains("avc1") || text.contains("avc3")) return "h264";
         if (text.contains("hvc1") || text.contains("hev1") || text.contains("h.265") || text.contains("hevc")) return "hevc";
         return "unknown";
+    }
+
+    /**
+     * 顺着 m3u8 取第一个分片的编码。
+     *
+     * <p>清单里带 CODECS 的很少，只能落到分片本身：master 先取第一个 variant，再取其第一个分片，
+     * 只读前 64KB，TS 走 PMT 的 stream_type（0x24=HEVC、0x1B=H264），fMP4 走四字符码。
+     */
+    private String playlistCodec(String target, String headers) {
+        try {
+            String text = fetchText(target, headers, 262144);
+            if (TextUtils.isEmpty(text)) return "";
+            if (text.contains("#EXT-X-STREAM-INF")) {
+                String variant = m3u8FirstUri(text, true);
+                if (TextUtils.isEmpty(variant)) return "";
+                variant = resolveUri(target, variant);
+                text = fetchText(variant, headers, 262144);
+                if (TextUtils.isEmpty(text)) return "";
+                target = variant;
+            }
+            String segment = m3u8FirstUri(text, false);
+            if (TextUtils.isEmpty(segment)) return "";
+            byte[] data = fetchBytes(resolveUri(target, segment), headers, 65536);
+            if (data == null || data.length == 0) return "";
+            String ts = tsCodecOf(data, data.length);
+            String nal = sampleCodecOf(data, data.length);
+            // PMT 只说容器里的 stream_type（0x1B 就是 H264），10bit 要看 SPS 的 profile 与位深。
+            if ("h264".equals(ts) && ("h264".equals(nal) || nal.isEmpty())) return "h264";
+            if ("h264".equals(ts) && nal.startsWith("h264-")) return nal;
+            if (!TextUtils.isEmpty(ts) && "hevc".equals(ts)) return "hevc";
+            if (!TextUtils.isEmpty(nal)) return nal;
+            if (!TextUtils.isEmpty(ts)) return ts;
+            String low = new String(data, java.nio.charset.StandardCharsets.ISO_8859_1).toLowerCase(Locale.US);
+            if (low.contains("hvc1") || low.contains("hev1")) return "hevc";
+            if (low.contains("avc1") || low.contains("avc3")) return "h264";
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "playlist codec failed: %s", e.getMessage());
+        }
+        return "";
+    }
+
+    /** 播放列表里第一个 URI：variant 取 #EXT-X-STREAM-INF 的下一行，媒体列表取第一个非注释行。 */
+    private String m3u8FirstUri(String text, boolean variant) {
+        String[] lines = text.split("\\r?\\n");
+        boolean next = false;
+        for (String raw : lines) {
+            String line = raw.trim();
+            if (line.isEmpty()) continue;
+            if (variant) {
+                if (next) {
+                    if (!line.startsWith("#")) return line;
+                    next = false;
+                }
+                if (line.startsWith("#EXT-X-STREAM-INF")) next = true;
+                continue;
+            }
+            if (line.startsWith("#")) continue;
+            return line;
+        }
+        return "";
+    }
+
+    /** 相对地址按播放列表地址补全；绝对地址原样返回。 */
+    private String resolveUri(String base, String uri) {
+        if (uri.startsWith("http")) return uri;
+        try {
+            return new java.net.URI(base).resolve(uri).toString();
+        } catch (Throwable e) {
+            return uri;
+        }
+    }
+
+    private String fetchText(String url, String headers, int limit) {
+        byte[] data = fetchBytes(url, headers, limit);
+        return data == null ? "" : new String(data, java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    /** 带请求头、带上限的读取：只取头部字节，分片不必整段下载。 */
+    private byte[] fetchBytes(String url, String headers, int limit) {
+        try {
+            Request.Builder builder = new Request.Builder().url(url)
+                    .header("Range", "bytes=0-" + (limit - 1));
+            applyHeaders(builder, headers);
+            try (okhttp3.Response upstream = OkHttp.client(10000).newCall(builder.build()).execute()) {
+                if (!upstream.isSuccessful() || upstream.body() == null) return null;
+                InputStream input = upstream.body().byteStream();
+                byte[] buffer = new byte[limit];
+                int read = 0;
+                while (read < limit) {
+                    int n = input.read(buffer, read, limit - read);
+                    if (n <= 0) break;
+                    read += n;
+                }
+                if (read <= 0) return null;
+                if (read == limit) return buffer;
+                byte[] shortBuf = new byte[read];
+                System.arraycopy(buffer, 0, shortBuf, 0, read);
+                return shortBuf;
+            }
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    /**
+     * 从样本里的 NAL 头判编码：H.264 读 SPS 的 profile 与位深（Hi10P 也解不出来），HEVC 看 VPS/SPS 类型。
+     *
+     * <p>只测事实：返回 "h264"、"h264-10bit"、"hevc" 或空。不做“猜”的推断。
+     */
+    private String sampleCodecOf(byte[] data, int len) {
+        for (int i = 0; i + 4 < len; i++) {
+            if (data[i] != 0 || data[i + 1] != 0 || data[i + 2] != 1) continue;
+            int b = data[i + 3] & 0xFF;
+            int hevcType = (b >> 1) & 0x3F;
+            if (hevcType == 32 || hevcType == 33) return "hevc";
+            if ((b & 0x1F) == 7) return avcSampleProfile(data, i + 4, len);
+        }
+        return "";
+    }
+
+    private String avcSampleProfile(byte[] data, int start, int len) {
+        if (start + 4 >= len) return "h264";
+        int profile = data[start] & 0xFF;
+        boolean high = profile == 100 || profile == 110 || profile == 122 || profile == 244 || profile == 44
+                || profile == 83 || profile == 86 || profile == 118 || profile == 128 || profile == 138
+                || profile == 139 || profile == 134 || profile == 135;
+        if (!high) return "h264";
+        int pos = start + 3;
+        ueBits(data, pos, len);
+        int chroma = ueBits(data, pos, len);
+        if (chroma == 3) ueBits(data, pos, len);
+        int lumaDepth = ueBits(data, pos, len);
+        int chromaDepth = ueBits(data, pos, len);
+        int depth = 8 + Math.max(lumaDepth, chromaDepth);
+        return depth > 8 ? ("h264-" + depth + "bit") : "h264";
+    }
+
+    /** 读一个 ue(v)，pos 是位下标，读完会前移。 */
+    private int ueBits(byte[] data, int pos, int len) {
+        int zero = 0;
+        while (pos < len * 8) {
+            int bit = (data[pos >> 3] >> (7 - (pos & 7))) & 1;
+            pos++;
+            if (bit == 1) break;
+            if (++zero > 24) return 0;
+        }
+        int value = 0;
+        for (int i = 0; i < zero; i++) {
+            if (pos >= len * 8) return 0;
+            value = (value << 1) | ((data[pos >> 3] >> (7 - (pos & 7))) & 1);
+            pos++;
+        }
+        return (1 << zero) - 1 + value;
+    }
+
+    /** TS 里真正的编码：扫 PMT 段，读 ES 循环里的 stream_type（0x24=HEVC、0x1B=H264、0x02=MPEG2）。 */
+    private String tsCodecOf(byte[] buf, int len) {
+        for (int off = 0; off + 188 <= len; off++) {
+            if ((buf[off] & 0xFF) != 0x47) continue;
+            if ((buf[off + 1] & 0x40) == 0) continue;
+            int afc = (buf[off + 3] >> 4) & 0x03;
+            if (afc == 2) continue;
+            int p = off + 4;
+            if (afc == 3) p += 1 + (buf[off + 4] & 0xFF);
+            if (p + 1 >= off + 188) continue;
+            int section = p + 1 + (buf[p] & 0xFF);
+            int end = off + 188;
+            if (section + 4 >= end) continue;
+            if ((buf[section] & 0xFF) != 0x02) continue;
+            int sectionLen = ((buf[section + 1] & 0x0F) << 8) | (buf[section + 2] & 0xFF);
+            int limit = Math.min(end, section + 3 + sectionLen - 4);
+            int es = section + 12 + (((buf[section + 10] & 0x0F) << 8) | (buf[section + 11] & 0xFF));
+            while (es + 4 < limit) {
+                int type = buf[es] & 0xFF;
+                if (type == 0x24) return "hevc";
+                if (type == 0x1B) return "h264";
+                if (type == 0x02) return "mpeg2";
+                int esLen = ((buf[es + 2] & 0x0F) << 8) | (buf[es + 3] & 0xFF);
+                es += 5 + esLen;
+            }
+        }
+        return "";
     }
 
     /** 在样本里找四字符编码标识（大小写不敏感），找不到就当未知，不阻断播放。 */
@@ -2666,7 +2853,34 @@ public class WebPlayerApi implements Process {
             java.io.InputStream stream = read > 0
                     ? new java.io.SequenceInputStream(new java.io.ByteArrayInputStream(head, 0, read), input)
                     : input;
-            return passThrough(upstream, stream, mime);
+            // 分片有没有被截断，只能靠“上游给的长度”和“我们实际发出去的字节数”对比，事后看日志就能定。
+            final long upLen = lengthOf(upstream);
+            final long[] sent = {0};
+            java.io.InputStream counted = new java.io.FilterInputStream(stream) {
+                @Override
+                public int read() throws IOException {
+                    int one = super.read();
+                    if (one >= 0) sent[0]++;
+                    return one;
+                }
+
+                @Override
+                public int read(byte[] b, int off, int length) throws IOException {
+                    int n = super.read(b, off, length);
+                    if (n > 0) sent[0] += n;
+                    return n;
+                }
+
+                @Override
+                public void close() throws IOException {
+                    try {
+                        super.close();
+                    } finally {
+                        SpiderDebug.log(TAG, "stream sent=%s upLen=%s mime=%s range=%s", sent[0], upLen, mime, range);
+                    }
+                }
+            };
+            return passThrough(upstream, counted, mime);
         } catch (Throwable e) {
             if (upstream != null) upstream.close();
             SpiderDebug.log(TAG, "stream failed url=%s: %s", shortUrl(target), e.getMessage());

@@ -1187,7 +1187,7 @@
         try { console.log.apply(console, ['[webplayer]'].concat(args)); } catch (e) { }
         // 浏览器控制台用户拿不到；关键失败同时发到手机端日志端点，方便一次性排查。
         // 编码证据（hls codecs / video none）必须在内，否则判断“是不是 HEVC”永远没有实据。
-        if (/hls error|hls codecs|video none|video check|mse recover|switch native|stage fixed|probe failed|watchdog|fallback|video error|web resolve failed/i.test(text)) remoteLog(text);
+        if (/hls error|hls codecs|video none|video check|mse recover|switch native|switch line|frag loaded|stage fixed|probe failed|watchdog|fallback|video error|web resolve failed|codec block|decode dead/i.test(text)) remoteLog(text);
     }
 
     function remoteLog(message) {
@@ -3424,6 +3424,16 @@
                         hint: data.hint || ''
                     };
                     probeCache[key] = info;
+                    // 真实探测结果可能晚于起播才到：补进 lastProbe；已确认 HEVC 且一帧都没出来时，直接换线路。
+                    var playingView = state.fallbackView;
+                    var current = topView();
+                    if (playingView && current && current.view === 'play'
+                            && String(playingView.target || '') === String(target || '')) {
+                        state.lastProbe = info;
+                        if (codecBlockReason(info) && (state.frameCount || 0) === 0) {
+                            tryOtherLine(playingView, 'probe ' + (info.codec || ''));
+                        }
+                    }
                     return info;
                 }).catch(function (e) {
                     log('probe failed', e && e.message);
@@ -3445,6 +3455,10 @@
         state.directTried = false;
         state.proxyTried = false;
         state.hlsNativeTried = false;
+        state.decodeDead = false;
+        state.decodeHandled = false;
+        // view.lineTried 特意不重置：换线路是链式尝试，重置会来回打转。
+
         // 已在代理里的地址不再探测：相对代理地址对 /probe 来说没有令牌，必然报“不支持”。
         if (isOwnProxy(view.target)) {
             state.lastProbe = null;
@@ -3460,6 +3474,7 @@
         }
         probeTarget(view.target, view.headers, view.headerKey).then(function (info) {
             state.lastProbe = info;
+            // 浏览器解不了时：勾了「自动交接」就直接交给本机播放器，否则先给兜底面板让用户点。
             if (!info.supported && state.handoff === 'always') {
                 handoff(view);
                 showFallback(view, info);
@@ -3495,6 +3510,107 @@
         } catch (e) {
             return 'unknown';
         }
+    }
+
+    /**
+     * 本机浏览器对 MSE 各类编码的支持矩阵。有声音没画面时，"解码器拒收"和"我们代码写错"
+     * 靠这张表分开：isTypeSupported 为 false 的编码，走 MSE 一定黑屏，不用再试。
+     */
+    function mseSupportText() {
+        try {
+            var ms = window.MediaSource;
+            if (!ms || !ms.isTypeSupported) return 'noMSE';
+            var list = [
+                ['h264', 'video/mp4; codecs="avc1.640028"'],
+                ['h264-main', 'video/mp4; codecs="avc1.4d401f"'],
+                ['h264-high10', 'video/mp4; codecs="avc1.6e0028"'],
+                ['hevc', 'video/mp4; codecs="hvc1.1.6.L120.90"'],
+                ['aac', 'audio/mp4; codecs="mp4a.40.2"']
+            ];
+            var out = [];
+            for (var i = 0; i < list.length; i++) {
+                var ok = false;
+                try { ok = !!ms.isTypeSupported(list[i][1]); } catch (e) { ok = false; }
+                out.push(list[i][0] + '=' + (ok ? 'y' : 'n'));
+            }
+            return out.join(' ');
+        } catch (e) {
+            return 'unknown';
+        }
+    }
+
+    /** 已缓冲区间：追加失败时是"缓冲满了"还是"根本没进去"，看这个就知道。 */
+    function bufferedText() {
+        try {
+            var v = el.video;
+            if (!v || !v.buffered) return '-';
+            var b = v.buffered, out = [];
+            for (var i = 0; i < b.length && i < 3; i++) {
+                out.push((Number(b.start(i)) || 0).toFixed(1) + '-' + (Number(b.end(i)) || 0).toFixed(1));
+            }
+            return out.join(',') || 'empty';
+        } catch (e) {
+            return '-';
+        }
+    }
+
+    /** hls.js 抛出来的原始异常：bufferAppendError 的真身在这里，不是 response.code/text。 */
+    function errText(data) {
+        var err = data && data.err;
+        if (!err) return 'none';
+        return (err.name || 'Error') + ':' + String(err.message || '').slice(0, 120) + ':' + (err.code || 0);
+    }
+
+    /**
+     * 视频解码器是否已经判死。
+     *
+     * <p>日志事实：PIPELINE_ERROR_DECODE（code=3）总是先出现，bufferAppendError 随后才来——
+     * 媒体管线被判死后 SourceBuffer 不可写，hls.js 的 appendBuffer 才抛异常。所以追加失败
+     * 只是尾巴，重建 MediaSource 救不回来（try=1/2 都失败已自证）。</p>
+     */
+    function decodeDeadNow(data) {
+        if (state.decodeDead) return true;
+        var verr = (el.video && el.video.error) || {};
+        if (verr.code === 3) return true;
+        var err = data && data.err;
+        if (err && err.name === 'InvalidStateError') return true;
+        return false;
+    }
+
+    /** 某种编码在本机 MSE 里能不能用：只问浏览器，自己不下结论。 */
+    function mseSupports(kind) {
+        try {
+            var ms = window.MediaSource;
+            if (!ms || !ms.isTypeSupported) return false;
+            if (kind === 'hevc') {
+                return !!ms.isTypeSupported('video/mp4; codecs="hvc1.1.6.L120.90"')
+                        || !!ms.isTypeSupported('video/mp4; codecs="hev1.1.6.L120.90"');
+            }
+            if (kind === 'high10') return !!ms.isTypeSupported('video/mp4; codecs="avc1.6e0028"');
+            if (kind === 'h264') return !!ms.isTypeSupported('video/mp4; codecs="avc1.640028"');
+            return false;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    /**
+     * probe 报出来的编码，本浏览器能不能用 MSE 放。
+     * 返回 '' 表示可用/未知（继续正常流程），否则返回给用户看的原因。
+     */
+    function codecBlockReason(probe) {
+        probe = probe || state.lastProbe || {};
+        var codec = String(probe.codec || '').toLowerCase();
+        if (!codec || codec === 'unknown') return '';
+        var support = mseSupportText();
+        if ((codec === 'hevc' || codec.indexOf('h265') >= 0) && !mseSupports('hevc')) {
+            return '视频是 HEVC（H.265），本机 MSE 不支持（' + support + '）';
+        }
+        if (codec.indexOf('10bit') >= 0 && !mseSupports('high10')) {
+            return '视频是 H.264 High 10（10bit），本机 MSE 不支持（' + support + '）';
+        }
+        if (codec === 'mpeg2') return '视频是 MPEG-2，本机 MSE 不支持（' + support + '）';
+        return '';
     }
 
     /** 取当前这一帧的平均亮度：真黑帧（HDR/10bit/加密）和“解出来了但没显示”是两回事。 */
@@ -3616,14 +3732,52 @@
         return true;
     }
 
+    /** 当前线路序号：按对象或 flag 认，和切线路按钮用的是同一套判断。 */
+    function currentLineIndex(view) {
+        var groups = state.groups || [];
+        for (var i = 0; i < groups.length; i++) {
+            var group = groups[i];
+            if (!group) continue;
+            if (group === (view && view.group)) return i;
+            if (group.flag && view && view.group && group.flag === view.group.flag) return i;
+        }
+        return -1;
+    }
+
+    /**
+     * 同一条影片换另一条线路：HEVC/10bit 这类编码在某些线路上有、某些线路上没有，
+     * 那就不该让用户在黑屏前干等，直接换到还没试过的线路，并从同一集继续。
+     */
+    function tryOtherLine(view, reason) {
+        var groups = state.groups || [];
+        if (!view || view.liveCtx || view.webhome || groups.length < 2) return false;
+        var current = currentLineIndex(view);
+        if (current < 0) return false;
+        view.lineTried = view.lineTried || [];
+        if (view.lineTried.indexOf(current) < 0) view.lineTried.push(current);
+        for (var i = 0; i < groups.length; i++) {
+            var group = groups[i];
+            if (!group || !group.episodes || !group.episodes.length) continue;
+            if (view.lineTried.indexOf(i) >= 0) continue;
+            view.lineTried.push(i);
+            log('switch line ' + reason + ' from=' + ((groups[current] && groups[current].flag) || current)
+                + ' to=' + (group.flag || i));
+            showBanner('这条线路解不出画面，已自动换到「' + (group.flag || ('线路' + (i + 1))) + '」…', true);
+            switchLine(i);
+            return true;
+        }
+        return false;
+    }
+
     function showVideoNone(view, evidence) {
         var probe = state.lastProbe || {};
         var codecs = hlsCodecText(state.engine);
         log('video none ' + evidence + ' codecs=' + (codecs || 'unknown')
             + ' container=' + (probe.container || 'unknown') + ' codec=' + (probe.codec || 'unknown'));
         showFallback(view, {
-            hint: '这条只有声音没有画面（' + evidence + '，编码 ' + (codecs || probe.codec || '未知')
-                    + '）。可以换一条线路，或在本机播放器里用同一条线路看。'
+            hint: '这条只有声音没有画面（' + evidence + '，编码 ' + (probe.codec || codecs || '未知')
+                    + '；本机 MSE 支持：' + mseSupportText()
+                    + '，所有线路都试过）。可以换一个站源，或在本机播放器里看这条线路。'
         });
     }
 
@@ -3652,6 +3806,15 @@
      */
     function checkVideo(view, round) {
         if (!videoCheckGate(view)) return;
+        // 解码器已判死（PIPELINE_ERROR_DECODE / SourceBuffer 不可写）：体检和自愈都没意义，只换线路。
+        if (state.decodeDead) {
+            if (state.decodeHandled) return;
+            state.decodeHandled = true;
+            log('video check r' + round + ' decode dead, skip recover');
+            if (tryOtherLine(view, 'decode dead r' + round)) return;
+            showVideoNone(view, 'decode dead');
+            return;
+        }
         var width = el.video.videoWidth || 0;
         var frames = state.frameCount || 0;
         var luma = frameLuma();
@@ -3669,22 +3832,26 @@
         // 画面有内容（含正常暗场或轻微暗场）就到此为止。
         if (width > 0 && luma >= 3 && !frozen) return;
         if (round === 1) {
+            // 先换线路：同片源常有 H.264 线路，比让用户对着黑屏等更省事。
+            if ((frozen || (!width && el.video.currentTime >= 8)) && tryOtherLine(view, 'r1 frozen')) return;
             if (!width) { recoverMse('no video track'); return; }
             if (frozen) { recoverMse('video frozen'); return; }
             if (luma < 0) return;
             switchToNative('black frames');
             return;
         }
-        if (!width || frozen) {
-            if (recoverMse('no video track r2')) return;
-            if (switchToNative('no video track r2')) return;
-            showVideoNone(view, (!width ? 'width=0' : 'video frozen') + ' frames=' + frames + ' decoded=' + decoded);
-            return;
-        }
-        if (luma >= 0) {
-            if (switchToNative('black frames r2')) return;
-            showVideoNone(view, 'black frames luma=' + luma + ' frames=' + frames);
-            return;
+        if (!width || frozen || luma < 3) {
+            if (tryOtherLine(view, 'r2 width=' + width + ' frozen=' + frozen + ' luma=' + luma)) return;
+            if (!width || frozen) {
+                if (recoverMse('no video track r2')) return;
+                if (switchToNative('no video track r2')) return;
+                showVideoNone(view, (!width ? 'width=0' : 'video frozen') + ' frames=' + frames + ' decoded=' + decoded);
+                return;
+            }
+            if (luma >= 0) {
+                if (switchToNative('black frames r2')) return;
+                showVideoNone(view, 'black frames luma=' + luma + ' frames=' + frames);
+            }
         }
     }
 
@@ -3714,6 +3881,15 @@
         // 探测不出容器（音频、普通 http 文件）就交给原生 <video>，别默认套 hls.js：
         // 直链重试时 auto 走 HLS 会把 mp3 当播放列表加载，必然失败。
         if (engine === 'auto' && container === 'unknown') engine = 'native';
+        // 编码已经在 probe 里测出来了：HEVC / H.264 High10 / MPEG-2 浏览器 MSE 一律放不了，
+        // 别让用户对着纯黑等 8 秒体检，直接换线路，换完还不行就给本机播放器。
+        var block = (engine === 'hls' || engine === 'auto') ? codecBlockReason() : '';
+        if (block) {
+            log('codec block ' + block);
+            if (tryOtherLine(view, 'codec ' + ((state.lastProbe && state.lastProbe.codec) || ''))) return;
+            showFallback(view, { hint: block + '。这条线路网页端出不了画面，本机播放器可以看（走系统硬解），也可以换一个站源。' });
+            return;
+        }
         var route = (view.drm && view.drm.key) ? '解密流'
                 : (url === view.target ? '直链播放' : '代理播放');
         showBanner(route + ' · ' + shortUrl(url));
@@ -3745,15 +3921,32 @@
         hls.on(window.Hls.Events.ERROR, function (event, data) {
             if (!data) return;
             var response = data.response || {};
+            var verr = (el.video && el.video.error) || {};
             var detail = 'hls error type=' + (data.type || '') + ' details=' + (data.details || '')
+                    + ' sn=' + ((data.frag && data.frag.sn) || '?')
+                    + ' err=' + errText(data)
+                    + ' vcode=' + (verr.code || 0) + '/vmsg=' + String(verr.message || '').slice(0, 40)
                     + ' fatal=' + !!data.fatal + ' code=' + (response.code || '')
                     + ' text=' + String(response.text || '').slice(0, 80)
                     + ' vw=' + ((el.video && el.video.videoWidth) || 0)
-                    + ' codecs=' + hlsCodecText(hls)
+                    + ' buffered=' + bufferedText()
+                    + ' codecs=' + hlsCodecText(hls) + ' codec=' + ((state.lastProbe && state.lastProbe.codec) || 'unknown')
+                    + ' mse=' + mseSupportText()
                     + ' url=' + diagUrl(response.url || data.url || (data.frag && data.frag.url) || '')
                     + ' src=' + diagUrl(el.video.currentSrc || '');
             log(detail);
             if (!data.fatal) return;
+            // 解码器已经判死（code=3 / SourceBuffer 不可写）：重建 MediaSource 无效，直接换线路。
+            if (decodeDeadNow(data)) {
+                state.decodeDead = true;
+                log('decode dead ' + errText(data) + ' codec=' + ((state.lastProbe && state.lastProbe.codec) || 'unknown')
+                    + ' mse=' + mseSupportText() + ' buffered=' + bufferedText());
+                if (tryOtherLine(state.fallbackView, 'decode ' + (data.details || ''))) return;
+                // 解码器拒收跟"代理/直链"无关，别再走"代理失败换直链"那条重试，白等一轮。
+                state.directTried = true;
+                failPlay('这条线路的视频编码本浏览器解不了（' + errText(data) + '），请换一条线路或在本机播放器里看。');
+                return;
+            }
             // MSE 追加失败（bufferAppendError 之类）不是不可恢复：先让 hls.js 重建 MediaSource，
             // 常见于某一片 TS 被 SourceBuffer 拒绝，重建后能接着放。以前这里直接进兜底，就成了“有声无图”。
             if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR && mseRecover < 2) {
@@ -3797,7 +3990,13 @@
             log('hls codecs', hlsCodecText(hls));
             playVideo();
         });
-        hls.on(window.Hls.Events.FRAG_LOADED, function () { retry = 0; markStarted(); });
+        hls.on(window.Hls.Events.FRAG_LOADED, function (event, data) {
+            retry = 0;
+            markStarted();
+            // 分片是否完整，只有“读到多少字节”能证明；和 /webplayer/stream 的 sent 日志一对就知道有没有被截断。
+            var len = data && data.payload && data.payload.byteLength ? data.payload.byteLength : 0;
+            log('frag loaded sn=' + ((data && data.frag && data.frag.sn) || '?') + ' len=' + len);
+        });
         state.engine = hls;
     }
 
@@ -3928,7 +4127,7 @@
         el.fallbackUrl.hidden = !real;
         el.fallbackUrl.textContent = real;
         el.fbCopy.hidden = !real;
-        // 探测出的地址是网页（需要站点嗅探）时，交给本机播放器没有意义，只保留复制。
+        // 交给本机（外部）播放器是有效路径，保留；网页端不往 WebHTV App 的播放队列里塞。
         var noHandoff = !!(info && info.noHandoff);
         el.fbOpen.hidden = noHandoff;
         el.fbOpen.textContent = canDirect(view) ? '复制并打开直链' : '用本机播放器打开';
