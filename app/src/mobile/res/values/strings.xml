@@ -50,7 +50,7 @@
     <string name="web_player_off_hint">Start the service so browsers on this LAN can open these links.</string>
     <string name="web_player_show_books">Show bookshelf on web page</string>
     <string name="web_player_block_sites">Block sites on web page</string>
-    <string name="web_player_block_sites_hint">Checked sites are hidden from the web player. The source blocking inside the app itself is not changed.</string>
+    <string name="web_player_block_sites_hint">Takes effect as soon as you check a site: checked sites are hidden from the web player. The source blocking inside the app itself is not changed.</string>
     <string name="web_player_block_sites_empty">No sites in the current config</string>
     <string name="web_player_block_sites_done">Blocked %1$d site(s) on the web page</string>
     <string name="config_download_start">Downloading config…</string>

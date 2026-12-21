@@ -202,7 +202,6 @@ public final class WebPlayerDialog {
             LinearLayout box = new LinearLayout(activity);
             box.setOrientation(LinearLayout.VERTICAL);
             box.setPadding(pad, Math.round(4 * density), pad, Math.round(4 * density));
-            final MaterialCheckBox[] boxes = new MaterialCheckBox[sites.size()];
             for (int i = 0; i < sites.size(); i++) {
                 com.fongmi.android.tv.bean.Site site = sites.get(i);
                 String name = TextUtils.isEmpty(site.getName()) ? site.getKey() : site.getName();
@@ -211,25 +210,23 @@ public final class WebPlayerDialog {
                 item.setTextSize(15);
                 item.setChecked(WebPlayerSettings.isSiteBlocked(site.getKey()));
                 item.setPadding(0, Math.round(6 * density), 0, Math.round(6 * density));
-                boxes[i] = item;
+                // 勾一下就直接落盘并生效：这个弹窗没有按钮，勾选本身就是保存动作。
+                item.setOnCheckedChangeListener((button, checked) ->
+                        WebPlayerSettings.setSiteBlocked(site.getKey(), checked));
                 box.addView(item, new LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
             }
             ScrollView scroll = new ScrollView(activity);
             scroll.addView(box);
+            // 站点一多内容会把弹窗撑到屏幕外，列表自己滚，高度按屏幕比例封顶。
+            int listHeight = Math.round(activity.getResources().getDisplayMetrics().heightPixels * 0.62f);
+            scroll.setLayoutParams(new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, listHeight));
+            // 不挂确定/取消：勾选即时写入，点外部或返回键关掉即可。
             new MaterialAlertDialogBuilder(activity)
                     .setTitle(R.string.web_player_block_sites)
                     .setMessage(R.string.web_player_block_sites_hint)
                     .setView(scroll)
-                    .setPositiveButton(R.string.dialog_positive, (d, w) -> {
-                        java.util.LinkedHashSet<String> blocked = new java.util.LinkedHashSet<>();
-                        for (int i = 0; i < boxes.length; i++) {
-                            if (boxes[i].isChecked()) blocked.add(sites.get(i).getKey());
-                        }
-                        WebPlayerSettings.setBlockedSites(blocked);
-                        Notify.show(activity.getString(R.string.web_player_block_sites_done, blocked.size()));
-                    })
-                    .setNegativeButton(R.string.dialog_negative, null)
                     .show();
         }
 

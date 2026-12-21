@@ -50,7 +50,7 @@
     <string name="web_player_off_hint">先开启服务，同一局域网内的浏览器才能打开这些链接。</string>
     <string name="web_player_show_books">网页端展示书架</string>
     <string name="web_player_block_sites">网页端屏蔽来源</string>
-    <string name="web_player_block_sites_hint">勾选的站点不会出现在网页播放器里；手机端自己的来源屏蔽不受影响。</string>
+    <string name="web_player_block_sites_hint">勾选即时生效，勾掉的站点会从网页播放器里消失；手机端自己的来源屏蔽不受影响。</string>
     <string name="web_player_block_sites_empty">当前接口里没有可用站点</string>
     <string name="web_player_block_sites_done">已在网页端屏蔽 %1$d 个站点</string>
     <string name="config_download_start">开始下载接口…</string>
