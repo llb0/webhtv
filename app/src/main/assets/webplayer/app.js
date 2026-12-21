@@ -752,6 +752,17 @@
                 .catch(function () { busy(false); showBanner('书架读取失败'); });
     }
 
+    var BOOK_SOURCE = { local: '本地', legado: '书源', site: '站源' };
+
+    function bookSourceLabel(type) {
+        return BOOK_SOURCE[type || 'local'] || '本地';
+    }
+
+    function bookMatchesSource(item, source) {
+        if (!source) return true;
+        return (item.type || 'local') === source;
+    }
+
     function renderBooks(view) {
         closePlayer();
         el.reader.hidden = true;
@@ -761,37 +772,81 @@
         el.filters.hidden = true;
         el.grid.hidden = false;
         el.cats.innerHTML = '';
-        var tip = document.createElement('span');
-        tip.className = 'crumb';
-        tip.textContent = '手机端书架 · ' + (view.items || []).length + ' 本';
-        el.cats.appendChild(tip);
         el.grid.className = 'grid portrait';
         el.grid.style.setProperty('--ratio', '0.75');
         el.grid.innerHTML = '';
-        (view.items || []).forEach(function (item) {
-            var card = document.createElement('div');
-            card.className = 'card';
-            if (item.cover) {
-                var img = document.createElement('img');
-                img.src = imgUrl(item.cover);
-                img.loading = 'lazy';
-                card.appendChild(img);
-            }
-            var name = document.createElement('p');
-            name.className = 'card-name';
-            name.textContent = item.title || '未命名';
-            card.appendChild(name);
-            var remark = document.createElement('p');
-            remark.className = 'card-remark';
-            var total = Number(item.chapters) || 0;
-            // 优先用这个令牌自己的阅读进度（resume），没有时才退回 App 书架里的进度。
-            var at = Number(item.resume != null ? item.resume : item.chapter) || 0;
-            var progress = total ? '看到 ' + Math.min(total, at + 1) + ' / ' + total : '';
-            remark.textContent = [item.author, progress].filter(Boolean).join(' · ');
-            card.appendChild(remark);
-            card.onclick = function () { openBook(item, at); };
-            el.grid.appendChild(card);
+        view.source = view.source || '';
+        // 来源筛选：书架里几千本时，先按「本地 / 书源 / 站源」筛一遍再翻。
+        [['', '全部'], ['local', '本地'], ['legado', '书源'], ['site', '站源']].forEach(function (pair) {
+            var chip = document.createElement('button');
+            chip.className = 'chip' + (view.source === pair[0] ? ' on' : '');
+            chip.type = 'button';
+            chip.textContent = pair[1];
+            chip.onclick = function () {
+                if (view.source === pair[0]) return;
+                view.source = pair[0];
+                renderBooks(view);
+            };
+            el.cats.appendChild(chip);
         });
+        var items = (view.items || []).filter(function (item) { return bookMatchesSource(item, view.source); });
+        var crumb = document.createElement('span');
+        crumb.className = 'crumb';
+        crumb.textContent = '共 ' + (view.items || []).length + ' 本' + (view.source ? '，' + bookSourceLabel(view.source) + ' ' + items.length + ' 本' : '');
+        el.cats.appendChild(crumb);
+        view.visible = items;
+        view.shown = 0;
+        view.batchDone = false;
+        appendBookBatch(view, 60);
+        bindBookScroll(view);
+    }
+
+    /** 分批往网格里塞卡片：几千本一次性挂封面会把页面拖死，滚到底再续下一批。 */
+    function appendBookBatch(view, size) {
+        var items = view.visible || [];
+        var end = Math.min(items.length, (view.shown || 0) + size);
+        for (var i = view.shown || 0; i < end; i++) el.grid.appendChild(bookCard(view, items[i]));
+        view.shown = end;
+        view.batchDone = end >= items.length;
+    }
+
+    function bindBookScroll(view) {
+        if (view.scrollBound) return;
+        view.scrollBound = true;
+        window.addEventListener('scroll', function () {
+            if (topView() !== view || view.view !== 'books' || view.batchDone) return;
+            var scrolled = window.scrollY + window.innerHeight;
+            if (scrolled >= document.documentElement.scrollHeight - 400) appendBookBatch(view, 60);
+        }, { passive: true });
+    }
+
+    function bookCard(view, item) {
+        var card = document.createElement('div');
+        card.className = 'card';
+        if (item.cover) {
+            var img = document.createElement('img');
+            img.src = imgUrl(item.cover);
+            img.loading = 'lazy';
+            card.appendChild(img);
+        }
+        var badge = document.createElement('span');
+        badge.className = 'card-badge';
+        badge.textContent = bookSourceLabel(item.type);
+        card.appendChild(badge);
+        var name = document.createElement('p');
+        name.className = 'card-name';
+        name.textContent = item.title || '未命名';
+        card.appendChild(name);
+        var remark = document.createElement('p');
+        remark.className = 'card-remark';
+        var total = Number(item.chapters) || 0;
+        // 优先用这个令牌自己的阅读进度（resume），没有时才退回 App 书架里的进度。
+        var at = Number(item.resume != null ? item.resume : item.chapter) || 0;
+        var progress = total ? '看到 ' + Math.min(total, at + 1) + ' / ' + total : '';
+        remark.textContent = [item.author, progress].filter(Boolean).join(' · ');
+        card.appendChild(remark);
+        card.onclick = function () { openBook(item, at); };
+        return card;
     }
 
     function openBook(item, chapter) {
@@ -815,14 +870,25 @@
         el.readPrev.disabled = true;
         el.readNext.disabled = true;
         busy(true);
-        fetch(withToken('/webplayer/book?id=' + encodeURIComponent(view.id) + '&chapter=' + (view.chapter || 0)), { cache: 'no-store' })
-                .then(function (res) { return res.json(); })
+        readerRequest(view, Number(view.chapter) || 0)
                 .then(function (data) {
                     busy(false);
                     if (!data || data.error) { renderReaderError(data && data.error); return; }
                     renderChapter(view, data);
                 })
-                .catch(function () { busy(false); renderReaderError('章节读取失败'); });
+                .catch(function (e) { busy(false); renderReaderError((e && e.message) || '章节读取失败'); });
+    }
+
+    /** 一章的内容请求：书架里的书按书 id + 章号，直接浏览站源时按线路的集地址。 */
+    function readerRequest(view, chapter) {
+        if (view.eps) {
+            var ep = view.eps[chapter] || {};
+            return request('/webplayer/read', {
+                key: view.siteKey || '', flag: view.flag || '',
+                url: ep.url || '', title: ep.name || ''
+            }, 30000);
+        }
+        return request('/webplayer/book', { id: view.id, chapter: chapter }, 30000);
     }
 
     function renderReaderError(message) {
@@ -836,14 +902,23 @@
     }
 
     function renderChapter(view, data) {
-        view.chapter = Number(data.current) || 0;
+        var total, names;
+        if (view.eps) {
+            // 站源阅读：章节就是这条线路的集数，正文由服务端按集地址现场解析
+            view.chapter = Number(view.chapter) || 0;
+            total = view.eps.length;
+            names = view.eps.map(function (ep, i) { return (ep && ep.name) ? ep.name : ('第 ' + (i + 1) + ' 集'); });
+        } else {
+            view.chapter = Number(data.current) || 0;
+            total = Number(data.total) || 1;
+            names = data.chapters || [];
+        }
         if (data.title) view.title = data.title;
         el.readTitle.textContent = view.title || '';
-        var total = Number(data.total) || 1;
         el.readPrev.disabled = view.chapter <= 0;
         el.readNext.disabled = view.chapter >= total - 1;
         el.readChapters.innerHTML = '';
-        (data.chapters || []).forEach(function (name, index) {
+        names.forEach(function (name, index) {
             var option = document.createElement('option');
             option.value = String(index);
             option.textContent = name;
@@ -2305,43 +2380,99 @@
         api({ key: item.__site || state.site, flag: group.flag, id: ep.url }).then(function (data) {
             hideFallback();
             hideBanner();
-            var target = pickTarget(data.url !== undefined ? data.url : data.urls);
-            if (!target) throw new Error('站源返回的播放地址无法识别（可能是本地文件或 SMB，网页端不支持）');
-            if (!/^http/i.test(target)) {
-                tip('这条是本地文件或 SMB 线路，网页端暂不支持，请在手机端播放。');
-                return;
-            }
-            if (data.drm && !data.drm.key) {
-                tip('该线路是加密源，但站源没有给出密钥，网页端无法解密；请换一条线路。');
-                return;
-            }
-            if (Number(data.parse) === 1 && !looksLikeMedia(target)) {
-                var sniffView = { view: 'play', item: item, group: group, index: index, ep: ep,
-                    target: target, headers: pickHeaders(data.header || data.headers), drm: data.drm || null, title: ep.name || '' };
-                state.fallbackView = sniffView;
-                showFallback(sniffView, {
-                    hint: '该线路需要站点解析（嗅探），网页端只能取到站源给的原始地址；下面是实际地址，可复制到支持嗅探的播放器。',
-                    noHandoff: true
-                });
-                return;
-            }
-            var view = {
-                view: 'play', item: item, group: group, index: index, ep: ep,
-                target: target, headers: pickHeaders(data.header || data.headers), drm: data.drm || null,
-                title: ep.name || '', fullTitle: (item.vod_name || '') + (ep.name ? ' - ' + ep.name : ''),
-                seekTo: Number(opts.seekTo) || 0,
-                introSeconds: seriesTiming(item).intro, outroSeconds: seriesTiming(item).outro
-            };
-            rememberHistory(item, {
-                position: view.seekTo, duration: 0, groupFlag: group.flag || '',
-                epIndex: index, epName: ep.name || ''
+            // 站源给的是阅读内容（content 正文/图片数组，或 novel:// / pics:// / manga://）
+            // 或者干脆没有播放地址时，先让手机端按阅读解析一次；能读就进阅读页，读不了再当视频处理。
+            return maybeRead(item, group, index, ep, data).then(function (read) {
+                if (read) return;
+                playData(data, item, group, index, ep, opts);
             });
-            pushView(view);
-            openPlayerFrom(view);
-            if (opts.forceFullscreen || (settings && settings.autoFullscreen)) autoFullscreen();
         }).catch(function (e) {
             tip(e.message || '播放失败');
         }).finally(function () { busy(false); });
+    }
+
+    /** 站源结果看起来像阅读内容：正文/图片放在 content，或地址是阅读协议。 */
+    function needsServerRead(data) {
+        if (!data) return false;
+        if (data.content !== undefined && data.content !== null && data.content !== '') return true;
+        return /^(novel|pics|manga):\/\//i.test(String(data.url || ''));
+    }
+
+    /**
+     * 问手机端这条能不能当阅读内容看。
+     *
+     * @return Promise<boolean> true 表示已经切到阅读页，调用方不要再走播放
+     */
+    function maybeRead(item, group, index, ep, data) {
+        var target = pickTarget(data.url !== undefined ? data.url : data.urls);
+        if (!needsServerRead(data) && target) return Promise.resolve(false);
+        return request('/webplayer/read', {
+            key: item.__site || state.site, flag: group.flag || '',
+            url: ep.url, title: ep.name || ''
+        }, 30000).then(function (rd) {
+            if (rd && rd.error) {
+                // 站源本来就是阅读内容，解析失败要把手机端给的原因带出来，别退回“地址无法识别”。
+                if (needsServerRead(data)) throw new Error(rd.error);
+                return false;
+            }
+            if (!rd || (rd.kind !== 'novel' && rd.kind !== 'pics')) return false;
+            openSiteReader(item, group, index);
+            return true;
+        }).catch(function (e) {
+            // 请求本身失败（超时/断网）不算阅读内容，按普通播放继续走。
+            if (e && e.message && !/^(Failed to fetch|NetworkError|The operation was aborted)/.test(e.message)) throw e;
+            return false;
+        });
+    }
+
+    /** 直接浏览站源时的阅读页：章节列表就是当前线路的集数。 */
+    function openSiteReader(item, group, index) {
+        var eps = (group && group.episodes) || [];
+        if (!eps.length) return;
+        pushView({
+            view: 'read', eps: eps, siteKey: item.__site || state.site,
+            flag: group.flag || '', title: item.vod_name || '',
+            chapter: Math.max(0, Math.min(index, eps.length - 1))
+        });
+        applyView();
+    }
+
+    /** 真正起播放（原来的 play 主体，阅读分支不经过这里）。 */
+    function playData(data, item, group, index, ep, opts) {
+        var target = pickTarget(data.url !== undefined ? data.url : data.urls);
+        if (!target) throw new Error('站源返回的播放地址无法识别（可能是本地文件或 SMB，网页端不支持）');
+        if (!/^http/i.test(target)) {
+            tip('这条是本地文件或 SMB 线路，网页端暂不支持，请在手机端播放。');
+            return;
+        }
+        if (data.drm && !data.drm.key) {
+            tip('该线路是加密源，但站源没有给出密钥，网页端无法解密；请换一条线路。');
+            return;
+        }
+        if (Number(data.parse) === 1 && !looksLikeMedia(target)) {
+            var sniffView = { view: 'play', item: item, group: group, index: index, ep: ep,
+                target: target, headers: pickHeaders(data.header || data.headers), drm: data.drm || null, title: ep.name || '' };
+            state.fallbackView = sniffView;
+            showFallback(sniffView, {
+                hint: '该线路需要站点解析（嗅探），网页端只能取到站源给的原始地址；下面是实际地址，可复制到支持嗅探的播放器。',
+                noHandoff: true
+            });
+            return;
+        }
+        var view = {
+            view: 'play', item: item, group: group, index: index, ep: ep,
+            target: target, headers: pickHeaders(data.header || data.headers), drm: data.drm || null,
+            title: ep.name || '', fullTitle: (item.vod_name || '') + (ep.name ? ' - ' + ep.name : ''),
+            seekTo: Number(opts.seekTo) || 0,
+            introSeconds: seriesTiming(item).intro, outroSeconds: seriesTiming(item).outro
+        };
+        rememberHistory(item, {
+            position: view.seekTo, duration: 0, groupFlag: group.flag || '',
+            epIndex: index, epName: ep.name || ''
+        });
+        pushView(view);
+        openPlayerFrom(view);
+        if (opts.forceFullscreen || (settings && settings.autoFullscreen)) autoFullscreen();
     }
 
     function looksLikeMedia(url) {
@@ -2535,6 +2666,9 @@
         api({ key: item.__site || state.site, flag: group.flag, id: group.episodes[index].url }).then(function (data) {
             hideFallback();
             hideBanner();
+            var ep = group.episodes[index];
+            return maybeRead(item, group, index, ep, data).then(function (read) {
+                if (read) return;
             var target = pickTarget(data.url !== undefined ? data.url : data.urls);
             if (!target) throw new Error('站源返回的播放地址无法识别（可能是本地文件或 SMB，网页端不支持）');
             if (!/^http/i.test(target)) {
@@ -2556,6 +2690,7 @@
             renderEpisodeSheet();
             startVideo(view);
             if (settings && settings.autoFullscreen) autoFullscreen();
+            });
         }).catch(function (e) {
             showBanner(e.message || '切换失败');
         }).finally(function () { busy(false); });

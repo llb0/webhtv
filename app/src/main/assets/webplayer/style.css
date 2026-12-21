@@ -403,6 +403,7 @@ select:focus, input:focus { border-color: var(--accent-on); }
 .card { position: relative; }
 .card-name { margin: 8px 0 0; font-size: 13px; color: #dbe3ef; }
 .card-remark { margin: 2px 0 0; font-size: 11px; color: var(--dim); }
+.card-badge { position: absolute; left: 6px; top: 6px; padding: 1px 6px; border-radius: 999px; background: rgba(0,0,0,.6); border: 1px solid rgba(255,255,255,.22); color: #cfe0f5; font-size: 11px; line-height: 1.6; pointer-events: none; }
 .card-del { position: absolute; right: 6px; top: 6px; padding: 2px 8px; border-radius: 6px; border: 1px solid rgba(255,255,255,.2); background: rgba(0,0,0,.66); color: #ffd7d7; font-size: 11px; }
 
 /* WebHome：站点选择后切整页网页，不再复用视频列表容器。 */
@@ -455,12 +456,15 @@ select:focus, input:focus { border-color: var(--accent-on); }
     font-size: 13px;
 }
 
-/* 书架阅读视图：正文按段排，图集按容器宽度顺序铺开 —— 不给固定高度，避免图片被裁 */
-.reader { display: flex; flex-direction: column; gap: 12px; }
-.reader-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+/* 阅读视图：顶栏只留书名，翻章操作压在底部一行常驻，正文自己滚动 —— 不给固定高度，避免图片被裁 */
+.reader { display: flex; flex-direction: column; height: calc(100vh - 84px); gap: 0; }
+@supports (height: 100dvh) { .reader { height: calc(100dvh - 84px); } }
+.reader-head { display: flex; gap: 8px; align-items: center; flex: 0 0 auto; padding: 2px 0 8px; }
 .reader-title { flex: 1; min-width: 0; font-size: 16px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.reader-head .settings-select { max-width: 42vw; }
-.reader-body { color: var(--text); font-size: 15px; line-height: 1.85; }
+.reader-body { flex: 1 1 auto; overflow: auto; color: var(--text); font-size: 15px; line-height: 1.85; }
+.reader-foot { position: sticky; bottom: 0; z-index: 2; display: flex; gap: 8px; align-items: center; flex: 0 0 auto; padding: 8px 0 calc(8px + env(safe-area-inset-bottom, 0px)); background: var(--bg, #0f1115); border-top: 1px solid rgba(255, 255, 255, .12); }
+.reader-foot .settings-select { flex: 1; min-width: 0; max-width: none; }
+.reader-foot button { flex: 0 0 auto; }
 .read-chapter { color: var(--dim); font-size: 13px; margin-bottom: 10px; }
 .read-p { margin: 0 0 0.9em; text-indent: 2em; overflow-wrap: anywhere; }
 .read-images { display: flex; flex-direction: column; gap: 8px; }

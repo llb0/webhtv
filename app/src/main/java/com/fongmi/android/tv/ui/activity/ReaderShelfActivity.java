@@ -4,6 +4,7 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.View;
+import android.widget.TextView;
 
 import androidx.appcompat.app.AlertDialog;
 import androidx.recyclerview.widget.LinearLayoutManager;
@@ -48,6 +49,8 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
     private final Set<String> selectedIds = new LinkedHashSet<>();
     private boolean selectionMode;
     private String filterText = "";
+    /** 来源筛选：空串=全部，其余取 ReaderBook.TYPE_LOCAL / TYPE_LEGADO / TYPE_SITE。 */
+    private String sourceFilter = "";
     private int importPercent = -1;
     private boolean pollingCache;
 
@@ -75,6 +78,10 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
                 applyFilter();
             }
         });
+        mBinding.filterAll.setOnClickListener(v -> setSourceFilter(""));
+        mBinding.filterLocal.setOnClickListener(v -> setSourceFilter(ReaderBook.TYPE_LOCAL));
+        mBinding.filterLegado.setOnClickListener(v -> setSourceFilter(ReaderBook.TYPE_LEGADO));
+        mBinding.filterSite.setOnClickListener(v -> setSourceFilter(ReaderBook.TYPE_SITE));
         mBinding.selectMode.setOnClickListener(v -> setSelectionMode(!selectionMode));
         mBinding.selectAll.setOnClickListener(v -> selectAllVisible());
         mBinding.invert.setOnClickListener(v -> invertVisible());
@@ -84,6 +91,10 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
         RowFocusChain.bindEntry(mBinding.selectMode, mBinding.recycler);
         RowFocusChain.bindEntry(mBinding.cacheAllBooks, mBinding.recycler);
         RowFocusChain.bindEntry(mBinding.filter, mBinding.recycler);
+        RowFocusChain.bindEntry(mBinding.filterAll, mBinding.recycler);
+        RowFocusChain.bindEntry(mBinding.filterLocal, mBinding.recycler);
+        RowFocusChain.bindEntry(mBinding.filterLegado, mBinding.recycler);
+        RowFocusChain.bindEntry(mBinding.filterSite, mBinding.recycler);
         // 列表第一条按 ↑ 回第二行的"选择"，避免跳过第二行落到顶部按钮行。
         mAdapter.setFirstRowUpTarget(mBinding.selectMode);
         refresh();
@@ -170,7 +181,8 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
     }
 
     private void refresh() {
-        List<ReaderBook> books = ReaderBookStore.get().recent(500);
+        // 全量列出：书架里有多少本就显示多少本，不再截 500 本（否则末尾的书只有网页端看得到）。
+        List<ReaderBook> books = ReaderBookStore.get().all();
         allBooks.clear();
         allBooks.addAll(books);
         selectedIds.retainAll(bookIds(books));
@@ -195,10 +207,38 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
         return ids;
     }
 
+    /** 切换来源筛选；同一时间只有一个来源生效，和搜索框是「与」的关系。 */
+    private void setSourceFilter(String type) {
+        sourceFilter = type == null ? "" : type;
+        applyFilter();
+    }
+
+    private void updateSourceChips() {
+        styleSourceChip(mBinding.filterAll, sourceFilter.isEmpty());
+        styleSourceChip(mBinding.filterLocal, ReaderBook.TYPE_LOCAL.equals(sourceFilter));
+        styleSourceChip(mBinding.filterLegado, ReaderBook.TYPE_LEGADO.equals(sourceFilter));
+        styleSourceChip(mBinding.filterSite, ReaderBook.TYPE_SITE.equals(sourceFilter));
+    }
+
+    private void styleSourceChip(TextView chip, boolean on) {
+        if (chip == null) return;
+        chip.setTypeface(null, on ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
+        chip.setBackgroundResource(on ? R.drawable.selector_reader_chip_on : R.drawable.selector_reader_chip);
+    }
+
+    private boolean matchesSource(ReaderBook book) {
+        if (sourceFilter.isEmpty()) return true;
+        String type = book.type == null || book.type.isEmpty() ? ReaderBook.TYPE_LOCAL : book.type;
+        return sourceFilter.equals(type);
+    }
+
     private void applyFilter() {
+        updateSourceChips();
+        mBinding.shelfCount.setText(getString(R.string.reader_shelf_total, allBooks.size()));
         List<ReaderBook> visible = new ArrayList<>();
         for (ReaderBook book : allBooks) {
             if (book == null) continue;
+            if (!matchesSource(book)) continue;
             if (filterText.isEmpty() || matches(book, filterText)) visible.add(book);
         }
         mAdapter.setSelectionMode(selectionMode);
@@ -246,7 +286,8 @@ public class ReaderShelfActivity extends BaseActivity implements ReaderBookAdapt
     private List<ReaderBook> visibleBooks() {
         List<ReaderBook> visible = new ArrayList<>();
         for (ReaderBook book : allBooks) {
-            if (book != null && (filterText.isEmpty() || matches(book, filterText))) visible.add(book);
+            if (book == null || !matchesSource(book)) continue;
+            if (filterText.isEmpty() || matches(book, filterText)) visible.add(book);
         }
         return visible;
     }

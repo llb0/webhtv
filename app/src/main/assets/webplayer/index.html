@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>webhtv网页播放器</title>
-<link rel="stylesheet" href="/webplayer/assets/style.css?v=202612211800">
+<link rel="stylesheet" href="/webplayer/assets/style.css?v=202612212300">
 </head>
 <body>
 <div id="app">
@@ -66,13 +66,15 @@
         <div id="detail" class="detail" hidden></div>
         <div id="reader" class="reader" hidden>
             <div class="reader-head">
-                <button id="readBack" class="ghost" type="button">返回</button>
                 <span id="readTitle" class="reader-title"></span>
-                <select id="readChapters" class="settings-select" title="选择章节"></select>
-                <button id="readPrev" class="ghost" type="button">上一章</button>
-                <button id="readNext" class="ghost" type="button">下一章</button>
             </div>
             <div id="readBody" class="reader-body"></div>
+            <div class="reader-foot">
+                <button id="readBack" class="ghost" type="button">返回</button>
+                <button id="readPrev" class="ghost" type="button">上一章</button>
+                <select id="readChapters" class="settings-select" title="选择章节"></select>
+                <button id="readNext" class="ghost" type="button">下一章</button>
+            </div>
         </div>
     </main>
 
@@ -173,6 +175,6 @@
 <script src="/webplayer/assets/hls.min.js"></script>
 <script src="/webplayer/assets/flv.min.js"></script>
 <script src="/webplayer/assets/mpegts.js"></script>
-<script src="/webplayer/assets/app.js?v=202612211800"></script>
+<script src="/webplayer/assets/app.js?v=202612212300"></script>
 </body>
 </html>

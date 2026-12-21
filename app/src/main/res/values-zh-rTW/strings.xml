@@ -3539,4 +3539,12 @@
     <string name="reader_source_loading_book">正在載入書籍…</string>
     <string name="reader_source_in_shelf">已在書架中</string>
     <string name="reader_source_loading">正在讀取書源…</string>
+    <string name="reader_shelf_source_all">全部</string>
+    <string name="reader_shelf_source_local">本機</string>
+    <string name="reader_shelf_source_legado">書源</string>
+    <string name="reader_shelf_source_site">站源</string>
+    <string name="reader_shelf_total">共 %1$d 本</string>
+    <string name="reader_shelf_type_local">本機</string>
+    <string name="reader_shelf_type_legado">書源</string>
+    <string name="reader_shelf_type_site">站源</string>
 </resources>

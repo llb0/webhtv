@@ -3723,4 +3723,12 @@
     <string name="replace_rule_entry">替换净化</string>
 
     <string name="about_opensource">书源解析内核（规则解析、目录、正文、替换净化）移植自开源项目 Legado（GPL-3.0，github.com/gedoor/legado），按其许可证分发；本项目同样遵循 GPL-3.0，详见仓库 THIRD_PARTY_NOTICES.md。</string>
+    <string name="reader_shelf_source_all">All</string>
+    <string name="reader_shelf_source_local">Local</string>
+    <string name="reader_shelf_source_legado">Source</string>
+    <string name="reader_shelf_source_site">Site</string>
+    <string name="reader_shelf_total">%1$d books</string>
+    <string name="reader_shelf_type_local">Local</string>
+    <string name="reader_shelf_type_legado">Source</string>
+    <string name="reader_shelf_type_site">Site</string>
 </resources>

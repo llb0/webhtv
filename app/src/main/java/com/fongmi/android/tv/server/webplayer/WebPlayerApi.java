@@ -103,6 +103,8 @@ public class WebPlayerApi implements Process {
     private static final String BOOK = PATH + "/book";
     /** 前端入口能力位：书架空 / SMB 离线时前端把按钮藏掉，而不是让人点了报错。 */
     private static final String FEATURES = PATH + "/features";
+    /** 网页端直接浏览站源时，按「站点 + 剧集地址」解析一条阅读内容（小说正文 / 漫画图片）。 */
+    private static final String READ = PATH + "/read";
     /** 令牌分区偏好里存网页端阅读进度的键（不进 STORE_KEYS，避免被通用 store 接口覆盖）。 */
     private static final String READER_PROGRESS = "reader_progress";
     /** 网页端设置/站点/倍速等：同样按令牌隔离。 */
@@ -164,6 +166,7 @@ public class WebPlayerApi implements Process {
             if (LOG.equals(url)) return clientLog(session);
             if (LIBRARY.equals(url)) return library(session, files, token);
             if (FEATURES.equals(url)) return features();
+            if (READ.equals(url)) return read(session);
             if (BOOKS.equals(url)) return books(token);
             if (BOOK.equals(url)) return book(session, token);
             if (STORE.equals(url)) return store(session, files, token);
@@ -2803,6 +2806,31 @@ public class WebPlayerApi implements Process {
             SpiderDebug.log(TAG, "site filter failed: %s", e.getMessage());
             return text;
         }
+    }
+
+    /**
+     * 站源阅读内容解析：网页端浏览站源时，点一条图集/小说条目先来这里问一次。
+     *
+     * <p>返回 {@code kind=novel|pics} 时前端进阅读页；返回空对象表示这条不是阅读内容，
+     * 前端按普通播放流程继续走。书架里的站源书走 /webplayer/book，两条路共用同一套解析。
+     */
+    private Response read(IHTTPSession session) {
+        String url = session.getParms().get("url");
+        if (TextUtils.isEmpty(url)) return jsonError(Response.Status.BAD_REQUEST, "缺少章节地址");
+        String key = session.getParms().get("key");
+        String flag = session.getParms().get("flag");
+        String title = session.getParms().get("title");
+        JsonObject body;
+        try {
+            body = WebPlayerBooks.chapter(key, flag, url, TextUtils.isEmpty(title) ? "" : title);
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "read failed key=%s url=%s: %s", key, shortUrl(url), e.toString());
+            return jsonError(Response.Status.BAD_REQUEST, "这一章解析失败：" + e.getMessage());
+        }
+        if (!body.has("kind")) return json("{\"video\":true}");
+        Response response = json(body.toString());
+        response.addHeader("Cache-Control", "no-store");
+        return response;
     }
 
     private boolean hasBooks() {

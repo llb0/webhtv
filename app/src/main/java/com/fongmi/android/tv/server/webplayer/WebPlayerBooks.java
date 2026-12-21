@@ -44,7 +44,8 @@ public final class WebPlayerBooks {
     public static JsonObject list() {
         JsonObject root = new JsonObject();
         JsonArray arr = new JsonArray();
-        for (ReaderBook book : ReaderBookStore.get().books()) {
+        // 全量 + 按更新时间倒序：和 App 书架同一份视图，不做数量截断。
+        for (ReaderBook book : ReaderBookStore.get().all()) {
             if (book == null || TextUtils.isEmpty(book.id)) continue;
             JsonObject o = new JsonObject();
             o.addProperty("id", book.id);
@@ -110,39 +111,9 @@ public final class WebPlayerBooks {
             return;
         }
         String url = chapter == null ? "" : chapter.url();
-        Result result = SiteApi.playerContent(nvl(book.sourceId), nvl(book.variable), nvl(url));
-        // 文字正文走 content 字段，图片走 content 数组；两者都不在时再看 url 上的阅读协议。
-        List<Image> images = contentImages(result);
-        String text = contentText(result);
-        String realUrl = nvl(result.getRealUrl()).trim();
-        if (!images.isEmpty()) {
-            out.addProperty("kind", "pics");
-            out.addProperty("chapterTitle", chapterTitle(book, index));
-            out.add("images", imagesJson(images));
-            return;
-        }
-        if (!text.isEmpty()) {
-            out.addProperty("kind", "novel");
-            out.addProperty("text", text);
-            out.addProperty("chapterTitle", chapterTitle(book, index));
-            return;
-        }
-        if (realUrl.startsWith("novel://") || realUrl.startsWith("pics://") || realUrl.startsWith("manga://")) {
-            applyPayload(realUrl, chapterTitle(book, index), out);
-            return;
-        }
-        // 站点把正文放在打开书时的那份 payload 里（一本书一章的站点很常见）：本条就是它时直接用。
-        if (!TextUtils.isEmpty(book.text) && index == book.textChapter) {
-            applyPayload(book.text, chapterTitle(book, index), out);
-            return;
-        }
-        // 需要二次解析（parse=1 / jx=1）：App 里是交给播放器宿主跑解析链，网页端没有宿主，
-        // 就用离线 WebView 自己把页面跑一遍再取正文/图片；取不到就按失败报错。
-        if (result.needParse() && realUrl.startsWith("http")) {
-            applyPage(realUrl, result.getHeader(), chapterTitle(book, index), out);
-            return;
-        }
-        throw new IllegalStateException(TextUtils.isEmpty(realUrl) ? "站点没有返回正文" : "章节不是阅读内容");
+        JsonObject parsed = chapter(nvl(book.sourceId), nvl(book.variable), nvl(url), chapterTitle(book, index));
+        if (!parsed.has("kind")) throw new IllegalStateException("章节不是阅读内容");
+        copyInto(parsed, out);
     }
 
     /** {@code novel://{json}} / {@code pics://u1&&u2} → 正文或图片。 */
@@ -220,6 +191,66 @@ public final class WebPlayerBooks {
         ReaderChapter c = chapters.get(index);
         String name = c == null ? "" : nvl(c.title());
         return name.isEmpty() ? "第" + (index + 1) + "章" : name;
+    }
+
+    /**
+     * 按站源 + 剧集地址现场解析一条内容：站源书架和网页端直接浏览站源都走这里。
+     *
+     * <p>返回的 {@code kind} 只会是 {@code novel} / {@code pics}；没有可读内容时返回空对象，
+     * 由调用方决定报错还是当视频继续走播放。
+     */
+    public static JsonObject chapter(String siteKey, String flag, String url, String title) throws Exception {
+        JsonObject out = new JsonObject();
+        String link = nvl(url).trim();
+        if (link.isEmpty()) return out;
+        // 剧集地址本身就是一张图（图集站点常见）：不必再问站源。
+        if (com.fongmi.android.tv.utils.PictureUtil.isPictureUrl(link)) {
+            out.addProperty("kind", "pics");
+            out.addProperty("chapterTitle", title);
+            JsonArray images = new JsonArray();
+            images.add(link);
+            out.add("images", images);
+            return out;
+        }
+        Result result = SiteApi.playerContent(nvl(siteKey), nvl(flag), link);
+        if (result == null) return out;
+        // 文字正文走 content 字段，图片走 content 数组；两者都不在时再看 url 上的阅读协议。
+        List<Image> images = contentImages(result);
+        String text = contentText(result);
+        String realUrl = nvl(result.getRealUrl()).trim();
+        if (!images.isEmpty()) {
+            out.addProperty("kind", "pics");
+            out.addProperty("chapterTitle", title);
+            out.add("images", imagesJson(images));
+            return out;
+        }
+        if (!text.isEmpty()) {
+            out.addProperty("kind", "novel");
+            out.addProperty("text", text);
+            out.addProperty("chapterTitle", title);
+            return out;
+        }
+        if (realUrl.startsWith("novel://") || realUrl.startsWith("pics://") || realUrl.startsWith("manga://")) {
+            applyPayload(realUrl, title, out);
+            return out;
+        }
+        // 需要二次解析（parse=1 / jx=1）：App 里是交给播放器宿主跑解析链，网页端没有宿主，
+        // 就用离线 WebView 自己把页面跑一遍再取正文/图片；取不到就当没有阅读内容。
+        if (result.needParse() && realUrl.startsWith("http")) {
+            applyPage(realUrl, result.getHeader(), title, out);
+            return out;
+        }
+        return out;
+    }
+
+    /** 把解析结果（kind/text/images/chapterTitle）并入目标 JSON。 */
+    private static void copyInto(JsonObject from, JsonObject to) {
+        for (String key : new String[]{"kind", "text", "chapterTitle"}) {
+            JsonElement element = from.get(key);
+            if (element != null) to.add(key, element);
+        }
+        JsonElement images = from.get("images");
+        if (images != null) to.add("images", images);
     }
 
     /**

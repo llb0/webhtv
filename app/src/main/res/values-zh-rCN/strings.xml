@@ -3698,4 +3698,12 @@
     <string name="reader_cache_stopped">已停止缓存：%1$d / %2$d</string>
     <string name="reader_shelf_cache_stopping">停止中 %1$d/%2$d</string>
     <string name="reader_source_loading">正在读取书源…</string>
+    <string name="reader_shelf_source_all">全部</string>
+    <string name="reader_shelf_source_local">本地</string>
+    <string name="reader_shelf_source_legado">书源</string>
+    <string name="reader_shelf_source_site">站源</string>
+    <string name="reader_shelf_total">共 %1$d 本</string>
+    <string name="reader_shelf_type_local">本地</string>
+    <string name="reader_shelf_type_legado">书源</string>
+    <string name="reader_shelf_type_site">站源</string>
 </resources>
