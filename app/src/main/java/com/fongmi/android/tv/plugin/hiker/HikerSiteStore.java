@@ -94,8 +94,12 @@ public final class HikerSiteStore {
     public static void touch(String id) {
         JSONObject json = rule(id);
         if (json == null) return;
-        json.put("lastUseTime", System.currentTimeMillis());
-        Path.write(new File(dirOf(id), "rule.json"), json.toString(2).getBytes(StandardCharsets.UTF_8));
+        try {
+            json.put("lastUseTime", System.currentTimeMillis());
+            Path.write(new File(dirOf(id), "rule.json"), json.toString(2).getBytes(StandardCharsets.UTF_8));
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "touch fail id=%s msg=%s", id, e.getMessage());
+        }
     }
 
     public static File dirOf(String id) {
@@ -430,10 +434,15 @@ public final class HikerSiteStore {
         if (json == null) return false;
         File dir = dirOf(safeId(title));
         if (!dir.exists() && !dir.mkdirs()) return false;
-        json.put("storage", storage);
-        Path.write(new File(dir, "rule.json"), json.toString(2).getBytes(StandardCharsets.UTF_8));
-        SpiderDebug.log(TAG, "saveStorage title=%s len=%d", title, storage == null ? 0 : storage.length());
-        return true;
+        try {
+            json.put("storage", storage);
+            Path.write(new File(dir, "rule.json"), json.toString(2).getBytes(StandardCharsets.UTF_8));
+            SpiderDebug.log(TAG, "saveStorage title=%s len=%d", title, storage == null ? 0 : storage.length());
+            return true;
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "saveStorage fail title=%s msg=%s", title, e.getMessage());
+            return false;
+        }
     }
 
     private static JSONObject jsonOfTitle(String title) {
