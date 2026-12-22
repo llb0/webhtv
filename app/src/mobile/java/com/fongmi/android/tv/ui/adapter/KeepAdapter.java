@@ -124,7 +124,8 @@ public class KeepAdapter extends BaseDiffAdapter<Keep, KeepAdapter.ViewHolder> {
     private void setClickListener(View root, Keep item) {
         root.setOnLongClickListener(view -> listener.onLongClick());
         root.setOnClickListener(view -> {
-            if (isDelete()) listener.onItemDelete(item);
+            if (isLock()) listener.onItemLock(item);
+            else if (isDelete()) listener.onItemDelete(item);
             else listener.onItemClick(item);
         });
     }

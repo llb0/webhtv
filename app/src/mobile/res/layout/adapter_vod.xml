@@ -36,7 +36,7 @@
         android:layout_alignStart="@+id/image"
         android:layout_alignTop="@+id/image"
         android:layout_alignEnd="@+id/image"
-        android:layout_alignBottom="@+id/image"
+        android:layout_alignBottom="@+id/history_info"
         android:background="@color/webhtv_color_player_scrim"
         android:scaleType="center"
         android:src="@drawable/ic_lock_center"

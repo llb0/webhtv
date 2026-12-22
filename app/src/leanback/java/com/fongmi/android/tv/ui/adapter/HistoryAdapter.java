@@ -74,7 +74,8 @@ public class HistoryAdapter extends BaseDiffAdapter<History, HistoryAdapter.View
         View root = holder.itemView;
         root.setOnLongClickListener(view -> listener.onLongClick());
         root.setOnClickListener(view -> {
-            if (isDelete()) listener.onItemDelete(item, holder.getBindingAdapterPosition());
+            if (isLock()) listener.onItemLock(item);
+            else if (isDelete()) listener.onItemDelete(item, holder.getBindingAdapterPosition());
             else listener.onItemClick(item);
         });
     }
