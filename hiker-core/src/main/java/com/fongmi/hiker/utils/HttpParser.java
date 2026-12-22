@@ -31,4 +31,27 @@ public final class HttpParser {
         }
         return result;
     }
+
+    /** 照搬 hiker：把 hiker://empty#http…、x5Rule:// 这类包装地址还原成真正的第一页地址。 */
+    public static String getFirstPageUrl(String url) {
+        if (url == null || url.isEmpty()) return url;
+        try {
+            if (url.startsWith("x5Rule://")) {
+                return url.split("@")[0].replace("x5Rule://", "");
+            } else if (url.startsWith("hiker://empty#http")) {
+                url = url.replaceFirst("hiker://empty#", "");
+            } else if (url.startsWith("hiker://empty##http")) {
+                url = url.replaceFirst("hiker://empty##", "");
+            }
+            String[] allUrl = url.split(";");
+            String[] urls = allUrl[0].split("\\[firstPage=");
+            if (urls.length > 1) {
+                String realUrl = urls[1].split("]")[0];
+                if (!realUrl.isEmpty()) return realUrl;
+            }
+            return allUrl[0];
+        } catch (Throwable e) {
+            return url;
+        }
+    }
 }

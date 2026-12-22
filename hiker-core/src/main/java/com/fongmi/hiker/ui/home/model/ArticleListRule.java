@@ -54,7 +54,7 @@ public class ArticleListRule implements Serializable, Cloneable {
     private String last_chapter_rule;
     private String group;
     private String ua;
-    private int pages;
+    private String pages;
     private String params;
     private String storage;
     private String firstHeader;
@@ -111,8 +111,8 @@ public class ArticleListRule implements Serializable, Cloneable {
     public void setGroup(String group) { this.group = group; }
     public String getUa() { return ua; }
     public void setUa(String ua) { this.ua = ua; }
-    public int getPages() { return pages; }
-    public void setPages(int pages) { this.pages = pages; }
+    public String getPages() { return pages; }
+    public void setPages(String pages) { this.pages = pages; }
     public String getParams() { return params; }
     public void setParams(String params) { this.params = params; }
     public String getStorage() { return storage; }

@@ -57,9 +57,9 @@ public class JsEngineBridge {
             }
         };
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            JSEngine.getInstance().parseHome(url, s, rule, js, findCallBack);
+            JSEngine.getInstance().parseHome(url, s, rule, js, new java.util.HashMap<>(), findCallBack);
         } else {
-            new Thread(() -> JSEngine.getInstance().parseHome(url, s, rule, js, findCallBack)).start();
+            new Thread(() -> JSEngine.getInstance().parseHome(url, s, rule, js, new java.util.HashMap<>(), findCallBack)).start();
         }
     }
 }

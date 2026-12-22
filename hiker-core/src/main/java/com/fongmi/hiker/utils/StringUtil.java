@@ -556,4 +556,32 @@ public class StringUtil {
             }
         }
     }
+
+    /** MY_HOME 用：取 url 的站点根（hiker 同名方法）。 */
+    public static String getHome(String url) {
+        if (isEmpty(url)) return "";
+        int index = url.indexOf("://");
+        if (index < 0) return url;
+        int slash = url.indexOf('/', index + 3);
+        return slash < 0 ? url : url.substring(0, slash + 1);
+    }
+
+    public static String md5(String src) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("MD5");
+            byte[] digest = md.digest(src == null ? new byte[0] : src.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : digest) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    public static String bytesToHexString(byte[] bytes) {
+        if (bytes == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (byte b : bytes) sb.append(String.format("%02x", b));
+        return sb.toString();
+    }
 }

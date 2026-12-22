@@ -38,6 +38,7 @@ import org.mozilla.javascript.RhinoException;
 import org.mozilla.javascript.Scriptable;
 import org.mozilla.javascript.ScriptableObject;
 import org.mozilla.javascript.Undefined;
+import org.w3c.dom.NodeList;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -55,6 +56,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -214,7 +216,6 @@ public class JSEngine {
         try {
             Scriptable scope = rhino.initStandardObjects();
             ImporterTopLevel.init(rhino, scope, false);
-            ScriptableObject.putProperty(scope, "rc4", org.mozilla.javascript.Context.javaToJS(rc4, scope));
             
             ScriptableObject.putProperty(scope, "javaContext", org.mozilla.javascript.Context.javaToJS(this, scope));//配置属性 javaContext:当前类JSEngine的上下文
             ScriptableObject.putProperty(scope, "javaLoader", org.mozilla.javascript.Context.javaToJS(clazz.getClassLoader(), scope));//配置属性 javaLoader:当前类的JSEngine的类加载器
@@ -249,7 +250,6 @@ public class JSEngine {
         try {
             Scriptable scope = rhino.initStandardObjects();
             ImporterTopLevel.init(rhino, scope, false);
-            ScriptableObject.putProperty(scope, "rc4", org.mozilla.javascript.Context.javaToJS(rc4, scope));
             
             ScriptableObject.putProperty(scope, "javaContext", org.mozilla.javascript.Context.javaToJS(this, scope));//配置属性 javaContext:当前类JSEngine的上下文
             ScriptableObject.putProperty(scope, "javaLoader", org.mozilla.javascript.Context.javaToJS(clazz.getClassLoader(), scope));//配置属性 javaLoader:当前类的JSEngine的类加载器
@@ -550,6 +550,58 @@ public class JSEngine {
             e.printStackTrace();
             onFindCallBack.showErr(movieTitle + "---解析失败！请检查规则");
         }
+    }
+
+    @JSAnnotation
+    public void setError(@Parameter("o") Object o, @Parameter("callbackKey") Object callbackKey,
+                         @Parameter("ruleKey") Object ruleKey) {
+        Object res = argsNativeObjectAdjust(o);
+        String re = describeError(res);
+        Object rule = argsNativeObjectAdjust(ruleKey);
+        HikerLog.e("setError: %s", re);
+        String callbackStr = (String) argsNativeObjectAdjust(callbackKey);
+        OnFindCallBack onFindCallBack = callbackMap.get(callbackStr);
+        String msg = "解析失败！";
+        if (rule instanceof JSONObject) {
+            String ruleTitle = ((JSONObject) rule).getString("title");
+            if (StringUtil.isNotEmpty(ruleTitle)) msg = ruleTitle + msg;
+        }
+        msg = msg + re;
+        if (onFindCallBack == null) {
+            HikerEnv.toast(msg);
+            return;
+        }
+        callbackMap.remove(callbackStr);
+        onFindCallBack.showErr(msg);
+    }
+
+    /** Java 侧直接报错的入口（异常兜底），与 JS 的 setError 走同一条提示链路。 */
+    private void setError(String msg, String callbackKey, Object rule) {
+        HikerLog.e("%s", msg);
+        OnFindCallBack onFindCallBack = callbackMap.get(callbackKey);
+        if (onFindCallBack == null) return;
+        callbackMap.remove(callbackKey);
+        onFindCallBack.showErr(msg);
+    }
+
+    private String describeError(Object res) {
+        String re;
+        if (res instanceof JavaScriptException) {
+            JavaScriptException e = (JavaScriptException) res;
+            re = "\n来源：" + e.sourceName() + "\n代码：" + e.lineSource() + "\n行数：" + e.lineNumber() + "\n详情：" + res;
+        } else if (res instanceof RhinoException) {
+            RhinoException e = (RhinoException) res;
+            re = "\n来源：" + e.sourceName() + "\n代码：" + e.lineSource() + "\n行数：" + e.lineNumber() + "\n详情：" + res;
+        } else if (res instanceof IdScriptableObject) {
+            IdScriptableObject o = (IdScriptableObject) res;
+            re = "\n来源：" + o.get("fileName") + "\n代码：" + o.get("lineSource") + "\n行数：" + o.get("lineNumber") + "\n详情：" + res;
+        } else if (res instanceof Exception) {
+            re = ((Exception) res).getMessage();
+        } else {
+            re = String.valueOf(res);
+        }
+        if (re != null && re.length() > 2000) re = re.substring(0, 2000) + "...文本过长被截断";
+        return re;
     }
 
     @JSAnnotation
@@ -976,6 +1028,15 @@ public class JSEngine {
             e.printStackTrace();
         }
         return JSON.toJSONString(list);
+    }
+
+    /** 照搬 hiker：JS 整体套 try/catch，出错走 setError，避免一条规则报错就整页空白。 */
+    private String getReplaceJS(String js) {
+        if (StringUtil.isNotEmpty(js)) {
+            js = js.replace("if (b != null && b.length() > 0) {", "if (b != null && b.length > 0) {");
+            return "try{\n" + js + "\n}catch(e){\nsetError(e);\n}";
+        }
+        return js;
     }
 
     private String getAllFunctions() {

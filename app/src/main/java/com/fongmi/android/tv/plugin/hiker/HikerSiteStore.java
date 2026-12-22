@@ -115,7 +115,12 @@ public final class HikerSiteStore {
     /** 导入一个文件：zip 包按条目逐个安装，纯文本/JSON 直接安装。 */
     public static int importFile(File file) throws Exception {
         if (file == null || !file.exists()) throw new IllegalArgumentException("文件不存在");
-        byte[] bytes = Path.read(file);
+        byte[] bytes;
+        try {
+            bytes = java.nio.file.Files.readAllBytes(file.toPath());
+        } catch (Throwable e) {
+            bytes = Path.read(file).getBytes(StandardCharsets.UTF_8);
+        }
         SpiderDebug.log(TAG, "importFile path=%s size=%d", file.getAbsolutePath(), bytes.length);
         if (isZip(bytes)) return importZip(file);
         String text = new String(bytes, StandardCharsets.UTF_8).trim();

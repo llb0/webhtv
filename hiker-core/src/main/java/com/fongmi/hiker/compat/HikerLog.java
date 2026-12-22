@@ -34,6 +34,14 @@ public final class HikerLog {
 
     public static void e(String msg, Object... args) { emit("ERROR", msg, args); }
 
+    public static void e(Throwable e, String msg, Object... args) {
+        if (e == null) return;
+        String text = format(msg, args) + " -> " + Log.getStackTraceString(e);
+        Log.e(TAG, text);
+        Sink current = sink;
+        if (current != null) current.log("ERROR", text);
+    }
+
     public static void e(Throwable e) {
         if (e == null) return;
         String trace = Log.getStackTraceString(e);
