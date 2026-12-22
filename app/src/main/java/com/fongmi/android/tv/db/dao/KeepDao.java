@@ -25,6 +25,13 @@ public abstract class KeepDao extends BaseDao<Keep> {
     @Query("SELECT * FROM Keep WHERE type = 1 AND `key` = :key")
     public abstract Keep find(String key);
 
+    /** 收藏整行写入时保留已有锁定标记，理由同 HistoryDao。 */
+    public void insertOrUpdatePreservingLock(Keep item) {
+        Keep stale = find(item.getCid(), item.getKey());
+        if (stale != null) item.setLocked(stale.isLocked());
+        insertOrUpdate(item);
+    }
+
     @Query("DELETE FROM Keep WHERE type = 1 AND `key` = :key")
     public abstract void delete(String key);
 

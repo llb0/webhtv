@@ -19,6 +19,7 @@ public class HistoryAdapter extends BaseDiffAdapter<History, HistoryAdapter.View
     private final OnClickListener listener;
     private int width, height;
     private boolean delete;
+    private boolean lock;
 
     public HistoryAdapter(OnClickListener listener) {
         this.listener = listener;
@@ -28,6 +29,8 @@ public class HistoryAdapter extends BaseDiffAdapter<History, HistoryAdapter.View
     public interface OnClickListener {
 
         void onItemClick(History item);
+
+        void onItemLock(History item);
 
         void onItemDelete(History item, int position);
 
@@ -50,11 +53,21 @@ public class HistoryAdapter extends BaseDiffAdapter<History, HistoryAdapter.View
         notifyItemRangeChanged(0, getItemCount());
     }
 
+    public boolean isLock() {
+        return lock;
+    }
+
+    public void setLock(boolean lock) {
+        this.lock = lock;
+        notifyItemRangeChanged(0, getItemCount());
+    }
+
     @Override
     public void clear() {
         super.clear();
         setDelete(false);
-        History.deleteForDisplay();
+        // 清空也必须尊重锁定，不能从适配器绕过去。
+        History.deleteUnlockedForDisplay();
     }
 
     private void setClickListener(ViewHolder holder, History item) {
@@ -90,6 +103,8 @@ public class HistoryAdapter extends BaseDiffAdapter<History, HistoryAdapter.View
         holder.binding.playback.setVisibility(!delete && item.hasPlaybackTime() ? View.VISIBLE : View.GONE);
         setProgress(holder.binding, item);
         holder.binding.delete.setVisibility(!delete ? View.GONE : View.VISIBLE);
+        holder.binding.lock.setVisibility(lock && !item.isLocked() ? View.VISIBLE : View.GONE);
+        holder.binding.lockBadge.setVisibility(item.isLocked() ? View.VISIBLE : View.GONE);
         holder.binding.remark.setVisibility(same ? View.INVISIBLE : View.VISIBLE);
         ImgUtil.load(item.getVodName(), item.getVodPic(), holder.binding.image);
     }

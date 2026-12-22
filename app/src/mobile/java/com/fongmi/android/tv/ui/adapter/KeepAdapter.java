@@ -21,6 +21,7 @@ public class KeepAdapter extends BaseDiffAdapter<Keep, KeepAdapter.ViewHolder> {
     private int marqueeFirst = RecyclerView.NO_POSITION;
     private int marqueeLast = RecyclerView.NO_POSITION;
     private boolean delete;
+    private boolean lock;
 
     public KeepAdapter(OnClickListener listener) {
         this.listener = listener;
@@ -29,6 +30,8 @@ public class KeepAdapter extends BaseDiffAdapter<Keep, KeepAdapter.ViewHolder> {
     public interface OnClickListener {
 
         void onItemClick(Keep item);
+
+        void onItemLock(Keep item);
 
         void onItemDelete(Keep item);
 
@@ -65,11 +68,21 @@ public class KeepAdapter extends BaseDiffAdapter<Keep, KeepAdapter.ViewHolder> {
         notifyItemRangeChanged(0, getItemCount());
     }
 
+    public boolean isLock() {
+        return lock;
+    }
+
+    public void setLock(boolean lock) {
+        this.lock = lock;
+        notifyItemRangeChanged(0, getItemCount());
+    }
+
     @Override
     public void clear() {
         super.clear();
         setDelete(false);
-        Keep.deleteAll();
+        // 清空也必须尊重锁定，不能从适配器绕过去。
+        Keep.deleteUnlocked();
     }
 
     @NonNull
@@ -92,6 +105,8 @@ public class KeepAdapter extends BaseDiffAdapter<Keep, KeepAdapter.ViewHolder> {
         holder.binding.playback.setVisibility(View.GONE);
         holder.binding.progress.setVisibility(View.GONE);
         holder.binding.delete.setVisibility(!delete ? View.GONE : View.VISIBLE);
+        holder.binding.lock.setVisibility(lock && !item.isLocked() ? View.VISIBLE : View.GONE);
+        holder.binding.lockBadge.setVisibility(item.isLocked() ? View.VISIBLE : View.GONE);
         ImgUtil.load(item.getVodName(), item.getVodPic(), holder.binding.image);
         setClickListener(holder.binding.getRoot(), item);
     }

@@ -19,6 +19,7 @@ public class KeepAdapter extends BaseDiffAdapter<Keep, KeepAdapter.ViewHolder> {
     private final OnClickListener listener;
     private int width, height;
     private boolean delete;
+    private boolean lock;
 
     public KeepAdapter(OnClickListener listener) {
         this.listener = listener;
@@ -28,6 +29,8 @@ public class KeepAdapter extends BaseDiffAdapter<Keep, KeepAdapter.ViewHolder> {
     public interface OnClickListener {
 
         void onItemClick(Keep item);
+
+        void onItemLock(Keep item);
 
         void onItemDelete(Keep item);
 
@@ -47,6 +50,15 @@ public class KeepAdapter extends BaseDiffAdapter<Keep, KeepAdapter.ViewHolder> {
 
     public void setDelete(boolean delete) {
         this.delete = delete;
+        notifyItemRangeChanged(0, getItemCount());
+    }
+
+    public boolean isLock() {
+        return lock;
+    }
+
+    public void setLock(boolean lock) {
+        this.lock = lock;
         notifyItemRangeChanged(0, getItemCount());
     }
 
@@ -79,6 +91,8 @@ public class KeepAdapter extends BaseDiffAdapter<Keep, KeepAdapter.ViewHolder> {
         holder.binding.site.setText(item.getSiteName());
         holder.binding.playback.setVisibility(View.GONE);
         holder.binding.delete.setVisibility(!delete ? View.GONE : View.VISIBLE);
+        holder.binding.lock.setVisibility(lock && !item.isLocked() ? View.VISIBLE : View.GONE);
+        holder.binding.lockBadge.setVisibility(item.isLocked() ? View.VISIBLE : View.GONE);
         ImgUtil.load(item.getVodName(), item.getVodPic(), holder.binding.image);
     }
 
