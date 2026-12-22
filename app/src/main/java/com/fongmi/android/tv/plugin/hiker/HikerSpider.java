@@ -563,7 +563,12 @@ public class HikerSpider extends Spider {
         // 倒序 key 是规则标题（JS 侧 setPageReverse 写的就是它），不是站点 id
         if (!com.fongmi.hiker.service.parser.JSEngine.isPageReversedFor(ruleTitle)) return list;
         JSONArray reversed = new JSONArray();
-        for (int i = list.length() - 1; i >= 0; i--) reversed.put(list.get(i));
+        try {
+            for (int i = list.length() - 1; i >= 0; i--) reversed.put(list.get(i));
+        } catch (org.json.JSONException e) {
+            SpiderDebug.log(TAG, "applyReverse 失败，按原顺序输出 key=%s err=%s", ruleTitle, e.getMessage());
+            return list;
+        }
         return reversed;
     }
 
