@@ -68,6 +68,18 @@ public class ArticleListRule implements Serializable, Cloneable {
     private String titleColor;
     @JSONField(name = "pageList")
     private List<ArticleListPageRule> pageList = new ArrayList<>();
+    /**
+     * 当前是第几页（hiker 的 {@code MY_PAGE}，第一页为 1）。只活在运行时，不落库、不参与序列化：
+     * 规则里的 {@code if (MY_PAGE === 1)} 这类判断要靠它，写死或漏掉都会让首页解析直接抛错。
+     */
+    @JSONField(serialize = false, deserialize = false)
+    private int page = 1;
+    /**
+     * 运行期上下文（不落库）：MY_CLASS_NAME/MY_CLASS_URL、MY_SORT_*、MY_AREA_*、MY_YEAR_*、MY_KEYWORD。
+     * 这些值是"当前这次请求用的分类/排序/地区/年代/关键词"，规则里普遍直接读，缺了就是 ReferenceError。
+     */
+    @JSONField(serialize = false, deserialize = false)
+    private java.util.Map<String, String> env = new java.util.HashMap<>();
 
     public String getTitle() { return title; }
     public void setTitle(String title) { this.title = title; }
@@ -117,6 +129,15 @@ public class ArticleListRule implements Serializable, Cloneable {
     public void setPages(String pages) { this.pages = pages; }
     public String getParams() { return params; }
     public void setParams(String params) { this.params = params; }
+    public String getEnv(String key) {
+        return env == null ? "" : (env.get(key) == null ? "" : env.get(key));
+    }
+    public void setEnv(String key, String value) {
+        if (env == null) env = new java.util.HashMap<>();
+        env.put(key, value == null ? "" : value);
+    }
+    public int getPage() { return page < 1 ? 1 : page; }
+    public void setPage(int page) { this.page = page < 1 ? 1 : page; }
     public String getStorage() { return storage; }
     public void setStorage(String storage) { this.storage = storage; }
     public String getFirstHeader() { return firstHeader; }

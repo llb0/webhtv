@@ -31,6 +31,10 @@ import java.util.concurrent.TimeUnit;
 public final class HikerEngine {
 
     private static final long TIMEOUT_SECONDS = 20;
+    /** 手册：链接前缀 webview:// 表示改用 WebView 载入取源码。 */
+    public static final String WEBVIEW_PREFIX = "webview://";
+    /** 手册：x5:// 表示用内置浏览器打开这个页面（配 extra.newWindow 使用）。 */
+    public static final String X5_PREFIX = "x5://";
 
     private HikerEngine() {
     }
@@ -40,46 +44,45 @@ public final class HikerEngine {
     }
 
     public static List<ArticleList> home(ArticleListRule rule, String url) {
+        if (rule == null) return new ArrayList<>();
+        return parse(rule, url, rule.getFind_rule(), "home");
+    }
+
+    /** 搜索页：与首页同一套页面规则，MY_TYPE=search、关键词走 MY_KEYWORD。 */
+    public static List<ArticleList> search(ArticleListRule rule, String url, String js) {
+        if (rule == null) return new ArrayList<>();
+        return parse(rule, url, StringUtil.isNotEmpty(js) ? js : rule.getFind_rule(), "search");
+    }
+
+    /** 手册「JS 预处理」：首页解析与搜索解析之前都会先跑一遍规则自带的 preRule（通常是取 cookie）。 */
+    public static void preRule(ArticleListRule rule) {
+        if (rule == null || StringUtil.isEmpty(rule.getPreRule())) return;
+        try {
+            JSEngine.getInstance().parsePreRule(rule);
+        } catch (Throwable e) {
+            HikerLog.w("preRule 执行失败 %s：%s", rule.getTitle(), e.getMessage());
+        }
+    }
+
+    private static List<ArticleList> parse(ArticleListRule rule, String url, String findRule, String type) {
+        boolean search = "search".equals(type);
         List<ArticleList> empty = new ArrayList<>();
         if (rule == null) return empty;
         String target = StringUtil.isNotEmpty(url) ? url : rule.getUrl();
         if (TextUtils.isEmpty(target)) return empty;
-        String findRule = rule.getFind_rule();
         // hiker 里「首页由子规则拼出来」的规则（url=hiker://empty##…）根本不需要网络：
         // 它们靠 find_rule 里的 request('hiker://page/xx') 读 pages 表，抓不到 html 也必须继续解析。
+        // 新页面开始解析：上一页绑定的定时任务全部作废（手册：任务绑定当前显示页面）
+        JSEngine.getInstance().clearPageTasks();
         boolean localOnly = target.startsWith("hiker://") && !target.startsWith("hiker://files/");
         String html = localOnly ? "" : fetch(rule, target);
-        if (TextUtils.isEmpty(html) && !(StringUtil.isNotEmpty(findRule) && findRule.startsWith("js:"))) return empty;
-        HikerLog.d("home html len=%d localOnly=%s url=%s", html.length(), String.valueOf(localOnly), target);
-        HikerLog.d("home start id=%s jsRule=%s htmlLen=%d", rule.getTitle(), StringUtil.isEmpty(findRule) ? "" : findRule.substring(0, Math.min(24, findRule.length())), html.length());
-        if (StringUtil.isNotEmpty(findRule) && findRule.startsWith("js:")) {
-            final CountDownLatch latch = new CountDownLatch(1);
-            final List<ArticleList> holder = new ArrayList<>();
-            JsEngineBridge.parseHomeCallBack(target, rule.getCol_type(), rule, findRule, html, true, new BaseCallback<ArticleList>() {
-                @Override
-                public void bindArrayToView(String action, List<ArticleList> data) {
-                    if (data != null) holder.addAll(data);
-                    latch.countDown();
-                }
-
-                @Override
-                public void bindObjectToView(String action, Object data) {
-                    // onUpdate 单条刷新，首页链路不需要
-                }
-
-                @Override
-                public void error(String title, String msg, String code, Exception e) {
-                    HikerLog.e("首页解析失败 %s：%s %s", title, msg, code);
-                    latch.countDown();
-                }
-            });
-            try {
-                latch.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-            return holder;
-        }
+        boolean jsRule = StringUtil.isNotEmpty(findRule) && findRule.startsWith("js:");
+        if (TextUtils.isEmpty(html) && !jsRule) return empty;
+        HikerLog.d("%s html len=%d localOnly=%s url=%s", type, html.length(), String.valueOf(localOnly), target);
+        HikerLog.d("%s start id=%s jsRule=%s page=%d paramsLen=%d htmlLen=%d", type, rule.getTitle(),
+                StringUtil.isEmpty(findRule) ? "" : findRule.substring(0, Math.min(24, findRule.length())),
+                rule.getPage(), rule.getParams() == null ? 0 : rule.getParams().length(), html.length());
+        if (jsRule) return runPageJs(search, target, rule, findRule, html);
 
         final CountDownLatch latch = new CountDownLatch(1);
         final List<ArticleList> holder = new ArrayList<>();
@@ -96,10 +99,54 @@ public final class HikerEngine {
 
             @Override
             public void error(String title, String msg, String code, Exception e) {
-                HikerLog.e("首页解析失败 %s：%s %s", title, msg, code);
+                HikerLog.e("%s列表解析失败 %s：%s %s", search ? "搜索" : "首页", title, msg, code);
                 latch.countDown();
             }
         });
+        boolean finished;
+        try {
+            finished = latch.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            finished = false;
+        }
+        if (!finished) {
+            HikerLog.w("%s解析超时（%ds 内规则没回调）rule=%s url=%s 已拿到=%d 条",
+                    search ? "搜索" : "首页", TIMEOUT_SECONDS, rule.getTitle(), target, holder.size());
+        } else if (holder.isEmpty()) {
+            HikerLog.w("%s解析结果为空 rule=%s url=%s（规则没返回条目或返回空数组）",
+                    search ? "搜索" : "首页", rule.getTitle(), target);
+        }
+        return holder;
+    }
+
+    /** 页面 JS 解析（首页/搜索共用一个回调；两者的差别只在 MY_TYPE 与 MY_KEYWORD 注入）。 */
+    private static List<ArticleList> runPageJs(boolean search, String target, ArticleListRule rule, String findRule, String html) {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final List<ArticleList> holder = new ArrayList<>();
+        BaseCallback<ArticleList> callback = new BaseCallback<ArticleList>() {
+            @Override
+            public void bindArrayToView(String action, List<ArticleList> data) {
+                if (data != null) holder.addAll(data);
+                latch.countDown();
+            }
+
+            @Override
+            public void bindObjectToView(String action, Object data) {
+                // onUpdate 单条刷新，首页/搜索链路不需要
+            }
+
+            @Override
+            public void error(String title, String msg, String code, Exception e) {
+                HikerLog.e("%s解析失败 %s：%s %s", search ? "搜索" : "首页", title, msg, code);
+                latch.countDown();
+            }
+        };
+        if (search) {
+            JsEngineBridge.parseSearchCallBack(target, rule.getCol_type(), rule, findRule, html, true, callback);
+        } else {
+            JsEngineBridge.parseHomeCallBack(target, rule.getCol_type(), rule, findRule, html, true, callback);
+        }
         try {
             latch.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
@@ -113,6 +160,12 @@ public final class HikerEngine {
      * 这里按 {@link com.fongmi.hiker.constants.UAEnum} 换成正真的 UA，auto 不带头。
      */
     public static String fetch(ArticleListRule rule, String url) {
+        // 手册「使用WebView获取源码」：链接前面加 webview:// 即表示这个地址不走 HTTP，
+        // 改用 WebView 载入后取最终源码，后缀（;get;UTF-8;{}）与普通链接格式一致。
+        // 剥掉前缀后照常进后面的解析链路，DOM 规则 / js: 规则都不用改。
+        if (url != null && url.startsWith(WEBVIEW_PREFIX)) {
+            return fetchByWebView(rule, url.substring(WEBVIEW_PREFIX.length()));
+        }
         Map<String, Object> op = new HashMap<>();
         String ua = com.fongmi.hiker.constants.UAEnum.getByCode(rule.getUa()).getContent();
         if (StringUtil.isNotEmpty(ua)) {
@@ -125,6 +178,41 @@ public final class HikerEngine {
         String html = HttpHelper.fetch(url, op, null, (path, toHex) -> false);
         HikerLog.d("fetch done url=%s len=%d cost=%dms", url, html == null ? 0 : html.length(), System.currentTimeMillis() - start);
         return html;
+    }
+
+    /** 页面按 WebView 载入取源码（webview:// 前缀），失败不抛异常，返回空串交给调用方按“没抓到页面”处理。 */
+    private static String fetchByWebView(ArticleListRule rule, String raw) {
+        String target = stripLinkOptions(raw);
+        Map<String, String> headers = new HashMap<>();
+        String ua = com.fongmi.hiker.constants.UAEnum.getByCode(rule.getUa()).getContent();
+        if (StringUtil.isNotEmpty(ua)) headers.put("User-Agent", ua);
+        Map<String, Object> op = new HashMap<>();
+        if (!headers.isEmpty()) op.put("headers", headers);
+        long start = System.currentTimeMillis();
+        HikerLog.d("fetch-webview start url=%s ua=%s", target, StringUtil.isEmpty(ua) ? "auto" : rule.getUa());
+        com.fongmi.hiker.compat.HikerHost.WebBridge web = com.fongmi.hiker.compat.HikerHost.web();
+        String html = web != null
+                ? web.html(target, headers, new ArrayList<String>(), 30000L, "")
+                : com.fongmi.hiker.compat.HikerHost.fetchByWebView(target, op);
+        HikerLog.d("fetch-webview done url=%s len=%d cost=%dms", target, html == null ? 0 : html.length(),
+                System.currentTimeMillis() - start);
+        return html == null ? "" : html;
+    }
+
+    /**
+     * hiker 链接可以带 {@code ;get;UTF-8;{}} 这类后缀。WebView 只有 GET 导航语义，
+     * 方法/编码/参数后缀在这里剥掉（真要走 POST 得由规则改用 fetch），只记日志不静默吞掉。
+     */
+    private static String stripLinkOptions(String raw) {
+        if (StringUtil.isEmpty(raw)) return "";
+        int cut = raw.indexOf(';');
+        if (cut <= 0) return raw;
+        String tail = raw.substring(cut + 1).trim().toLowerCase();
+        if (tail.startsWith("get;") || tail.startsWith("post;")) {
+            HikerLog.d("webview 链接带方法/编码后缀，WebView 只支持 GET，已忽略后缀：%s", raw);
+            return raw.substring(0, cut).trim();
+        }
+        return raw;
     }
 
     /**
@@ -293,6 +381,51 @@ public final class HikerEngine {
         HikerLog.d("ruleFromDetail url=%s col_type=%s ruleLen=%d", url, rule.getCol_type(),
                 rule.getFind_rule() == null ? 0 : rule.getFind_rule().length());
         return rule;
+    }
+
+    /**
+     * 手册「$工具」里 {@code $(url,headers).image(fn)} 生成的链接形如
+     * {@code url@headers={}@js=(...)()}：请求头挂在 {@code @headers=} 后面，
+     * {@code @js=} 是图片解密代码。这里只负责拆出来，具体谁用谁取。
+     */
+    public static String urlOfLink(String link) {
+        if (TextUtils.isEmpty(link)) return "";
+        int cut = link.indexOf("@headers=");
+        int js = link.indexOf("@js=");
+        int end = link.length();
+        if (cut >= 0) end = Math.min(end, cut);
+        if (js >= 0) end = Math.min(end, js);
+        return link.substring(0, end);
+    }
+
+    /** 取 {@code @headers={...}} 里的请求头；没有则返回空表。 */
+    public static Map<String, String> headersOfLink(String link) {
+        Map<String, String> headers = new HashMap<>();
+        if (TextUtils.isEmpty(link)) return headers;
+        int cut = link.indexOf("@headers=");
+        if (cut < 0) return headers;
+        String rest = link.substring(cut + "@headers=".length());
+        int end = rest.indexOf('}');
+        if (end < 0) return headers;
+        String json = rest.substring(0, end + 1);
+        try {
+            com.alibaba.fastjson.JSONObject object = com.alibaba.fastjson.JSON.parseObject(json);
+            for (String key : object.keySet()) {
+                Object value = object.get(key);
+                if (key != null && value != null) headers.put(key, String.valueOf(value));
+            }
+        } catch (Throwable e) {
+            HikerLog.w("@headers 解析失败：%s 片段=%s", e.getMessage(), json);
+        }
+        return headers;
+    }
+
+    /** 取 {@code @js=} 后面的解密代码（可能为空）。 */
+    public static String jsOfLink(String link) {
+        if (TextUtils.isEmpty(link)) return "";
+        int js = link.indexOf("@js=");
+        if (js < 0) return "";
+        return link.substring(js + "@js=".length());
     }
 
     /** hiker 的 {@code @lazyRule=}：把规则跑一次，返回的字符串就是真实播放地址。 */

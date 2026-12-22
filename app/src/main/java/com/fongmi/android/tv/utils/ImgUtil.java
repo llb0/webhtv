@@ -141,6 +141,20 @@ public class ImgUtil {
         String param = null;
         url = UrlUtil.convert(url);
         if (url.startsWith("data:")) return url;
+        // 海阔规则的图片写法：地址后缀 @headers={…} / @js=(input)=>{…}
+        // 这类图要走带解密脚本的下载器，否则只会拿到被加密的字节
+        if (url.contains("@js=") || url.contains("@headers=")) {
+            try {
+                String clean = com.fongmi.hiker.engine.HikerEngine.urlOfLink(url);
+                java.util.Map<String, String> extra = com.fongmi.hiker.engine.HikerEngine.headersOfLink(url);
+                String js = com.fongmi.hiker.engine.HikerEngine.jsOfLink(url);
+                if (!TextUtils.isEmpty(clean) && (!TextUtils.isEmpty(js) || !extra.isEmpty())) {
+                    return new HikerImageModel(clean, extra, js);
+                }
+            } catch (Throwable e) {
+                com.github.catvod.crawler.SpiderDebug.log("hiker", "解析图片后缀失败 url=%s err=%s", url, e.toString());
+            }
+        }
         boolean hasReferer = false;
         LazyHeaders.Builder builder = new LazyHeaders.Builder();
         if (url.contains("@Headers=")) hasReferer |= addHeader(builder, param = url.split("@Headers=")[1].split("@")[0]);

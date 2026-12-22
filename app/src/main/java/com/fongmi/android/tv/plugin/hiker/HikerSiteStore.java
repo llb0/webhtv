@@ -480,10 +480,28 @@ public final class HikerSiteStore {
 
             @Override
             public String fetchByWebView(String url, java.util.Map<String, Object> options) {
-                SpiderDebug.log(TAG, "hiker fcbw unsupported url=%s", url);
-                return "";
+                SpiderDebug.log(TAG, "hiker fcbw via sink url=%s", url);
+                return HikerWebCapture.html(url, null, null, 30000L, "");
             }
         });
+        // 手册「使用WebView获取源码」「后台执行webRule的代码」：走宿主无窗口 WebView
+        com.fongmi.hiker.compat.HikerHost.setWebBridge(new com.fongmi.hiker.compat.HikerHost.WebBridge() {
+            @Override
+            public String html(String url, java.util.Map<String, String> headers, java.util.List<String> blockRules, long timeoutMs, String checkJs) {
+                return HikerWebCapture.html(url, headers, blockRules, timeoutMs, checkJs);
+            }
+
+            @Override
+            public String eval(String url, java.util.Map<String, String> headers, java.util.List<String> blockRules, long timeoutMs, String js, long intervalMs) {
+                return HikerWebCapture.eval(url, headers, blockRules, timeoutMs, js, intervalMs);
+            }
+        });
+        // 规则本地代理复用宿主 HTTP 端口（/hiker/m3u8/…），这里把基地址来源注册进去
+        com.fongmi.android.tv.server.process.HikerProxy.install();
+        // 规则要的界面能力（确认框/选择框/二维码/扫码/动作链接）交给宿主已有界面组件
+        HikerUi.install();
+        // 规则要的播放能力（refreshVideoUrl）转给当前播放页
+        HikerPlay.install();
         com.fongmi.hiker.compat.HikerHost.setRuleBridge(new com.fongmi.hiker.compat.HikerHost.RuleBridge() {
             @Override
             public String jsonByTitle(String title) {

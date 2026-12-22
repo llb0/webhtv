@@ -208,7 +208,7 @@ public final class PlayListParser {
         return t.startsWith("http://") || t.startsWith("https://") || t.startsWith("magnet:")
                 || t.startsWith("thunder:") || t.startsWith("ftp://") || t.startsWith("ed2k:")
                 || t.startsWith("hiker://") || t.startsWith("x5://") || t.startsWith("file://")
-                || t.startsWith("{");
+                || t.startsWith("webview://") || t.startsWith("{");
     }
 
     private static void addEpisode(List<Episode> out, String name, String url) {

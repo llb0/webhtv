@@ -132,7 +132,63 @@ public class JSEngine {
                 // 先保证 $ 存在，再把 require/fetch/post 挂上去，语义与 hiker 的插件保持一致。
                 "\n try { eval(getJsPlugin()); } catch (e) { __hiker_plugin_error = e + ''; }" +
                 "\n if (typeof $ === 'undefined') { $ = {}; }" +
-                "\n try { $.require = require; $.fetch = fetch; $.post = post; } catch (e) {}";
+                // hiker 的 $ 上还有一个共享命名空间 exports：页面里写 $.exports.Category = function…，
+                // 另一个页面 eval 完再用 $.exports.Category(...)。没有这个对象就会报
+                // “无法将 undefined 的属性 Category 设置为 function”，整页解析直接失败（顺丰就是这情况）。
+                "\n if (!$.exports) { $.exports = {}; }" +
+                "\n try { $.require = require; $.fetch = fetch; $.post = post; } catch (e) {}" +
+                // 手册 help_js.json 列出的域内对象：应用名、storage0（存 JSON）、window0（atob/btoa）、
+                // _base64（字节编解码）、config/initConfig（规则配置）、http（ajax 风格封装）。
+                "\n var MY_NAME = '海阔视界';" +
+                "\n var storage0 = { putMyVar: putMyVar, getMyVar: getMyVar, putVar: putVar, getVar: getVar," +
+                " setItem: setItem, getItem: getItem, setPublicItem: setPublicItem, getPublicItem: getPublicItem };" +
+                "\n var window0 = { atob: atob, btoa: btoa };" +
+                "\n var _base64 = { DEFAULT: 0, NO_PADDING: 1, NO_WRAP: 2, URL_SAFE: 8," +
+                " decode: decodeToString, decodeToString: decodeToString, encodeToString: encodeToString };" +
+                "\n var config = {};" +
+                "\n function initConfig(o) { if (o) { for (var k in o) config[k] = o[k]; } return config; }" +
+                "\n function __hikerHttp(url, opt, method) {" +
+                "\n   var st = { url: url, opt: opt || {}, method: method || 'GET', h: {}, ok: null, err: null };" +
+                "\n   var api = {" +
+                "\n     headers: function (h) { st.h = h || {}; return api; }," +
+                "\n     success: function (f) { st.ok = f; return api; }," +
+                "\n     error: function (f) { st.err = f; return api; }," +
+                "\n     start: function () {" +
+                "\n       var o = {}, k, hh = {};" +
+                "\n       for (k in st.opt) o[k] = st.opt[k];" +
+                "\n       for (k in (o.headers || {})) hh[k] = o.headers[k];" +
+                "\n       for (k in st.h) hh[k] = st.h[k];" +
+                "\n       o.headers = hh; o.method = st.method;" +
+                "\n       try { var r = fetch(st.url, o); try { r = JSON.parse(r); } catch (e) {} if (st.ok) st.ok(r); }" +
+                "\n       catch (e) { if (st.err) st.err(e + ''); }" +
+                "\n       return { fetch: function (u, x) { return __hikerHttp(u, x, 'GET'); }," +
+                "\n                post: function (u, x) { return __hikerHttp(u, x, 'POST'); }," +
+                "\n                request: function (u, x) { return __hikerHttp(u, x, 'POST'); } };" +
+                "\n     }" +
+                "\n   };" +
+                "\n   return api;" +
+                "\n }" +
+                "\n var http = { fetch: function (u, o) { return __hikerHttp(u, o, 'GET'); }," +
+                "\n              post: function (u, o) { return __hikerHttp(u, o, 'POST'); }," +
+                "\n              request: function (u, o) { return __hikerHttp(u, o, 'POST'); } };" +
+                // 手册「RC4加解密」：rc4.encode(data, key, charset) / rc4.decode(...)，字符集统一按 UTF-8 处理。
+                "\n var rc4 = (function () {" +
+                "\n   function bytes(s) { var r = [], t = unescape(encodeURIComponent(s == null ? '' : s));" +
+                "\n     for (var i = 0; i < t.length; i++) r.push(t.charCodeAt(i)); return r; }" +
+                "\n   function str(b) { var t = ''; for (var i = 0; i < b.length; i++) t += String.fromCharCode(b[i]);" +
+                "\n     try { return decodeURIComponent(escape(t)); } catch (e) { return t; } }" +
+                "\n   function run(data, key) {" +
+                "\n     var s = [], j = 0, out = [], kb = bytes(key), db = bytes(data), i, tmp;" +
+                "\n     for (i = 0; i < 256; i++) s[i] = i;" +
+                "\n     for (i = 0; i < 256; i++) { j = (j + s[i] + kb[i % kb.length]) & 255; tmp = s[i]; s[i] = s[j]; s[j] = tmp; }" +
+                "\n     var x = 0, y = 0;" +
+                "\n     for (i = 0; i < db.length; i++) { x = (x + 1) & 255; y = (y + s[x]) & 255;" +
+                "\n       tmp = s[x]; s[x] = s[y]; s[y] = tmp; out.push(db[i] ^ s[(s[x] + s[y]) & 255]); }" +
+                "\n     return out;" +
+                "\n   }" +
+                "\n   return { encode: function (d, k) { return str(run(d, k)); }," +
+                "\n            decode: function (d, k) { return str(run(d, k)); } };" +
+                "\n })();";
         updateTraceLog();
         classloaders = new ArrayList<>();
     }
@@ -165,7 +221,7 @@ public class JSEngine {
         callbackMap.put(callbackKey, callBack);
         resCodeMap.put(callbackKey, input);
         try {
-            runScript(getMyCallbackKey(callbackKey) + getMyType("string") + getMyRule(movieRule) + getMyJs(js), callbackKey);
+            runScript(getMyCallbackKey(callbackKey) + getMyType("string") + getMyPage(1) + getMyEnv(null) + getMyRule(movieRule) + getMyJs(js), callbackKey);
         } catch (Exception e) {
             setError("运行出错：" + e.getMessage(), callbackKey, JSON.toJSON(movieRule));
             HikerLog.e(e, "parseStr: ");
@@ -173,6 +229,19 @@ public class JSEngine {
     }
 
     public void parseHome(String url, String input, ArticleListRule articleListRule, String js, Map<String, Object> injectMap, OnFindCallBack<List<ArticleList>> callBack) {
+        parsePage("home", url, input, articleListRule, js, injectMap, callBack);
+    }
+
+    /**
+     * 搜索页解析：与首页同一套页面规则，但 MY_TYPE 必须是 {@code search}，
+     * 关键词走 {@code MY_KEYWORD}（手册：仅在搜索页面可用），页码恒为 1。
+     */
+    public void parseSearch(String url, String input, ArticleListRule articleListRule, String js, Map<String, Object> injectMap, OnFindCallBack<List<ArticleList>> callBack) {
+        if (articleListRule != null) articleListRule.setPage(1);
+        parsePage("search", url, input, articleListRule, js, injectMap, callBack);
+    }
+
+    private void parsePage(String type, String url, String input, ArticleListRule articleListRule, String js, Map<String, Object> injectMap, OnFindCallBack<List<ArticleList>> callBack) {
         String callbackKey = HikerEnv.uuid();
         callbackMap.put(callbackKey, callBack);
         resCodeMap.put(callbackKey, input);
@@ -181,10 +250,12 @@ public class JSEngine {
             runScript("\n" + getMyRule(articleListRule)
                     + generateInjectMap(injectMap)
                     + generateMyParams(articleListRule.getParams())
-                    + getMyType("home") + getMyCallbackKey(callbackKey) + getMyUrl(url) + getMyJs(js), callbackKey);
+                    + getMyPage(articleListRule.getPage())
+                    + getMyEnv(articleListRule)
+                    + getMyType(type) + getMyCallbackKey(callbackKey) + getMyUrl(url) + getMyJs(js), callbackKey);
         } catch (Exception e) {
             setError("运行出错：" + e.getMessage(), callbackKey, JSON.toJSON(articleListRule));
-            HikerLog.e(e, "parseHome: ");
+            HikerLog.e(e, "parsePage[" + type + "]: ");
         }
     }
 
@@ -217,7 +288,7 @@ public class JSEngine {
     public String evalJS(String jsStr, String input, boolean decodeConflict) {
         //运行js = allFunctions + js
         String ru = jsStr.contains("const my_rule = '") ? "" : getMyRule(null);
-        String js = getMyInput(input) + ru + getMyType("eval") + getMyCallbackKey(HikerEnv.uuid());
+        String js = getMyInput(input) + ru + getMyType("eval") + getMyPage(1) + getMyEnv(null) + getMyCallbackKey(HikerEnv.uuid());
         if (decodeConflict) {
             js = js + StringUtil.decodeConflictStr(jsStr);
         } else {
@@ -241,10 +312,28 @@ public class JSEngine {
                 return re + "";
             }
         } catch (Exception e) {
-            return "error:" + e.getMessage();
+            // 之前把 "error:xxx" 当结果返回：规则会把错误文本当数据继续用，而且日志里查不到原因。
+            // 现在统一记一条带上下文的应用日志（走宿主调试日志），结果返回空串，让上层按"没取到"处理。
+            HikerLog.e("JS 执行失败 input=%s js=%s err=%s", input, preview(jsStr), describeError(e));
+            return "";
         } finally {
             org.mozilla.javascript.Context.exit();
         }
+    }
+
+    /** 日志里看规则/地址/代码片段用：JS 太长只留开头，异常带上位置信息。 */
+    private static String preview(String js) {
+        if (js == null) return "";
+        String one = js.replace('\n', ' ').trim();
+        return one.length() <= 160 ? one : one.substring(0, 160) + "…";
+    }
+
+    private static String describeError(Throwable e) {
+        if (e instanceof org.mozilla.javascript.RhinoException) {
+            org.mozilla.javascript.RhinoException re = (org.mozilla.javascript.RhinoException) e;
+            return re.details() + " @" + re.lineNumber() + ":" + re.columnNumber() + " " + re.sourceName();
+        }
+        return e.toString();
     }
 
     private void initRhino(org.mozilla.javascript.Context rhino) {
@@ -308,6 +397,36 @@ public class JSEngine {
 
     private String getMyType(String type) {
         return "var MY_TYPE = '" + type + "';\n";
+    }
+
+    /**
+     * hiker 的 {@code MY_PAGE}：当前页数，第一页为 1。
+     * 规则里普遍写 {@code if (MY_PAGE === 1)}（严格等于数字），所以这里必须注入数字而不是字符串，
+     * 缺了它首页脚本会直接抛 ReferenceError，分类和列表全空。
+     */
+    private String getMyPage(int page) {
+        return "var MY_PAGE = " + (page < 1 ? 1 : page) + ";\n";
+    }
+
+    /**
+     * 手册「JS域内变量」一节里的环境变量：分类/排序/地区/年代与关键词。
+     * 宿主还没有筛选条，排序/地区/年代固定给空串（等于海阔"未选择"时的取值），
+     * 但变量本身必须存在——规则里直接读它们，缺了就是 ReferenceError。
+     */
+    private String getMyEnv(ArticleListRule rule) {
+        return jsVar("MY_CLASS_NAME", rule == null ? "" : rule.getEnv("MY_CLASS_NAME"))
+                + jsVar("MY_CLASS_URL", rule == null ? "" : rule.getEnv("MY_CLASS_URL"))
+                + jsVar("MY_SORT_NAME", rule == null ? "" : rule.getEnv("MY_SORT_NAME"))
+                + jsVar("MY_SORT_URL", rule == null ? "" : rule.getEnv("MY_SORT_URL"))
+                + jsVar("MY_AREA_NAME", rule == null ? "" : rule.getEnv("MY_AREA_NAME"))
+                + jsVar("MY_AREA_URL", rule == null ? "" : rule.getEnv("MY_AREA_URL"))
+                + jsVar("MY_YEAR_NAME", rule == null ? "" : rule.getEnv("MY_YEAR_NAME"))
+                + jsVar("MY_YEAR_URL", rule == null ? "" : rule.getEnv("MY_YEAR_URL"))
+                + jsVar("MY_KEYWORD", rule == null ? "" : rule.getEnv("MY_KEYWORD"));
+    }
+
+    private String jsVar(String name, String value) {
+        return "var " + name + " = '" + Utils.escapeJavaScriptString(value == null ? "" : value) + "';\n";
     }
 
     public static String getMyRule(Object rule) {
@@ -405,7 +524,10 @@ public class JSEngine {
     }
 
     private String wrapTryScript(String script) {
-        return "try {" + script + "}catch(err){}";
+        // 页面内联脚本报错不能静默：规则靠它们拼页面变量，吞掉后只能看到"页面没数据"。
+        return "try {" + script + "}catch(err){" +
+                "try{log('页面脚本报错: '+err)}catch(e2){}" +
+                "}";
     }
 
     @JSAnnotation(returnType = ReturnType.STRING, alias = "getCode")
@@ -656,6 +778,18 @@ public class JSEngine {
         callbackHomeResult(o, callbackKey, ruleKey, true);
     }
 
+    /**
+     * 手册「动态多次返回数据」：先 setPreResult 返回顶部固定项，网络请求回来后用 setResult
+     * 返回需要追加的部分。宿主列表是整表刷新，所以这里把预结果按 callbackKey 暂存，
+     * 真正 setResult 时"预结果 + 本次结果"一次性下发；预结果那一次也要下发（页面秒开的效果），
+     * 但**不能**像 setResult 那样把 callback 摘掉，否则后面的 setResult 直接丢失。
+     */
+    @JSAnnotation
+    public void setPreResult(@Parameter("o") Object o, @Parameter("callbackKey") Object callbackKey,
+                             @Parameter("ruleKey") Object ruleKey, @Parameter("typeKey") Object typeKey) {
+        callbackHomePage(o, callbackKey, ruleKey, false);
+    }
+
     @JSAnnotation
     public void setHomeResult(@Parameter("o") Object o, @Parameter("callbackKey") Object callbackKey
             , @Parameter("ruleKey") Object ruleKey, @Parameter("typeKey") Object typeKey) {
@@ -699,6 +833,13 @@ public class JSEngine {
     }
 
     private void callbackHomeResult(Object o, Object callbackKey, Object ruleKey, boolean reCallback) {
+        callbackHomePage(o, callbackKey, ruleKey, true);
+    }
+
+    /**
+     * @param terminal true=终态（setResult/setHomeResult，下发后摘掉 callback）；false=预结果（setPreResult，保留 callback 等下一条）
+     */
+    private void callbackHomePage(Object o, Object callbackKey, Object ruleKey, boolean terminal) {
         Object res = argsNativeObjectAdjust(o);
         String callbackStr = (String) argsNativeObjectAdjust(callbackKey);
         OnFindCallBack onFindCallBack = callbackMap.get(callbackStr);
@@ -710,15 +851,29 @@ public class JSEngine {
             if (res instanceof JSONArray) {
                 JSONObject object = new JSONObject();
                 object.put("data", res);
-                callbackHomeResult(object, callbackKey, ruleKey, reCallback);
+                callbackHomePage(object, callbackKey, ruleKey, terminal);
                 return;
             }
             onFindCallBack.showErr("---分类结果解析失败！请检查规则：setHomeResult is not JSONObject");
             callbackMap.remove(callbackStr);
+            preResultMap.remove(callbackStr);
             return;
         }
         try {
             JSONArray array = ((JSONObject) res).getJSONArray("data");
+            if (array == null) array = new JSONArray();
+            if (terminal) {
+                // 手册要求 setPreResult 与 setResult 成对出现、pre 在前：合并成一张表一次下发
+                JSONArray pre = preResultMap.remove(callbackStr);
+                if (pre != null && pre.size() > 0) {
+                    JSONArray merged = new JSONArray();
+                    merged.addAll(pre);
+                    merged.addAll(array);
+                    array = merged;
+                }
+            } else {
+                preResultMap.put(callbackStr, array);
+            }
             List<ArticleList> results = new ArrayList<>();
             for (int i = 0; i < array.size(); i++) {
                 try {
@@ -737,7 +892,10 @@ public class JSEngine {
             //reCallback：是否允许再次回调，避免两个callback之间循环调用
             onFindCallBack.showErr("---分类结果解析失败！请检查规则：" + e.getMessage());
         }
-        callbackMap.remove(callbackStr);
+        if (terminal) {
+            preResultMap.remove(callbackStr);
+            callbackMap.remove(callbackStr);
+        }
     }
 
     @JSAnnotation
@@ -892,14 +1050,138 @@ public class JSEngine {
             if (StringUtil.isEmpty(url)) {
                 return "";
             }
-            Map<String, Object> op = options == null || isUndefined(options) ? null : (Map<String, Object>) argsNativeObjectAdjust(options);
-            return HttpHelper.fetch(url, op, headersInterceptor, (path, toHex) -> {
+            Map<String, Object> op = options == null || isUndefined(options) ? new HashMap<>() : (Map<String, Object>) argsNativeObjectAdjust(options);
+            applyCookie(url, op);
+            return HttpHelper.fetch(url, op, headers -> {
+                storeCookie(url, headers);
+                return headersInterceptor == null || headersInterceptor.intercept(headers);
+            }, (path, toHex) -> {
                 Object rule = argsNativeObjectAdjust(ruleKey);
                 return fetchByHiker(path, rule, toHex);
             });
         } catch (Throwable e) {
             HikerLog.e(e);
             return "";
+        }
+    }
+
+    /**
+     * 手册「禁止/覆写Cookie」：海阔默认把响应里的 Set-Cookie 存下来，同域后续请求自动携带；
+     * 规则自己写了 Cookie 就以规则为准；写 {@code #noCookie#} 表示这次一个 cookie 都不带。
+     */
+    private void applyCookie(String url, Map<String, Object> op) {
+        Map<String, String> headerMap = null;
+        Object h = op.get("headers");
+        if (h == null) h = op.get("header");
+        if (h instanceof Map) headerMap = (Map<String, String>) h;
+        String cookieKey = null;
+        if (headerMap != null) {
+            if (headerMap.containsKey("Cookie")) cookieKey = "Cookie";
+            else if (headerMap.containsKey("cookie")) cookieKey = "cookie";
+        }
+        if (cookieKey != null) {
+            if ("#noCookie#".equals(String.valueOf(headerMap.get(cookieKey)))) {
+                headerMap.remove(cookieKey);
+            }
+            return;
+        }
+        String jar = cookieHeader(url);
+        if (StringUtil.isEmpty(jar)) return;
+        if (headerMap == null) {
+            headerMap = new HashMap<>();
+            op.put("headers", headerMap);
+        }
+        headerMap.put("Cookie", jar);
+    }
+
+    /** setPreResult 的暂存：callbackKey -> 预结果数组，等成对的 setResult 到了再合并下发。 */
+    private final Map<String, JSONArray> preResultMap = new ConcurrentHashMap<>();
+
+    /** host -> (cookieName -> value)，进程内有效，和 hiker 的自动 cookie 行为对齐。 */
+    private final Map<String, Map<String, String>> cookieJar = new ConcurrentHashMap<>();
+
+    /**
+     * 执行一段代理 JS：用一个独立 scope（不污染页面作用域），MY_PARAMS 来自请求参数。
+     * 结果统一转成字符串——对象按 JSON 串返回，交给宿主判断 body/headers/statusCode。
+     */
+    public String evalProxy(String code, Map<String, String> params) throws Exception {
+        JSONObject json = new JSONObject();
+        if (params != null) {
+            for (Map.Entry<String, String> entry : params.entrySet()) {
+                if (entry.getKey() == null) continue;
+                json.put(entry.getKey(), entry.getValue() == null ? "" : entry.getValue());
+            }
+        }
+        String js = generateMyParams(json.toJSONString())
+                + "var MY_TYPE = 'proxy';\n"
+                + "var __hiker_proxy_fn = (" + code + ");\n"
+                + "var __hiker_proxy_ret = (typeof __hiker_proxy_fn === 'function') ? __hiker_proxy_fn() : __hiker_proxy_fn;\n"
+                + "(typeof __hiker_proxy_ret === 'string') ? __hiker_proxy_ret : JSON.stringify(__hiker_proxy_ret);";
+        Object result = evalInNewScope(js);
+        return result == null ? "" : String.valueOf(result);
+    }
+
+    /** 独立 scope 执行一段 JS，返回完成值（代理、后台任务这类不需要 callback 的场景用）。 */
+    private Object evalInNewScope(String js) throws Exception {
+        Context rhino = Context.enter();
+        initRhino(rhino);
+        try {
+            Scriptable scope = rhino.initStandardObjects();
+            ImporterTopLevel.init(rhino, scope, false);
+            ScriptableObject.putProperty(scope, "javaContext", Context.javaToJS(this, scope));
+            ScriptableObject.putProperty(scope, "javaLoader", Context.javaToJS(clazz.getClassLoader(), scope));
+            return rhino.evaluateString(scope, allFunctions + "\n" + js, clazz.getSimpleName(), 1, null);
+        } finally {
+            Context.exit();
+        }
+    }
+
+    private String cookieHeader(String url) {
+        String host = hostOf(url);
+        if (host == null) return "";
+        Map<String, String> jar = cookieJar.get(host);
+        if (jar == null || jar.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, String> e : jar.entrySet()) {
+            if (sb.length() > 0) sb.append("; ");
+            sb.append(e.getKey()).append('=').append(e.getValue());
+        }
+        return sb.toString();
+    }
+
+    private void storeCookie(String url, Map<String, List<String>> headers) {
+        if (headers == null) return;
+        String host = hostOf(url);
+        if (host == null) return;
+        List<String> setCookies = headers.get("set-cookie");
+        if (setCookies == null) setCookies = headers.get("Set-Cookie");
+        if (setCookies == null || setCookies.isEmpty()) return;
+        Map<String, String> jar = cookieJar.get(host);
+        if (jar == null) {
+            jar = new HashMap<>();
+            cookieJar.put(host, jar);
+        }
+        for (String line : setCookies) {
+            if (StringUtil.isEmpty(line)) continue;
+            int eq = line.indexOf('=');
+            if (eq <= 0) continue;
+            String name = line.substring(0, eq).trim();
+            String value = line.substring(eq + 1);
+            int semi = value.indexOf(';');
+            if (semi >= 0) value = value.substring(0, semi);
+            if (name.length() == 0) continue;
+            jar.put(name, value.trim());
+        }
+    }
+
+    private static String hostOf(String url) {
+        if (StringUtil.isEmpty(url)) return null;
+        try {
+            java.net.URI uri = new java.net.URI(url);
+            String host = uri.getHost();
+            return StringUtil.isEmpty(host) ? null : host.toLowerCase();
+        } catch (Exception e) {
+            return null;
         }
     }
 
@@ -1218,7 +1500,12 @@ public class JSEngine {
         }
         if (StringUtil.isEmpty(code)) throw new Exception("require 内容为空：" + url);
         if (code.startsWith("js:")) code = code.substring(3);
-        return evalWithEvalFunction(obj, code);
+        // 手册「$工具」：页面可以用 $.exports 导出模块，$.require 拿到的就是它；
+        // 没导出时仍然返回 eval 完成值（老规则的写法）。
+        Object result = evalWithEvalFunction(obj, code);
+        Object exports = evalWithEvalFunction(obj,
+                "(function(){ try { return ($ && $.exports && Object.keys($.exports).length > 0) ? $.exports : null; } catch (e) { return null; } })()");
+        return exports != null ? exports : result;
     }
 
     /** 在 JS 的 eval 上执行代码（拿完成值，不落全局作用域）。 */
@@ -1675,25 +1962,19 @@ public class JSEngine {
     }
 
     /**
-     * 搜索结果回调。hiker 这里分 home / search 两路；webhtv 的搜索链路在阶段2 接，
-     * 现在先把 home 路（与 setHomeResult 等价）跑通，search 路给规则一个明确的错误，而不是静默空返回。
+     * 搜索结果回调。手册原文：「setHomeResult 和 setSearchResult 支持混用，两者效果和 setResult 一致，
+     * 软件会自动识别回调类型」。所以这里不再按 typeKey 分流，直接走同一条终态回调，
+     * search 回调与 home 回调在 callbackMap 里是同一种对象，谁注册就给谁。
      */
     @JSAnnotation
     public void setSearchResult(@Parameter("o") Object o, @Parameter("callbackKey") Object callbackKey,
                                 @Parameter("ruleKey") Object ruleKey, @Parameter("typeKey") Object typeKey) {
-        if ("home".equals(argsNativeObjectAdjust(typeKey))) {
-            callbackHomeResult(o, callbackKey, ruleKey, true);
-        } else {
-            HikerLog.w("setSearchResult：搜索回调阶段2 接入，本次忽略");
-            String callbackStr = (String) argsNativeObjectAdjust(callbackKey);
-            OnFindCallBack onFindCallBack = callbackMap.get(callbackStr);
-            if (onFindCallBack != null) onFindCallBack.showErr("搜索结果解析待接入（阶段2）");
-            callbackMap.remove(callbackStr);
-        }
+        callbackHomeResult(o, callbackKey, ruleKey, true);
     }
 
     @JSAnnotation
     public void setPageTitle(@Parameter("title") String o) {
+        HikerEnv.kvPut(KEY_PAGE_TITLE, o == null ? "" : o);
         HikerHost.pageMeta("title", o);
     }
 
@@ -1901,7 +2182,79 @@ public class JSEngine {
     @JSAnnotation(returnType = ReturnType.STRING, alias = "fcbw")
     public String fetchCodeByWebView(@Parameter("url") String url, @Parameter("options") Object options) {
         Map<String, Object> op = options == null || isUndefined(options) ? null : (Map<String, Object>) argsNativeObjectAdjust(options);
-        return HikerHost.fetchByWebView(url, op);
+        HikerHost.WebBridge web = HikerHost.web();
+        if (web == null) {
+            HikerLog.w("fetchCodeByWebView：宿主未接 WebView 桥，url=%s", url);
+            return HikerHost.fetchByWebView(url, op);
+        }
+        long start = System.currentTimeMillis();
+        String html = web.html(url, webHeaders(op), webBlockRules(op), webTimeout(op), webString(op, "checkJs"));
+        HikerLog.d("fetchCodeByWebView url=%s len=%d cost=%dms", url, html == null ? 0 : html.length(), System.currentTimeMillis() - start);
+        return html == null ? "" : html;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, String> webHeaders(Map<String, Object> op) {
+        Map<String, String> headers = new HashMap<>();
+        if (op == null) return headers;
+        Object raw = op.get("headers");
+        if (raw == null) raw = op.get("header");
+        if (!(raw instanceof Map)) return headers;
+        for (Map.Entry<Object, Object> entry : ((Map<Object, Object>) raw).entrySet()) {
+            if (entry.getKey() == null) continue;
+            headers.put(String.valueOf(entry.getKey()), entry.getValue() == null ? "" : String.valueOf(entry.getValue()));
+        }
+        return headers;
+    }
+
+    private List<String> webBlockRules(Map<String, Object> op) {
+        List<String> rules = new ArrayList<>();
+        if (op == null) return rules;
+        Object raw = op.get("blockRules");
+        if (!(raw instanceof List)) return rules;
+        for (Object item : (List<?>) raw) {
+            if (item != null) rules.add(String.valueOf(item));
+        }
+        return rules;
+    }
+
+    private long webTimeout(Map<String, Object> op) {
+        long def = 30000L;
+        if (op == null) return def;
+        Object raw = op.get("timeout");
+        if (raw == null) return def;
+        try {
+            long value = Long.parseLong(String.valueOf(argsNativeObjectAdjust(raw)));
+            return value > 0 ? value : def;
+        } catch (Throwable e) {
+            return def;
+        }
+    }
+
+    /** extra.ua 的枚举名换成真 UA 串；认不出就当它是 UA 本身。 */
+    private String uaContent(String ua) {
+        if (StringUtil.isEmpty(ua)) return "";
+        String value = ua.trim();
+        String lower = value.toLowerCase();
+        try {
+            if ("windows".equals(lower) || "pc".equals(lower) || "auto".equals(lower)) {
+                return com.fongmi.hiker.constants.UAEnum.getByCode("pc").getContent();
+            }
+            if ("mobile".equals(lower) || "android".equals(lower) || "iphone".equals(lower)) {
+                return com.fongmi.hiker.constants.UAEnum.getByCode("mobile").getContent();
+            }
+        } catch (Throwable e) {
+            HikerLog.w("executeWebRule ua 枚举解析失败：%s", ua);
+        }
+        return value;
+    }
+
+    private String webString(Map<String, Object> op, String key) {
+        if (op == null) return "";
+        Object raw = op.get(key);
+        if (raw == null) return "";
+        Object value = argsNativeObjectAdjust(raw);
+        return value == null ? "" : String.valueOf(value);
     }
 
     @JSAnnotation
@@ -2013,27 +2366,141 @@ public class JSEngine {
         }
     }
 
-    // ---------------- 条目增删改查：宿主实现放在 HikerHost.ItemBridge ----------------
+    // ---------------- 条目增删改查（手册「动态刷新界面元素」） ----------------
+    // 这些接口操作的是「当前这一页的条目表」本身：id 取自条目 extra 里的 id，cls 取自 extra.cls。
+    // 引擎自己持有这份表并在改动后整表回推，宿主列表照旧由回调刷新，不需要额外改 UI。
+
+    private final java.util.List<ArticleList> pageItems = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+    private Runnable pageItemsPublish;
+
+    /** 由解析桥在把结果交给页面前调用，登记本页条目表与回推方式。 */
+    public void setPageItems(java.util.List<ArticleList> items, Runnable publish) {
+        pageItems.clear();
+        if (items != null) pageItems.addAll(items);
+        pageItemsPublish = publish;
+    }
+
+    /** 本页条目表的一份快照（宿主侧取结果时用同一个对象顺序）。 */
+    public java.util.List<ArticleList> getPageItems() {
+        synchronized (pageItems) {
+            return new java.util.ArrayList<>(pageItems);
+        }
+    }
+
+    private void publishPageItems() {
+        Runnable publish = pageItemsPublish;
+        if (publish == null) return;
+        try {
+            publish.run();
+        } catch (Throwable e) {
+            HikerLog.w("条目刷新回推失败：%s", e.getMessage());
+        }
+    }
+
+    private static String extraOf(ArticleList item) {
+        return item == null ? "" : item.getExtra();
+    }
+
+    private static JSONObject extraJson(ArticleList item) {
+        String extra = extraOf(item);
+        if (StringUtil.isEmpty(extra) || !extra.trim().startsWith("{")) return null;
+        try {
+            return JSON.parseObject(extra);
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    /** 条目 id 在 extra.id 上（手册：extra 中的 id 必须全局唯一）。 */
+    private static String idOf(ArticleList item) {
+        JSONObject extra = extraJson(item);
+        return extra == null ? "" : extra.getString("id");
+    }
+
+    private static boolean clsMatch(ArticleList item, String cls) {
+        JSONObject extra = extraJson(item);
+        String value = extra == null ? "" : extra.getString("cls");
+        if (StringUtil.isEmpty(value)) return false;
+        for (String one : value.split("\\s+")) {
+            if (one.equals(cls)) return true;
+        }
+        return false;
+    }
+
+    private static ArticleList fromJson(JSONObject json) {
+        ArticleList item = new ArticleList();
+        item.setTitle(json.getString("title"));
+        item.setUrl(json.getString("url"));
+        if (json.containsKey("img")) item.setPic(json.getString("img"));
+        else if (json.containsKey("pic_url")) item.setPic(json.getString("pic_url"));
+        else item.setPic(json.getString("pic"));
+        item.setDesc(json.getString("desc"));
+        item.setContent(json.getString("content"));
+        item.setType(json.getString("col_type"));
+        Object extra = json.get("extra");
+        item.setExtra(extra == null ? "" : JSON.toJSONString(extra));
+        return item;
+    }
+
+    private static JSONObject toJson(ArticleList item) {
+        JSONObject json = new JSONObject();
+        json.put("title", item.getTitle());
+        json.put("url", item.getUrl());
+        json.put("pic_url", item.getPic());
+        json.put("desc", item.getDesc());
+        json.put("content", item.getContent());
+        json.put("col_type", item.getType());
+        String extra = extraOf(item);
+        if (StringUtil.isNotEmpty(extra) && extra.trim().startsWith("{")) json.put("extra", JSON.parseObject(extra));
+        return json;
+    }
+
+    private int indexOfId(String id) {
+        synchronized (pageItems) {
+            for (int i = 0; i < pageItems.size(); i++) {
+                if (id != null && id.equals(idOf(pageItems.get(i)))) return i;
+            }
+        }
+        return -1;
+    }
+
+    /** 只覆盖传进来的字段（手册：支持刷新所有属性，也可以只刷新某一项）。 */
+    private void mergeItem(ArticleList item, JSONObject json) {
+        if (json.containsKey("title")) item.setTitle(json.getString("title"));
+        if (json.containsKey("url")) item.setUrl(json.getString("url"));
+        if (json.containsKey("img")) item.setPic(json.getString("img"));
+        else if (json.containsKey("pic_url")) item.setPic(json.getString("pic_url"));
+        else if (json.containsKey("pic")) item.setPic(json.getString("pic"));
+        if (json.containsKey("desc")) item.setDesc(json.getString("desc"));
+        if (json.containsKey("content")) item.setContent(json.getString("content"));
+        if (json.containsKey("col_type")) item.setType(json.getString("col_type"));
+        if (json.containsKey("extra")) item.setExtra(JSON.toJSONString(json.get("extra")));
+    }
 
     @JSAnnotation
     public void updateItem(@Parameter("id") Object o1, @Parameter("o") Object o) throws Exception {
         Object res = argsNativeObjectAdjust(o);
         Object res1 = argsNativeObjectAdjust(o1);
+        JSONObject target;
         String id = null;
         if (res1 instanceof JSONObject) {
-            res = res1;
+            target = (JSONObject) res1;
         } else if (res1 instanceof String) {
             id = (String) res1;
+            if (!(res instanceof JSONObject)) throw new Exception("updateItem：格式有误，只支持json");
+            target = (JSONObject) res;
+        } else {
+            throw new Exception("updateItem：格式有误，请传入ID字符串或json");
         }
-        if (!(res instanceof JSONObject)) {
-            throw new Exception("updateItem：格式有误，只支持json");
-        }
-        HikerHost.ItemBridge bridge = HikerHost.items();
-        if (bridge == null) {
-            HikerLog.w("updateItem 无宿主实现，已忽略");
+        int index = indexOfId(id);
+        if (index < 0) {
+            HikerLog.w("updateItem：本页没有 id=%s 的条目，已忽略", id);
             return;
         }
-        bridge.modify("UPDATE", id, false, null, ((JSONObject) res).toJSONString());
+        synchronized (pageItems) {
+            mergeItem(pageItems.get(index), target);
+        }
+        publishPageItems();
     }
 
     @JSAnnotation
@@ -2048,77 +2515,99 @@ public class JSEngine {
 
     private void addItem0(Object id, Object o, boolean after) throws Exception {
         Object res1 = argsNativeObjectAdjust(id);
-        if (!(res1 instanceof String)) {
-            throw new Exception("addItemAfter：格式有误，请传入ID字符串");
-        }
+        if (!(res1 instanceof String)) throw new Exception("addItem：格式有误，请传入ID字符串");
         Object res = argsNativeObjectAdjust(o);
-        if (!(res instanceof JSONArray) && !(res instanceof JSONObject)) {
+        java.util.List<ArticleList> add = new java.util.ArrayList<>();
+        if (res instanceof JSONObject) {
+            add.add(fromJson((JSONObject) res));
+        } else if (res instanceof JSONArray) {
+            JSONArray array = (JSONArray) res;
+            for (int i = 0; i < array.size(); i++) {
+                Object one = argsNativeObjectAdjust(array.get(i));
+                if (one instanceof JSONObject) add.add(fromJson((JSONObject) one));
+            }
+        } else {
             throw new Exception("addItem：格式有误，只支持json");
         }
-        HikerHost.ItemBridge bridge = HikerHost.items();
-        if (bridge == null) {
-            HikerLog.w("addItem 无宿主实现，已忽略");
-            return;
+        int index = indexOfId((String) res1);
+        if (index < 0) {
+            HikerLog.w("addItem：本页没有 id=%s 的锚点，追加到末尾", res1);
+            index = pageItems.size() - 1;
+            after = true;
         }
-        String json = res instanceof JSONArray ? ((JSONArray) res).toJSONString() : ((JSONObject) res).toJSONString();
-        bridge.modify("ADD", (String) res1, after, null, json);
+        synchronized (pageItems) {
+            pageItems.addAll(after ? index + 1 : index, add);
+        }
+        HikerLog.d("addItem id=%s after=%s count=%d", res1, String.valueOf(after), add.size());
+        publishPageItems();
     }
 
     @JSAnnotation
     public void deleteItem(@Parameter("o") Object o, @Parameter("ruleKey") Object ruleKey) throws Exception {
         Object res = argsNativeObjectAdjust(o);
-        if (!(res instanceof JSONArray) && !(res instanceof String)) {
+        java.util.List<String> ids = new java.util.ArrayList<>();
+        if (res instanceof String) {
+            ids.add((String) res);
+        } else if (res instanceof JSONArray) {
+            JSONArray array = (JSONArray) res;
+            for (int i = 0; i < array.size(); i++) ids.add(String.valueOf(argsNativeObjectAdjust(array.get(i))));
+        } else {
             throw new Exception("deleteItem：格式有误，请传入ID字符串");
         }
-        HikerHost.ItemBridge bridge = HikerHost.items();
-        if (bridge == null) {
-            HikerLog.w("deleteItem 无宿主实现，已忽略");
-            return;
+        int removed = 0;
+        synchronized (pageItems) {
+            for (String id : ids) {
+                int index = indexOfId(id);
+                if (index >= 0) {
+                    pageItems.remove(index);
+                    removed++;
+                }
+            }
         }
-        String json = res instanceof JSONArray ? ((JSONArray) res).toJSONString() : JSON.toJSONString(Collections.singletonList(res));
-        bridge.modify("DELETE", null, false, null, json);
+        HikerLog.d("deleteItem ids=%s removed=%d", ids, removed);
+        publishPageItems();
     }
 
     @JSAnnotation
     public void deleteItemByCls(@Parameter("o") Object o) throws Exception {
         Object res = argsNativeObjectAdjust(o);
-        if (!(res instanceof String)) {
-            throw new Exception("deleteItemByCls：格式有误，请传入cls字符串");
+        if (!(res instanceof String)) throw new Exception("deleteItemByCls：格式有误，请传入cls字符串");
+        String cls = (String) res;
+        int removed = 0;
+        synchronized (pageItems) {
+            for (int i = pageItems.size() - 1; i >= 0; i--) {
+                if (clsMatch(pageItems.get(i), cls)) {
+                    pageItems.remove(i);
+                    removed++;
+                }
+            }
         }
-        HikerHost.ItemBridge bridge = HikerHost.items();
-        if (bridge == null) {
-            HikerLog.w("deleteItemByCls 无宿主实现，已忽略");
-            return;
-        }
-        bridge.modify("DELETE", null, false, (String) res, null);
+        HikerLog.d("deleteItemByCls cls=%s removed=%d", cls, removed);
+        publishPageItems();
     }
 
-    @JSAnnotation(returnType = ReturnType.JSON)
+    @JSAnnotation(returnType = ReturnType.JSON, alias = "findItem")
     public Object _findItem(@Parameter("o") Object o) throws Exception {
         Object res = argsNativeObjectAdjust(o);
-        if (!(res instanceof String)) {
-            throw new Exception("findItem：格式有误，请传入ID字符串");
+        if (!(res instanceof String)) throw new Exception("findItem：格式有误，请传入ID字符串");
+        int index = indexOfId((String) res);
+        if (index < 0) return "null";
+        synchronized (pageItems) {
+            return toJson(pageItems.get(index)).toJSONString();
         }
-        HikerHost.ItemBridge bridge = HikerHost.items();
-        if (bridge == null) {
-            HikerLog.w("_findItem 无宿主实现，返回空");
-            return "null";
-        }
-        return bridge.findItem((String) res);
     }
 
-    @JSAnnotation(returnType = ReturnType.JSON)
+    @JSAnnotation(returnType = ReturnType.JSON, alias = "findItemsByCls")
     public Object _findItemsByCls(@Parameter("o") Object o) throws Exception {
         Object res = argsNativeObjectAdjust(o);
-        if (!(res instanceof String)) {
-            throw new Exception("findItemsByCls：格式有误，请传入cls字符串");
+        if (!(res instanceof String)) throw new Exception("findItemsByCls：格式有误，请传入cls字符串");
+        JSONArray out = new JSONArray();
+        synchronized (pageItems) {
+            for (ArticleList item : pageItems) {
+                if (clsMatch(item, (String) res)) out.add(toJson(item));
+            }
         }
-        HikerHost.ItemBridge bridge = HikerHost.items();
-        if (bridge == null) {
-            HikerLog.w("_findItemsByCls 无宿主实现，返回空");
-            return "[]";
-        }
-        return bridge.findItemsByCls((String) res);
+        return out.toJSONString();
     }
 
     // ---------------- 规则级 storage（$.getItem / $.setItem / $.clearItem） ----------------
@@ -2654,6 +3143,658 @@ public class JSEngine {
         String defaultValue() default "";
 
         int defaultInt() default -1;
+    }
+
+    // ================= 契约补齐（2026-12-23，对照海阔开发手册 help_js.json） =================
+    // 说明：手册里每个方法都在这里落地；宿主没有对应能力的（WebView/代理/定时任务/二维码等）
+    // 提供带 WARN 的空实现——规则拿到的不是 ReferenceError 把整页带崩，而是明确的"不支持"日志。
+
+    private static final String KEY_SEARCH_MODE = "hiker_search_mode";
+    private static final String KEY_PAGE_TITLE = "hiker_page_title";
+    private static final String KEY_PUBLIC_PREFIX = "hiker_public@";
+    private static final String KEY_REVERSE_PREFIX = "hiker_page_reverse@";
+
+    /** 精准搜索模式：0 默认 / 1 精准。 */
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String getSearchMode() {
+        return "1".equals(HikerEnv.kvGet(KEY_SEARCH_MODE, "0")) ? "1" : "0";
+    }
+
+    @JSAnnotation
+    public void setSearchMode(@Parameter("m") Object m) {
+        String v = getString(m);
+        HikerEnv.kvPut(KEY_SEARCH_MODE, "1".equals(v == null ? "" : v.trim()) ? "1" : "0");
+    }
+
+    /** 精准匹配：空格分词，全部命中即 true（手册：文本“2022梦醒了”能匹配“22 梦醒”）。 */
+    @JSAnnotation(returnType = ReturnType.BOOL)
+    public String searchContains(@Parameter("text") Object t, @Parameter("key") Object k, @Parameter("ignoreCase") Object ic) {
+        String text = getString(t);
+        String key = getString(k);
+        if (StringUtil.isEmpty(text) || StringUtil.isEmpty(key)) return "false";
+        if ("true".equalsIgnoreCase(getString(ic))) {
+            text = text.toLowerCase();
+            key = key.toLowerCase();
+        }
+        for (String word : key.split("\\s+")) {
+            if (word.length() == 0) continue;
+            if (!text.contains(word)) return "false";
+        }
+        return "true";
+    }
+
+    // —— 公开存储：对所有规则可见，删规则也不清（手册「公开存储和读取」）——
+
+    @JSAnnotation
+    public void setPublicItem(@Parameter("key") Object k, @Parameter("value") Object v) {
+        String key = getString(k);
+        if (StringUtil.isEmpty(key)) return;
+        String value = getString(v);
+        HikerEnv.kvPut(KEY_PUBLIC_PREFIX + key, value == null ? "" : value);
+    }
+
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String getPublicItem(@Parameter("key") Object k, @Parameter("def") Object def) {
+        String key = getString(k);
+        String fallback = getString(def);
+        if (StringUtil.isEmpty(key)) return fallback == null ? "" : fallback;
+        return HikerEnv.kvGet(KEY_PUBLIC_PREFIX + key, fallback == null ? "" : fallback);
+    }
+
+    @JSAnnotation
+    public void clearPublicItem(@Parameter("key") Object k) {
+        String key = getString(k);
+        if (StringUtil.isEmpty(key)) return;
+        HikerEnv.kvPut(KEY_PUBLIC_PREFIX + key, "");
+    }
+
+    /** 修改页面附加参数（手册「修改页面附加参数」）。 */
+    @JSAnnotation
+    public void setPageParams(@Parameter("params") Object p) {
+        Object v = argsNativeObjectAdjust(p);
+        String text = v == null ? "" : (v instanceof String ? (String) v : JSON.toJSONString(v));
+        HikerHost.pageMeta("params", text);
+    }
+
+    /** 列出当前规则的变量 key（手册 listMyVarKeys）。 */
+    @JSAnnotation(returnType = ReturnType.JSON)
+    public String listMyVarKeys(@Parameter("ruleTitleKey") Object r) {
+        String rule = getRuleTitle(getString(r));
+        JSONArray array = new JSONArray();
+        if (StringUtil.isEmpty(rule)) return "[]";
+        String prefix = rule + "@";
+        for (String key : varMap.keySet()) {
+            if (key != null && key.startsWith(prefix)) array.add(key.substring(prefix.length()));
+        }
+        return array.toJSONString();
+    }
+
+    /** 当前页面标题（setPageTitle 写入、getPageTitle 读回）。 */
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String getPageTitle() {
+        return HikerEnv.kvGet(KEY_PAGE_TITLE, "");
+    }
+
+    /** 选集/章节倒序显示。宿主在输出列表前读这个标记（JSEngine.isPageReversed）。 */
+    @JSAnnotation
+    public void setPageReverse(@Parameter("b") Object b, @Parameter("ruleTitleKey") Object r) {
+        Object v = argsNativeObjectAdjust(b);
+        boolean reverse = "true".equalsIgnoreCase(String.valueOf(v)) || Boolean.TRUE.equals(v);
+        HikerEnv.kvPut(KEY_REVERSE_PREFIX + getRuleTitle(getString(r)), reverse ? "1" : "0");
+    }
+
+    @JSAnnotation(returnType = ReturnType.BOOL)
+    public String isPageReversed(@Parameter("ruleTitleKey") Object r) {
+        return isPageReversedFor(getRuleTitle(getString(r))) ? "true" : "false";
+    }
+
+    /** 宿主用：当前规则是否要求倒序输出列表。 */
+    public static boolean isPageReversedFor(String ruleTitle) {
+        return "1".equals(HikerEnv.kvGet(KEY_REVERSE_PREFIX + (ruleTitle == null ? "" : ruleTitle), "0"));
+    }
+
+    // —— base64 / 字节工具（手册「base64、atob、btoa」「base64 byte数组」）——
+
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String atob(@Parameter("s") Object s) {
+        String str = getString(s);
+        if (StringUtil.isEmpty(str)) return "";
+        try {
+            return new String(Base64.decode(str, Base64.DEFAULT), "UTF-8");
+        } catch (Throwable e) {
+            HikerLog.w("atob 失败：%s", e.getMessage());
+            return "";
+        }
+    }
+
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String btoa(@Parameter("s") Object s) {
+        String str = getString(s);
+        if (str == null) str = "";
+        return Base64.encodeToString(str.getBytes(), Base64.NO_WRAP);
+    }
+
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String hexToBase64(@Parameter("hex") Object h) {
+        byte[] bytes = hexToByteArray(getString(h));
+        return bytes == null ? "" : Base64.encodeToString(bytes, Base64.NO_WRAP);
+    }
+
+    /** 配合 fetch(url, {toHex:true}) 把 16 进制落成二进制文件。 */
+    @JSAnnotation
+    public void writeHexFile(@Parameter("path") Object p, @Parameter("hex") Object h) {
+        String path = getString(p);
+        byte[] bytes = hexToByteArray(getString(h));
+        if (StringUtil.isEmpty(path) || bytes == null) return;
+        try {
+            File file = new File(getFilePath(path));
+            File parent = file.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+            java.io.FileOutputStream out = new java.io.FileOutputStream(file);
+            out.write(bytes);
+            out.close();
+        } catch (Throwable e) {
+            HikerLog.e(e, "writeHexFile 失败 %s", path);
+        }
+    }
+
+    private byte[] hexToByteArray(String hex) {
+        if (StringUtil.isEmpty(hex)) return null;
+        String value = hex.trim().replaceAll("[^0-9a-fA-F]", "");
+        if (value.length() % 2 == 1) value = value.substring(0, value.length() - 1);
+        byte[] bytes = new byte[value.length() / 2];
+        for (int i = 0; i < bytes.length; i++) {
+            bytes[i] = (byte) Integer.parseInt(value.substring(i * 2, i * 2 + 2), 16);
+        }
+        return bytes;
+    }
+
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String decodeToString(@Parameter("str") Object s, @Parameter("flags") Object f) {
+        String str = getString(s);
+        if (StringUtil.isEmpty(str)) return "";
+        try {
+            return new String(Base64.decode(str, Base64.DEFAULT), "UTF-8");
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String encodeToString(@Parameter("bytes") Object bytes, @Parameter("flags") Object f) {
+        byte[] data = null;
+        Object raw = argsNativeObjectAdjust(bytes);
+        if (raw instanceof String) {
+            data = ((String) raw).getBytes();
+        } else if (raw instanceof JSONArray) {
+            JSONArray array = (JSONArray) raw;
+            data = new byte[array.size()];
+            for (int i = 0; i < data.length; i++) data[i] = (byte) array.getIntValue(i);
+        }
+        return data == null ? "" : Base64.encodeToString(data, Base64.NO_WRAP);
+    }
+
+    /** 图片转 data:image/xxx;base64, （手册「图片转base64编码格式」）。 */
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String convertBase64Image(@Parameter("url") Object u, @Parameter("ruleKey") Object ruleKey) {
+        String url = getString(u);
+        if (StringUtil.isEmpty(url)) return "";
+        try {
+            java.util.Map<String, Object> op = new java.util.HashMap<>();
+            op.put("toHex", true);
+            String hex = fetch(url, op, ruleKey);
+            String base64 = hexToBase64(hex);
+            if (StringUtil.isEmpty(base64)) return "";
+            String lower = url.toLowerCase();
+            String mime = lower.contains(".png") ? "image/png"
+                    : lower.contains(".gif") ? "image/gif"
+                    : lower.contains(".webp") ? "image/webp" : "image/jpeg";
+            return "data:" + mime + ";base64," + base64;
+        } catch (Throwable e) {
+            HikerLog.w("convertBase64Image 失败 %s：%s", url, e.getMessage());
+            return "";
+        }
+    }
+
+    // —— 同步执行（手册「同步锁定任务」）——
+
+    @JSAnnotation(returnType = ReturnType.OBJECT)
+    public Object syncExecute(@Parameter("o") Object o) {
+        if (!(o instanceof NativeObject)) return null;
+        NativeObject obj = (NativeObject) o;
+        Object func = obj.get("func");
+        if (!(func instanceof org.mozilla.javascript.Function)) return null;
+        Object param = obj.get("param");
+        synchronized (JSEngine.class) {
+            Context cx = Context.getCurrentContext();
+            org.mozilla.javascript.Function fn = (org.mozilla.javascript.Function) func;
+            return fn.call(cx, fn.getParentScope(), fn.getParentScope(), new Object[]{param});
+        }
+    }
+
+    /** 关闭 fetch(url, {inputStream:true}) 拿到的流（手册 closeMe）。 */
+    @JSAnnotation
+    public void closeMe(@Parameter("o") Object o) {
+        Object raw = argsNativeObjectAdjust(o);
+        try {
+            if (raw instanceof java.io.Closeable) ((java.io.Closeable) raw).close();
+        } catch (Throwable e) {
+            HikerLog.w("closeMe 失败：%s", e.getMessage());
+        }
+    }
+
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String getCpuAbi() {
+        try {
+            String[] abis = android.os.Build.SUPPORTED_ABIS;
+            return abis != null && abis.length > 0 ? abis[0] : "";
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
+    // —— 网络探测（手册「自定义DNS」「ipping」）——
+
+    @JSAnnotation(returnType = ReturnType.BOOL)
+    public String ipping(@Parameter("ip") Object ip, @Parameter("timeout") Object timeout) {
+        String host = getString(ip);
+        if (StringUtil.isEmpty(host)) return "false";
+        int ms = 3000;
+        Object t = argsNativeObjectAdjust(timeout);
+        if (t instanceof Number) ms = ((Number) t).intValue();
+        return ping(host, ms) ? "true" : "false";
+    }
+
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String findReachableIP(@Parameter("ips") Object ips, @Parameter("timeout") Object timeout) {
+        Object raw = argsNativeObjectAdjust(ips);
+        if (!(raw instanceof JSONArray)) return "";
+        final JSONArray array = (JSONArray) raw;
+        int ms = 2000;
+        Object t = argsNativeObjectAdjust(timeout);
+        if (t instanceof Number) ms = ((Number) t).intValue();
+        final int timeoutMs = ms;
+        final String[] found = {""};
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        for (int i = 0; i < array.size(); i++) {
+            final String host = array.getString(i);
+            new Thread(() -> {
+                if (StringUtil.isEmpty(host) || found[0].length() > 0) return;
+                if (ping(host, timeoutMs)) {
+                    found[0] = host;
+                    latch.countDown();
+                }
+            }).start();
+        }
+        try {
+            latch.await(timeoutMs + 500L, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+        }
+        return found[0];
+    }
+
+    private boolean ping(String host, int timeoutMs) {
+        try (java.net.Socket socket = new java.net.Socket()) {
+            socket.connect(new java.net.InetSocketAddress(host, 80), Math.max(200, timeoutMs));
+            return true;
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    /** 注册自定义 DNS：宿主用 OkHttp 自带 Dns，暂不能按域名覆写，记日志不静默。 */
+    @JSAnnotation
+    public void registerDNS(@Parameter("map") Object map) {
+        HikerLog.w("registerDNS 当前宿主不支持域名级 DNS 覆写，已忽略：%s", getString(map));
+    }
+
+    // —— CommonJS 模块（手册「全局模块引用」）——
+    // 简化版：远程/本地代码包成函数作用域执行，module.exports 有值就返回它，否则返回 eval 值。
+
+    @JSAnnotation(returnType = ReturnType.OBJECT)
+    public Object requirejs(@Parameter("path") Object p, @Parameter("options") Object o,
+                           @Parameter("version") Object v, @Parameter("evalKey") Object evalKey) throws Exception {
+        String path = getString(p);
+        if (StringUtil.isEmpty(path)) return null;
+        String target = path;
+        if (!path.startsWith("http") && !path.startsWith("hiker://") && !path.startsWith("file://") && !path.startsWith("/")) {
+            target = "hiker://files/libs/" + (path.endsWith(".js") ? path : path + ".js");
+        }
+        String code = request(target, o, null);
+        if (StringUtil.isEmpty(code)) {
+            HikerLog.w("requirejs 取不到模块：%s", target);
+            return null;
+        }
+        // requirejs 必须把 module.exports 的**对象本体**交给规则（规则会接着点它的方法），
+        // 所以走 eval 注入而不是 evalJS（后者只能返回字符串，点方法就炸）。
+        String script = "var module = { exports: {} }; var exports = module.exports;"
+                + "try { (function (module, exports) {\n" + code + "\n}).call(module.exports, module, module.exports); }"
+                + " catch (e) { setError('requirejs 执行失败 ' + e); }"
+                + "module.exports;";
+        return evalWithEvalFunction(evalKey, script);
+    }
+
+    // —— 需要宿主 UI/播放器/代理能力：本期提供带 WARN 的空实现 ——
+
+    // ---------------- 页面级定时任务（手册「执行定时周期性任务」） ----------------
+    // time 单位毫秒、最小 500；任务绑定当前页面，换页/关闭页面时自动清掉。
+
+    private final java.util.Map<String, java.util.concurrent.ScheduledFuture<?>> pageTasks =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private java.util.concurrent.ScheduledExecutorService taskPool;
+
+    private java.util.concurrent.ScheduledExecutorService taskPool() {
+        if (taskPool == null || taskPool.isShutdown()) {
+            taskPool = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "hiker-task");
+                t.setDaemon(true);
+                return t;
+            });
+        }
+        return taskPool;
+    }
+
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String registerTask(@Parameter("id") Object id, @Parameter("time") Object time, @Parameter("code") Object code) {
+        String taskId = getString(id);
+        if (StringUtil.isEmpty(taskId) || "undefined".equals(taskId) || "null".equals(taskId)) {
+            taskId = HikerEnv.uuid();
+        }
+        String js = getString(code);
+        if (StringUtil.isEmpty(js)) {
+            HikerLog.w("registerTask：执行代码为空，已忽略 id=%s", taskId);
+            return taskId;
+        }
+        long interval = 500L;
+        try {
+            long value = Long.parseLong(getString(time));
+            interval = Math.max(500L, value);
+        } catch (Throwable e) {
+            HikerLog.w("registerTask：间隔不是数字，按最小值 500ms 处理 id=%s time=%s", taskId, getString(time));
+        }
+        final String runId = taskId;
+        final String runJs = js;
+        java.util.concurrent.ScheduledFuture<?> old = pageTasks.remove(taskId);
+        if (old != null) old.cancel(false);
+        java.util.concurrent.ScheduledFuture<?> future = taskPool().scheduleWithFixedDelay(() -> {
+            try {
+                runScript(runJs, HikerEnv.uuid(), true);
+            } catch (Throwable e) {
+                HikerLog.w("定时任务执行失败 id=%s err=%s", runId, describeError(e));
+            }
+        }, interval, interval, java.util.concurrent.TimeUnit.MILLISECONDS);
+        pageTasks.put(taskId, future);
+        HikerLog.d("registerTask id=%s interval=%dms", taskId, interval);
+        return taskId;
+    }
+
+    @JSAnnotation(returnType = ReturnType.VOID)
+    public void unRegisterTask(@Parameter("id") Object id) {
+        String taskId = getString(id);
+        java.util.concurrent.ScheduledFuture<?> future = taskId == null ? null : pageTasks.remove(taskId);
+        if (future != null) {
+            future.cancel(false);
+            HikerLog.d("unRegisterTask id=%s", taskId);
+        } else {
+            HikerLog.w("unRegisterTask：没有这个任务 id=%s", taskId);
+        }
+    }
+
+    /** 换页面时把上一页的定时任务全部取消（手册：任务自动绑定当前显示页面）。 */
+    public void clearPageTasks() {
+        if (pageTasks.isEmpty()) return;
+        for (java.util.concurrent.ScheduledFuture<?> future : pageTasks.values()) {
+            try {
+                future.cancel(false);
+            } catch (Throwable ignored) {
+                // 取消失败没有补救动作，下一轮清空时自然会丢
+            }
+        }
+        HikerLog.d("clearPageTasks count=%d", pageTasks.size());
+        pageTasks.clear();
+    }
+
+    @JSAnnotation(returnType = ReturnType.VOID)
+    public void refreshVideoUrl(@Parameter("url") Object url, @Parameter("reset") Object reset) {
+        String link = getString(url);
+        if (StringUtil.isEmpty(link)) {
+            HikerLog.w("refreshVideoUrl：地址为空，已忽略");
+            return;
+        }
+        boolean fromStart = "true".equalsIgnoreCase(getString(reset));
+        // 手册：链接后缀与普通地址一致，@headers= 里的头要带给播放器
+        String target = com.fongmi.hiker.engine.HikerEngine.urlOfLink(link);
+        Map<String, String> headers = com.fongmi.hiker.engine.HikerEngine.headersOfLink(link);
+        HikerHost.PlayBridge bridge = HikerHost.play();
+        if (bridge == null) {
+            HikerLog.w("refreshVideoUrl：宿主未接播放桥，已忽略 url=%s", target);
+            return;
+        }
+        boolean handled;
+        try {
+            handled = bridge.refresh(target, headers, fromStart);
+        } catch (Throwable e) {
+            HikerLog.e("refreshVideoUrl 交给宿主失败 url=%s err=%s", target, e.toString());
+            return;
+        }
+        HikerLog.d("refreshVideoUrl url=%s headers=%d reset=%s handled=%s", target, headers.size(), String.valueOf(fromStart), String.valueOf(handled));
+    }
+
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String executeWebRule(@Parameter("url") Object url, @Parameter("code") Object code, @Parameter("extra") Object extra) {
+        String target = getString(url);
+        String script = getString(code);
+        HikerHost.WebBridge web = HikerHost.web();
+        if (web == null) {
+            HikerLog.w("executeWebRule：宿主未接 WebView 桥，url=%s", target);
+            return "";
+        }
+        if (StringUtil.isEmpty(script)) return "";
+        Map<String, Object> op = new HashMap<>();
+        Object rawExtra = argsNativeObjectAdjust(extra);
+        if (rawExtra instanceof Map) {
+            for (Map.Entry<Object, Object> entry : ((Map<Object, Object>) rawExtra).entrySet()) {
+                op.put(String.valueOf(entry.getKey()), entry.getValue());
+            }
+        }
+        // 手册：额外选项里可定制 ua / blockRules / timeout / checkTime
+        long timeout = webTimeout(op);
+        long interval = 250L;
+        Object checkTime = op.get("checkTime");
+        if (checkTime != null) {
+            try {
+                long value = Long.parseLong(String.valueOf(argsNativeObjectAdjust(checkTime)));
+                if (value > 0) interval = value;
+            } catch (Throwable ignored) {
+            }
+        }
+        // 手册：extra 里可用 ua 指定 UA（windows/pc、mobile/android 是枚举名，其它按原字符串用）
+        Map<String, String> headers = webHeaders(op);
+        String ua = webString(op, "ua");
+        if (StringUtil.isNotEmpty(ua)) {
+            String content = uaContent(ua);
+            if (StringUtil.isNotEmpty(content) && !headers.containsKey("User-Agent")) headers.put("User-Agent", content);
+        }
+        long start = System.currentTimeMillis();
+        String result = web.eval(target, headers, webBlockRules(op), timeout, script, interval);
+        HikerLog.d("executeWebRule url=%s resultLen=%d cost=%dms", target,
+                result == null ? 0 : result.length(), System.currentTimeMillis() - start);
+        return result == null ? "" : result;
+    }
+
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String startProxyServer(@Parameter("code") Object code) {
+        String js = getString(code);
+        if (StringUtil.isEmpty(js)) return "";
+        String url = com.fongmi.hiker.engine.HikerProxyRegistry.register(js);
+        HikerLog.d("startProxyServer url=%s codeLen=%d", url, js.length());
+        return url;
+    }
+
+    /**
+     * 手册「移除M3U8广告片段」：立刻缓存到本地并清掉 #EXT-X-DISCONTINUITY 夹着的疑似广告片段，
+     * 返回可播放的本地地址。
+     */
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String clearM3u8Ad(@Parameter("url") Object url, @Parameter("options") Object options) {
+        String target = getString(url);
+        if (StringUtil.isEmpty(target)) return "";
+        String local = M3u8Utils.clearAd(target, options, HikerEnv.uuid() + ".m3u8");
+        HikerLog.d("clearM3u8Ad url=%s local=%s", target, local);
+        return local;
+    }
+
+    /**
+     * 手册：clearM3u8AdLazy 生成一个 lazyRule 动态解析字符串，播放时才缓存并清理；
+     * 所以这里只拼链接，不做下载。
+     */
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String clearM3u8AdLazy(@Parameter("url") Object url, @Parameter("options") Object options) {
+        String target = getString(url);
+        if (StringUtil.isEmpty(target)) return "";
+        String optionJson = options == null || isUndefined(options) ? "{}" : JSON.toJSONString(argsNativeObjectAdjust(options));
+        String lazy = "@lazyRule=.js:$.clearM3u8Ad(input, " + optionJson + ")";
+        HikerLog.d("clearM3u8AdLazy url=%s", target);
+        return target + lazy;
+    }
+
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String cacheM3u8WithPngProxy(@Parameter("url") Object url, @Parameter("options") Object options, @Parameter("name") Object name) {
+        HikerLog.w("cacheM3u8WithPngProxy 当前宿主不支持 png 分段代理，原样返回地址");
+        return getString(url);
+    }
+
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String convertM3u8WithPngProxy(@Parameter("content") Object content, @Parameter("options") Object options) {
+        HikerLog.w("convertM3u8WithPngProxy 当前宿主不支持 png 分段代理，原样返回内容");
+        return getString(content);
+    }
+
+    @JSAnnotation(returnType = ReturnType.VOID)
+    public void createQRCode(@Parameter("text") Object text, @Parameter("showInput") Object showInput) {
+        HikerHost.UiBridge ui = HikerHost.ui();
+        if (ui == null) {
+            HikerLog.w("createQRCode：宿主未接界面桥，已忽略");
+            return;
+        }
+        String value = getString(text);
+        boolean input = true;
+        Object raw = argsNativeObjectAdjust(showInput);
+        if (raw instanceof Boolean) input = (Boolean) raw;
+        else if (raw != null && !isUndefined(raw)) input = !"false".equalsIgnoreCase(String.valueOf(raw));
+        HikerLog.d("createQRCode len=%d showInput=%s", value == null ? 0 : value.length(), String.valueOf(input));
+        ui.qrCode(value == null ? "" : value, input);
+    }
+
+    @JSAnnotation(returnType = ReturnType.VOID)
+    public void startQRScanPage() {
+        HikerHost.UiBridge ui = HikerHost.ui();
+        if (ui == null) {
+            HikerLog.w("startQRScanPage：宿主未接界面桥，已忽略");
+            return;
+        }
+        HikerLog.d("startQRScanPage");
+        ui.scanPage();
+    }
+
+    /**
+     * 手册「图片解密/失败处理」：pic_url 末尾 {@code @js=} 的代码拿到的是 InputStream（input），
+     * 返回也应该是 InputStream；js 里可用 MY_HEADERS 取请求头。这里在独立作用域执行，
+     * 由宿主的图片加载器把结果当字节流读走。
+     */
+    public Object decodeImage(String code, java.io.InputStream input, java.util.Map<String, String> headers) {
+        if (StringUtil.isEmpty(code)) return input;
+        String js = code.startsWith("js:") ? code.substring(3) : code;
+        org.mozilla.javascript.Context rhino = org.mozilla.javascript.Context.enter();
+        initRhino(rhino);
+        try {
+            Scriptable scope = rhino.initStandardObjects();
+            ImporterTopLevel.init(rhino, scope, false);
+            ScriptableObject.putProperty(scope, "javaContext", org.mozilla.javascript.Context.javaToJS(this, scope));
+            ScriptableObject.putProperty(scope, "javaLoader", org.mozilla.javascript.Context.javaToJS(clazz.getClassLoader(), scope));
+            JSONObject header = new JSONObject();
+            if (headers != null) header.putAll(headers);
+            ScriptableObject.putProperty(scope, "MY_HEADERS", org.mozilla.javascript.Context.javaToJS(header, scope));
+            ScriptableObject.putProperty(scope, "input", org.mozilla.javascript.Context.javaToJS(input, scope));
+            Object re = rhino.evaluateString(scope, allFunctions + "\n" + getReplaceJS(js), "image-decode", 1, null);
+            if (re instanceof java.io.InputStream) return re;
+            if (re instanceof byte[]) return new ByteArrayInputStream((byte[]) re);
+            HikerLog.w("图片解密返回的不是字节流，按原图使用：%s", re == null ? "null" : re.getClass().getName());
+            return input;
+        } catch (Throwable e) {
+            HikerLog.e("图片解密失败 %s：%s", preview(js), describeError(e));
+            return input;
+        } finally {
+            org.mozilla.javascript.Context.exit();
+        }
+    }
+
+    @JSAnnotation(returnType = ReturnType.VOID)
+    public void openAppIntent(@Parameter("pkg") Object pkg, @Parameter("cls") Object cls, @Parameter("extra") Object extra) {
+        HikerLog.w("openAppIntent 当前宿主不开放外部应用跳转，已忽略 pkg=%s", getString(pkg));
+    }
+
+    @JSAnnotation(returnType = ReturnType.VOID)
+    public void publishRule(@Parameter("rule") Object rule) {
+        HikerLog.w("publishRule 当前宿主没有云仓库，已忽略");
+    }
+
+    @JSAnnotation(returnType = ReturnType.VOID)
+    public void showSelectOptions(@Parameter("json") Object json) {
+        HikerHost.UiBridge ui = HikerHost.ui();
+        if (ui == null) {
+            HikerLog.w("showSelectOptions：宿主未接界面桥，已忽略");
+            return;
+        }
+        String value = getString(json);
+        if (StringUtil.isEmpty(value)) {
+            HikerLog.w("showSelectOptions：参数为空，已忽略");
+            return;
+        }
+        HikerLog.d("showSelectOptions %s", preview(value));
+        ui.selectOptions(value);
+    }
+
+    @JSAnnotation(returnType = ReturnType.VOID)
+    public void confirm(@Parameter("json") Object json) {
+        HikerHost.UiBridge ui = HikerHost.ui();
+        if (ui == null) {
+            HikerLog.w("confirm：宿主未接界面桥，已忽略");
+            return;
+        }
+        String value = getString(json);
+        if (StringUtil.isEmpty(value)) {
+            HikerLog.w("confirm：参数为空，已忽略");
+            return;
+        }
+        HikerLog.d("confirm %s", preview(value));
+        ui.confirm(value);
+    }
+
+    /**
+     * 手册：确认框/选择框里的回调代码「无法直接引用当前 js 内的变量和方法」，要用新作用域跑；
+     * 跑出来的字符串通常是 hiker 动作链接（如 toast://），交给宿主执行。
+     */
+    public void runCallbackJs(String code, Object input) {
+        if (StringUtil.isEmpty(code)) return;
+        String js = input == null ? code : "var input = " + JSON.toJSONString(input) + ";\n" + code;
+        String result;
+        try {
+            result = evalJS(js, "");
+        } catch (Throwable e) {
+            HikerLog.w("回调 js 执行失败：%s", describeError(e));
+            return;
+        }
+        if (StringUtil.isEmpty(result) || "undefined".equals(result)) return;
+        runAction(result);
+    }
+
+    /** 执行 hiker 动作链接（toast:// / copy:// / share:// / refreshPage 等），由宿主分发。 */
+    public boolean runAction(String url) {
+        HikerHost.UiBridge ui = HikerHost.ui();
+        if (ui == null || StringUtil.isEmpty(url)) return false;
+        HikerLog.d("runAction url=%s", url);
+        return ui.runAction(url);
     }
 
     public enum ReturnType {

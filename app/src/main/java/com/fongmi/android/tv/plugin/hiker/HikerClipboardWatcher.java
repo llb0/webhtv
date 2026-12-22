@@ -28,6 +28,8 @@ public final class HikerClipboardWatcher {
 
     private static final String TAG = "hiker";
     private static final String KEY_HANDLED = "hiker_clip_handled";
+    /** 等窗口拿到焦点再读剪贴板（Android 10+ 的读取前提）。 */
+    private static final long CLIPBOARD_DELAY_MS = 600L;
 
     private static long lastCheckAt;
     private static boolean prompting;
@@ -37,17 +39,31 @@ public final class HikerClipboardWatcher {
 
     /** 在 Activity 的 onResume 里调用；没有剪贴板权限/内容也会安全返回。 */
     public static void check(Activity activity) {
+        if (activity == null || activity.isFinishing() || !Setting.isHikerSitesEnabled()) return;
+        long now = System.currentTimeMillis();
+        if (now - lastCheckAt < 800) return;
+        lastCheckAt = now;
+        // Android 10 起只允许「拥有窗口焦点」的应用读剪贴板，onResume 阶段读到的常常是空，
+        // 所以等这一帧窗口真正拿到焦点后再读（海阔也是回到前台稍后才问）。
+        android.view.View decor = activity.getWindow() == null ? null : activity.getWindow().getDecorView();
+        if (decor == null) return;
+        decor.postDelayed(() -> inspect(activity), CLIPBOARD_DELAY_MS);
+    }
+
+    private static void inspect(Activity activity) {
         if (prompting) return;
         try {
-            if (activity == null || activity.isFinishing() || !Setting.isHikerSitesEnabled()) return;
-            long now = System.currentTimeMillis();
-            if (now - lastCheckAt < 800) return;
-            lastCheckAt = now;
+            if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+            if (!Setting.isHikerSitesEnabled()) return;
             String text = clipboard(activity);
             String title = HikerSiteStore.clipboardRuleTitle(text);
+            SpiderDebug.log(TAG, "clipboard check len=%d title=%s", text.length(), title);
             if (TextUtils.isEmpty(title)) return;
             String mark = title + "#" + text.trim().hashCode();
-            if (mark.equals(Prefers.getString(KEY_HANDLED))) return;
+            if (mark.equals(Prefers.getString(KEY_HANDLED))) {
+                SpiderDebug.log(TAG, "clipboard skip handled title=%s", title);
+                return;
+            }
             if (HikerSiteStore.isImported(text)) {
                 // 已经导入过、内容也没变，直接把这条记下，以后不再打扰
                 Prefers.put(KEY_HANDLED, mark);
@@ -61,8 +77,11 @@ public final class HikerClipboardWatcher {
                     .setPositiveButton(R.string.hiker_clipboard_import, (d, w) -> importNow(activity, text, mark))
                     .setNegativeButton(R.string.dialog_negative, (d, w) -> Prefers.put(KEY_HANDLED, mark))
                     .create();
+            // 取消、点外部、被系统收回都要复位，否则一次异常会让整个进程再也不提示
             dialog.setOnDismissListener(d -> prompting = false);
+            dialog.setOnCancelListener(d -> prompting = false);
             dialog.show();
+            SpiderDebug.log(TAG, "clipboard prompt title=%s", title);
         } catch (Throwable e) {
             prompting = false;
             SpiderDebug.log(TAG, "clipboard check failed: %s", e.getMessage());
@@ -70,9 +89,11 @@ public final class HikerClipboardWatcher {
     }
 
     private static void importNow(Activity activity, String text, String mark) {
-        Prefers.put(KEY_HANDLED, mark);
         try {
             java.util.List<String> ids = HikerSiteStore.importText(text);
+            // 只有真的导进来了才记 mark：导入失败（网络、口令不完整）下次还得再问一遍
+            Prefers.put(KEY_HANDLED, mark);
+            SpiderDebug.log(TAG, "clipboard import ok count=%d", ids.size());
             VodConfig.refreshHikerSites();
             Notify.show(String.format(activity.getString(R.string.hiker_import_done), ids.size()));
         } catch (Throwable e) {

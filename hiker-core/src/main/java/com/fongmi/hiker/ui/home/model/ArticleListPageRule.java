@@ -16,8 +16,12 @@ public class ArticleListPageRule implements Serializable {
     private String url;
     @JSONField(name = "col_type")
     private String col_type;
-    @JSONField(name = "find_rule")
+    /** 海阔导出的 pages 表里键名是 {@code rule}（不是 find_rule），这里按原样对齐。 */
+    @JSONField(name = "rule")
     private String rule;
+    /** 少数历史包里写成 find_rule，留一个备字段兜底。 */
+    @JSONField(name = "find_rule")
+    private String find_rule;
     @JSONField(name = "preRule")
     private String preRule;
     @JSONField(name = "detail_find_rule")
@@ -37,7 +41,10 @@ public class ArticleListPageRule implements Serializable {
     public void setUrl(String url) { this.url = url; }
     public String getCol_type() { return col_type; }
     public void setCol_type(String col_type) { this.col_type = col_type; }
-    public String getRule() { return rule; }
+    public String getRule() {
+        if (rule != null && rule.length() > 0) return rule;
+        return find_rule;
+    }
     public void setRule(String rule) { this.rule = rule; }
     public String getPreRule() { return preRule; }
     public void setPreRule(String preRule) { this.preRule = preRule; }

@@ -293,7 +293,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.textfield.TextInputEditText;
 import com.google.android.material.textfield.TextInputLayout;
 
-public class VideoActivity extends PlaybackActivity implements CustomKeyDownVod.Listener, TrackDialog.Listener, ArrayAdapter.OnClickListener, FlagAdapter.OnClickListener, EpisodeAdapter.OnClickListener, QualityAdapter.OnClickListener, QuickAdapter.OnClickListener, ParseAdapter.OnClickListener, Clock.Callback, SubtitlePlaybackSession.Host, com.fongmi.android.tv.ui.host.TmdbDetailHost, ControlDialog.Listener, DanmakuDialog.Host, CastDialog.Listener, com.fongmi.android.tv.ui.novel.NovelReaderHost {
+public class VideoActivity extends PlaybackActivity implements com.fongmi.android.tv.plugin.hiker.HikerPlay.Refresher, CustomKeyDownVod.Listener, TrackDialog.Listener, ArrayAdapter.OnClickListener, FlagAdapter.OnClickListener, EpisodeAdapter.OnClickListener, QualityAdapter.OnClickListener, QuickAdapter.OnClickListener, ParseAdapter.OnClickListener, Clock.Callback, SubtitlePlaybackSession.Host, com.fongmi.android.tv.ui.host.TmdbDetailHost, ControlDialog.Listener, DanmakuDialog.Host, CastDialog.Listener, com.fongmi.android.tv.ui.novel.NovelReaderHost {
     /**
      * 用户拖拽 seek 时加载圈的最小可见时长。
      *
@@ -5616,6 +5616,8 @@ private boolean runtimeHasSourceBundle;
 
     @Override
     protected void onResume() {
+        // 规则 refreshVideoUrl 需要找到「当前正在播的页面」，进前台即挂上、销毁即摘掉
+        com.fongmi.android.tv.plugin.hiker.HikerPlay.attach(this);
         super.onResume();
         if(isTmdbSourceEnabled() && mTmdbUIAdapter!=null)mTmdbUIAdapter.refreshManualEpisodeMatches();
         syncPicturePositionFromViewer();
@@ -11786,8 +11788,63 @@ private boolean runtimeHasSourceBundle;
         super.onPause();
     }
 
+    /* ---------------- 海阔规则：refreshVideoUrl ---------------- */
+
+    /**
+     * 手册 {@code refreshVideoUrl(url, reset)}：把「当前这一集」换成规则给的新地址继续播。
+     *
+     * <p>落到 {@code PlayerManager.refreshPlaybackResult}：沿用换线路/换内核那段「重建引擎、
+     * 恢复位置」的机制，但不动内核选择与解码开关。不重新解析详情、不切集、不改标题；
+     * {@code reset=true} 才从 0 开始。
+     * 规则地址里带的 {@code @headers=} 已在引擎侧剥进 headers，这里合并进 Result 头。
+     */
+    @Override
+    public boolean refreshPlayUrl(String url, java.util.Map<String, String> headers, boolean reset) {
+        if (android.text.TextUtils.isEmpty(url)) return false;
+        if (player() == null) {
+            com.github.catvod.crawler.SpiderDebug.log("hiker", "refreshVideoUrl 当前没有播放器，已忽略 url=%s", url);
+            return false;
+        }
+        final String target = url;
+        final java.util.Map<String, String> extra = headers == null
+                ? new java.util.LinkedHashMap<>() : new java.util.LinkedHashMap<>(headers);
+        final boolean fromStart = reset;
+        // 播放实例、选集状态、进度都只在主线程读，避免规则线程读到半更新的状态
+        com.fongmi.android.tv.App.post(() -> {
+            try {
+                PlayerManager manager = player();
+                com.fongmi.android.tv.bean.Flag flag = getFlag();
+                com.fongmi.android.tv.bean.Episode episode = getEpisode();
+                if (manager == null || flag == null || episode == null) {
+                    com.github.catvod.crawler.SpiderDebug.log("hiker", "refreshVideoUrl 当前没有在播的一集，已忽略 url=%s", target);
+                    return;
+                }
+                long position = fromStart ? 0 : manager.getPosition();
+                float speed = manager.getSpeed();
+                boolean repeat = manager.isRepeatOne();
+                java.util.Map<String, String> merged = new java.util.LinkedHashMap<>();
+                java.util.Map<String, String> current = manager.getHeaders();
+                if (current != null) merged.putAll(current);
+                merged.putAll(extra);
+                com.fongmi.android.tv.bean.Result result = new com.fongmi.android.tv.bean.Result();
+                result.setUrl(target);
+                result.setHeader(merged);
+                com.github.catvod.crawler.SpiderDebug.log("hiker",
+                        "refreshVideoUrl key=%s url=%s headers=%d reset=%s position=%d",
+                        getKey(), target, merged.size(), String.valueOf(fromStart), position);
+                manager.refreshPlaybackResult(result, activePlaybackKey(), buildMetadata(), isUseParse(),
+                        position, speed, repeat);
+            } catch (Throwable e) {
+                com.github.catvod.crawler.SpiderDebug.log("hiker", "refreshVideoUrl 播放器接管失败 url=%s err=%s\n%s",
+                        target, e.toString(), android.util.Log.getStackTraceString(e));
+            }
+        });
+        return true;
+    }
+
     @Override
     protected void onDestroy() {
+        com.fongmi.android.tv.plugin.hiker.HikerPlay.detach(this);
         TrickplayStore.stopBackground();
         closeMetadataSession();
         invalidateShortDramaQueue("destroy");

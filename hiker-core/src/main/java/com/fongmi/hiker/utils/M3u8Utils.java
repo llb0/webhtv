@@ -68,6 +68,61 @@ public final class M3u8Utils {
         return "file://" + filePath;
     }
 
+    /**
+     * 手册「移除M3U8广告片段」：缓存到本地后清掉 #EXT-X-DISCONTINUITY 附近的疑似广告分片。
+     *
+     * <p>广告插入的标准形态是「#EXT-X-DISCONTINUITY + 若干广告分片 + #EXT-X-DISCONTINUITY」，
+     * 所以这里把连续两个 discontinuity 标签之间的分片整段删掉，并去掉这两个标签；
+     * 只有一个标签（源站切片本身不连续）时只去标签、保留分片，不误删正片。
+     */
+    public static String clearAd(String url, Object options, String fileName) {
+        if (isNotM3u8(url)) return url;
+        String local = downloadM3u8(url, fileName, options, null);
+        if (local == null || !local.startsWith("file://")) {
+            HikerLog.w("clearM3u8Ad 缓存失败，原样返回：%s", url);
+            return url;
+        }
+        String path = local.substring("file://".length());
+        String content;
+        try {
+            content = FileUtil.fileToString(path);
+        } catch (Throwable e) {
+            HikerLog.w("clearM3u8Ad 读本地文件失败 %s：%s", path, e.getMessage());
+            return url;
+        }
+        String[] lines = content == null ? new String[0] : content.split("\n");
+        java.util.List<String> out = new ArrayList<>();
+        int removed = 0;
+        int i = 0;
+        while (i < lines.length) {
+            String line = lines[i];
+            if (!line.startsWith("#EXT-X-DISCONTINUITY")) {
+                out.add(line);
+                i++;
+                continue;
+            }
+            // 找这一段的结束：下一个 discontinuity 标签
+            int j = i + 1;
+            while (j < lines.length && !lines[j].startsWith("#EXT-X-DISCONTINUITY")) j++;
+            if (j < lines.length) {
+                // 两个标签之间的分片当作广告整段丢弃（含两个标签）
+                removed += j - i - 1;
+                i = j + 1;
+            } else {
+                // 只有一个标签：只去标签，保留后面的分片
+                i = i + 1;
+            }
+        }
+        try {
+            FileUtil.stringToFile(String.join("\n", out), path);
+        } catch (Throwable e) {
+            HikerLog.w("clearM3u8Ad 写回本地文件失败 %s：%s", path, e.getMessage());
+            return "file://" + path;
+        }
+        HikerLog.d("clearM3u8Ad path=%s removedSegments=%d", path, removed);
+        return "file://" + path;
+    }
+
     /** $.fixM3u8(url, content)：只做地址修正，不落盘、不重下。 */
     public static String fixPath(String content, String url) {
         if (StringUtil.isEmpty(content)) return "";

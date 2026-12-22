@@ -88,6 +88,100 @@ public final class HikerHost {
         rules = bridge;
     }
 
+    /**
+     * 宿主 WebView 能力桥：hiker-core 在独立模块，不能反向依赖 app 里的 WebView 实现，
+     * 所以 fetchCodeByWebView / executeWebRule 通过这个接口转到宿主。
+     */
+    public interface WebBridge {
+        /** 加载页面取源码；blockRules 是加载过程中要拦截的链接片段，checkJs 非空时只有它返回非空才取源码。 */
+        String html(String url, java.util.Map<String, String> headers, java.util.List<String> blockRules, long timeoutMs, String checkJs);
+
+        /** 加载页面后反复执行 js，直到返回非空（hiker 的 executeWebRule）。 */
+        String eval(String url, java.util.Map<String, String> headers, java.util.List<String> blockRules, long timeoutMs, String js, long intervalMs);
+    }
+
+    /** 宿主本地代理桥：startProxyServer 生成的地址必须由宿主真实监听，所以基地址来自宿主。 */
+    /**
+     * 规则要界面能力的地方：确认框、下拉选择、二维码、扫码，以及 hiker 的动作链接（toast:// 等）。
+     * 都由宿主在自己线程/自己的 Activity 上实现，引擎只转交参数。
+     */
+    public interface UiBridge {
+        /** 手册 confirm({title,content,confirm,cancel})：两个回调都是 js 字符串。 */
+        void confirm(String json);
+
+        /** 手册 showSelectOptions({title,options,col,js})。 */
+        void selectOptions(String json);
+
+        /** 手册 createQRCode(text, showInput)。 */
+        void qrCode(String text, boolean showInput);
+
+        /** 手册 startQRScanPage()。 */
+        void scanPage();
+
+        /** 执行一条动作链接（toast:// / copy:// / share:// / refreshPage …），返回是否已处理。 */
+        boolean runAction(String url);
+    }
+
+    public interface ProxyBridge {
+        /** 返回代理服务基地址，形如 http://127.0.0.1:9978/hiker/m3u8（宿主服务未起来时返回空串）。 */
+        String base();
+    }
+
+    private static volatile WebBridge web;
+    private static volatile ProxyBridge proxy;
+
+    public static void setWebBridge(WebBridge bridge) {
+        web = bridge;
+    }
+
+    public static void setProxyBridge(ProxyBridge bridge) {
+        proxy = bridge;
+    }
+
+    private static volatile UiBridge ui;
+    private static volatile PlayBridge play;
+
+    /**
+     * 播放桥：手册 {@code refreshVideoUrl(url, reset)} —— 规则自己算出新地址后，
+     * 让宿主把「当前这一集」换成新地址继续播，而不是重新解析整页。
+     *
+     * <p>宿主实现见 app 侧 {@code HikerPlay}：两端播放页复用已有的「换 Result 保进度」链路，
+     * {@code reset=false} 时保持播放位置。
+     */
+    public interface PlayBridge {
+        /**
+         * @param url     新的播放地址（已剥掉 {@code @headers=} 等后缀）
+         * @param headers 地址自带的请求头（规则写 {@code @headers={…}} 时非空）
+         * @param reset   手册语义：{@code true} 从 0 重播，{@code false} 保持当前进度
+         * @return 是否已接管；false 表示当前没有可接管的播放
+         */
+        boolean refresh(String url, java.util.Map<String, String> headers, boolean reset);
+    }
+
+    public static void setPlayBridge(PlayBridge bridge) {
+        play = bridge;
+    }
+
+    public static PlayBridge play() {
+        return play;
+    }
+
+    public static void setUiBridge(UiBridge bridge) {
+        ui = bridge;
+    }
+
+    public static UiBridge ui() {
+        return ui;
+    }
+
+    public static WebBridge web() {
+        return web;
+    }
+
+    public static ProxyBridge proxy() {
+        return proxy;
+    }
+
     public static ItemBridge items() {
         return items;
     }
@@ -97,23 +191,35 @@ public final class HikerHost {
     }
 
     public static void loading(boolean show, String text) {
-        if (sink == null) log("loading", "show=%s text=%s", show, text);
+        if (sink == null) {
+            log("loading", "show=%s text=%s", show, text);
+            return;
+        }
         sink.loading(show, text);
     }
 
     public static void copy(String text) {
         if (TextUtils.isEmpty(text)) return;
-        if (sink == null) log("copy", "len=%d", text.length());
+        if (sink == null) {
+            log("copy", "len=%d", text.length());
+            return;
+        }
         sink.copy(text);
     }
 
     public static void pageMeta(String type, String value) {
-        if (sink == null) log("pageMeta", "%s=%s", type, value);
+        if (sink == null) {
+            log("pageMeta", "%s=%s", type, value);
+            return;
+        }
         sink.pageMeta(type, value);
     }
 
     public static void ui(String action, String value) {
-        if (sink == null) log("ui", "%s=%s", action, value);
+        if (sink == null) {
+            log("ui", "%s=%s", action, value);
+            return;
+        }
         sink.ui(action, value);
     }
 
