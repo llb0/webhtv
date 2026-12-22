@@ -9,6 +9,9 @@ public class ArticleListPageRule implements Serializable {
 
     @JSONField(name = "title")
     private String title;
+    /** 页面表里的 path，就是 hiker 用来命中 {@code hiker://page/<path>} 的键。 */
+    @JSONField(name = "path")
+    private String path;
     @JSONField(name = "url")
     private String url;
     @JSONField(name = "col_type")
@@ -26,6 +29,8 @@ public class ArticleListPageRule implements Serializable {
     private String parentRule;
     private String params;
 
+    public String getPath() { return path; }
+    public void setPath(String path) { this.path = path; }
     public String getTitle() { return title; }
     public void setTitle(String title) { this.title = title; }
     public String getUrl() { return url; }
