@@ -1248,7 +1248,60 @@ public class JSEngine {
         throw new Exception("「" + ruleTitle + "」里没有 page「" + path + "」");
     }
 
+    /** 从当前规则的 pages 表按 path 取页面规则，拼成 hiker 的 ArticleListPageRule JSON。 */
+    private String pageRuleJson(Object rule, String path) {
+        try {
+            int index = path.indexOf('?');
+            if (index >= 0) path = path.substring(0, index);
+            index = path.indexOf(';');
+            if (index >= 0) path = path.substring(0, index);
+            JSONObject object;
+            if (rule instanceof JSONObject) {
+                object = (JSONObject) rule;
+            } else if (rule instanceof ArticleListRule) {
+                object = JSON.parseObject(JSON.toJSONString(rule));
+            } else if (rule instanceof String) {
+                object = JSON.parseObject((String) rule);
+            } else if (rule instanceof Map) {
+                object = new JSONObject((Map) rule);
+            } else if (rule instanceof JSONArray && !((JSONArray) rule).isEmpty()) {
+                object = JSON.parseObject(JSON.toJSONString(((JSONArray) rule).get(0)));
+            } else {
+                HikerLog.w("hiker://page 取不到所属规则，url path=%s", path);
+                return "";
+            }
+            JSONArray pages = object.getJSONArray("pages");
+            if (pages == null) {
+                HikerLog.w("规则没有 pages 表，无法取页面 path=%s", path);
+                return "";
+            }
+            for (int i = 0; i < pages.size(); i++) {
+                JSONObject page = pages.getJSONObject(i);
+                if (page == null) continue;
+                if (path.equals(page.getString("path"))) {
+                    JSONObject result = new JSONObject();
+                    result.put("rule", page.getString("rule"));
+                    result.put("name", page.getString("name"));
+                    result.put("path", page.getString("path"));
+                    result.put("col_type", page.getString("col_type"));
+                    result.put("preRule", page.getString("preRule"));
+                    HikerLog.d("hiker://page 命中 path=%s len=%d", path, page.getString("rule") == null ? 0 : page.getString("rule").length());
+                    return result.toJSONString();
+                }
+            }
+            HikerLog.w("规则里没有 page：path=%s", path);
+        } catch (Throwable e) {
+            HikerLog.e(e, "hiker://page 解析失败 path=%s", path);
+        }
+        return "";
+    }
+
     private Object fetchByHiker(String url, Object rule, boolean toHex) {
+        if (url.startsWith("hiker://page/")) {
+            // 对应 hiker PageParser.parsePageRule：页面规则以 JSON 返回（{rule, name, path, col_type}），
+            // 规则里普遍写 JSON.parse(fetch('hiker://page/xx')).rule，返回裸代码会直接抛 JSON 解析错误。
+            return pageRuleJson(rule, url.substring("hiker://page/".length()));
+        }
         if (url.startsWith("hiker://files/") || url.startsWith("file://")) {
             String filePath = getFilePath(url);
             File file = new File(filePath);

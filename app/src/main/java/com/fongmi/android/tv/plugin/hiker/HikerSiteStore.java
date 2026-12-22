@@ -228,6 +228,104 @@ public final class HikerSiteStore {
         return importAny(text, depth + 1);
     }
 
+    /**
+     * 剪贴板/分享文本里如果确实是海阔小程序口令，返回它要导入的规则 JSON，否则返回 null。
+     * 只做「认出来」不做任何写盘或网络动作：home_rule_url 这种要先联网的也先当普通规则，
+     * 等用户点了导入再走完整流程。
+     */
+    public static JSONObject clipboardRule(String text) {
+        String body = normalize(text);
+        if (TextUtils.isEmpty(body) || body.length() > 512 * 1024) return null;
+        try {
+            if (body.startsWith("rule://")) body = body.substring("rule://".length()).trim();
+            String[] parts = body.split(MARK, -1);
+            String payload = body;
+            int typeIndex = -1;
+            if (parts.length >= 3) {
+                if (isRuleType(parts[1].trim())) typeIndex = 1;
+                else {
+                    for (int i = 1; i < parts.length - 1; i++) {
+                        if (isRuleType(parts[i].trim())) {
+                            typeIndex = i;
+                            break;
+                        }
+                    }
+                }
+            }
+            // 没有 ￥ 段、也不是纯 JSON/base64 的文本，一律当普通文字，不打扰用户
+            if (typeIndex < 0 && !body.startsWith("{") && !body.startsWith("base64://")) return null;
+            if (typeIndex >= 0) payload = join(parts, typeIndex + 1);
+            payload = stripMark(payload).trim();
+            if (payload.startsWith("base64://")) payload = decodeBase64Rule(payload).trim();
+            if (!payload.startsWith("{")) return null;
+            JSONObject json = new JSONObject(payload);
+            return isRule(json) ? json : null;
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    public static String clipboardRuleTitle(String text) {
+        JSONObject json = clipboardRule(text);
+        if (json == null) return null;
+        String title = json.optString("title").trim();
+        return TextUtils.isEmpty(title) ? null : title;
+    }
+
+    /**
+     * 这条口令是不是已经导入过（同标题且 url / find_rule / pages 完全一样）。
+     * 只是内容相同就不重复提示；规则真升级过（这三处有变化）仍会提示，方便覆盖导入。
+     */
+    public static boolean isImported(String text) {
+        JSONObject json = clipboardRule(text);
+        if (json == null) return false;
+        String title = json.optString("title").trim();
+        if (TextUtils.isEmpty(title)) return false;
+        File[] dirs = root().listFiles(File::isDirectory);
+        if (dirs == null) return false;
+        for (File dir : dirs) {
+            File file = new File(dir, "rule.json");
+            String raw = readFileQuietly(file);
+            // 先按原文粗筛标题，避免每条规则都完整解析（站点多时 onResume 会被拖慢）
+            if (TextUtils.isEmpty(raw) || !raw.contains(title)) continue;
+            JSONObject saved = readJson(file);
+            if (saved == null) continue;
+            if (!title.equals(saved.optString("title").trim())) continue;
+            if (same(json.optString("url"), saved.optString("url"))
+                    && same(json.optString("find_rule"), saved.optString("find_rule"))
+                    && same(json.optString("pages"), saved.optString("pages"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String readFileQuietly(File file) {
+        try {
+            if (file == null || !file.exists()) return "";
+            return new String(java.nio.file.Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
+    /** 按标题找已导入的规则（hiker 的跨小程序跳转 hiker://page/xx?rule=标题 会用到）。 */
+    public static JSONObject ruleByTitle(String title) {
+        if (TextUtils.isEmpty(title)) return null;
+        File[] dirs = root().listFiles(File::isDirectory);
+        if (dirs == null) return null;
+        for (File dir : dirs) {
+            JSONObject saved = readJson(new File(dir, "rule.json"));
+            if (saved == null) continue;
+            if (title.equals(saved.optString("title").trim())) return saved;
+        }
+        return null;
+    }
+
+    private static boolean same(String a, String b) {
+        return normalize(a).equals(normalize(b));
+    }
+
     private static boolean isRule(JSONObject json) {
         return json != null && (!TextUtils.isEmpty(json.optString("url")) || !TextUtils.isEmpty(json.optString("find_rule")));
     }

@@ -17,11 +17,10 @@ import com.fongmi.android.tv.utils.Notify;
 import com.github.catvod.crawler.SpiderDebug;
 
 import java.io.File;
-import java.util.ArrayList;
-import java.util.List;
 
 /**
- * 海阔小程序导入入口（文件 / 明文口令 / 云剪贴板），以及已导入规则的管理（删除）。
+ * 海阔小程序导入入口（文件 / 明文口令 / 云剪贴板）。删除统一走站点管理对话框
+ * （与文件源、iDuanJu 插件站点同一套删除入口，见 SiteDialog）。
  *
  * <p>三种导入最终都落到 {@link HikerSiteStore} 的同一套目录结构：
  * 文件（json/txt/zip 小程序包）、口令文本（rule://… 或 ￥home_rule￥…￥）、
@@ -43,8 +42,7 @@ public final class HikerImportDialog {
         String[] entries = {
                 activity.getString(R.string.hiker_import_file),
                 activity.getString(R.string.hiker_import_paste),
-                activity.getString(R.string.hiker_import_clipboard),
-                activity.getString(R.string.hiker_import_manage)
+                activity.getString(R.string.hiker_import_clipboard)
         };
         new WebHtvAlertDialogBuilder(activity)
                 .setTitle(R.string.hiker_import_title)
@@ -56,11 +54,8 @@ public final class HikerImportDialog {
                         case 1:
                             pasteText(activity, callback);
                             break;
-                        case 2:
-                            fromClipboard(activity, callback);
-                            break;
                         default:
-                            manage(activity, callback);
+                            fromClipboard(activity, callback);
                     }
                 })
                 .setNegativeButton(R.string.dialog_negative, null)
@@ -75,7 +70,7 @@ public final class HikerImportDialog {
             try {
                 int count = HikerSiteStore.importFile(new File(path));
                 Notify.show(String.format(activity.getString(R.string.hiker_import_done), count));
-                if (callback != null) callback.onChanged();
+                afterChange(callback);
             } catch (Throwable e) {
                 SpiderDebug.log(TAG, "import file fail path=%s msg=%s", path, e.getMessage());
                 Notify.show(activity.getString(R.string.hiker_import_failed) + "：" + e.getMessage());
@@ -117,48 +112,11 @@ public final class HikerImportDialog {
             String id = HikerSiteStore.importText(text);
             SpiderDebug.log(TAG, "import text ok id=%s", id);
             Notify.show(String.format(activity.getString(R.string.hiker_import_done), 1));
-            if (callback != null) callback.onChanged();
+            afterChange(callback);
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "import text fail msg=%s", e.getMessage());
             Notify.show(activity.getString(R.string.hiker_import_failed) + "：" + e.getMessage());
         }
-    }
-
-    /** 已导入规则：点条目标题删除该规则（含它的 js 插件目录）。 */
-    private static void manage(Activity activity, Callback callback) {
-        List<File> dirs = new ArrayList<>();
-        File root = HikerSiteStore.root();
-        File[] files = root.listFiles(File::isDirectory);
-        if (files != null) for (File dir : files) if (new File(dir, "rule.json").exists()) dirs.add(dir);
-        SpiderDebug.log(TAG, "manage list count=%d", dirs.size());
-        if (dirs.isEmpty()) {
-            Notify.show(R.string.hiker_import_none);
-            return;
-        }
-        String[] names = new String[dirs.size()];
-        for (int i = 0; i < dirs.size(); i++) {
-            String title = HikerSiteStore.rule(dirs.get(i).getName()).optString("title");
-            names[i] = TextUtils.isEmpty(title) ? dirs.get(i).getName() : title;
-        }
-        new WebHtvAlertDialogBuilder(activity)
-                .setTitle(R.string.hiker_import_manage)
-                .setItems(names, (dialog, which) -> confirmDelete(activity, dirs.get(which).getName(), names[which], callback))
-                .setNegativeButton(R.string.dialog_negative, null)
-                .show();
-    }
-
-    private static void confirmDelete(Activity activity, String id, String title, Callback callback) {
-        new WebHtvAlertDialogBuilder(activity)
-                .setTitle(R.string.hiker_import_delete_title)
-                .setMessage(String.format(activity.getString(R.string.hiker_import_delete_message), title))
-                .setPositiveButton(R.string.dialog_positive, (dialog, which) -> {
-                    HikerSiteStore.delete(id);
-                    SpiderDebug.log(TAG, "delete id=%s", id);
-                    Notify.show(String.format(activity.getString(R.string.hiker_import_deleted), title));
-                    if (callback != null) callback.onChanged();
-                })
-                .setNegativeButton(R.string.dialog_negative, null)
-                .show();
     }
 
     private static String clipboardText(Context context) {

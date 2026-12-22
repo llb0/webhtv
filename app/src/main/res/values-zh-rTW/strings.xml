@@ -3572,4 +3572,7 @@
 <string name="hiker_import_delete_message">確定刪除「%1$s」？它的 JS 外掛會一起刪掉，此操作不可恢復。</string>
 <string name="hiker_import_deleted">已刪除「%1$s」</string>
 <string name="hiker_import_count">已匯入 %1$d 條</string>
+<string name="hiker_clipboard_title">偵測到海闊小程式</string>
+<string name="hiker_clipboard_message">剪貼簿裡有「%1$s」，要現在匯入嗎？</string>
+<string name="hiker_clipboard_import">匯入</string>
 </resources>

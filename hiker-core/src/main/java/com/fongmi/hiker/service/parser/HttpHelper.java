@@ -38,7 +38,12 @@ public class HttpHelper {
 
     public static final ThreadLocal<Map<String, Object>> threadMap = new ThreadLocal<>();
 
-    private static final long DEFAULT_TIMEOUT_SECONDS = 10;
+    /**
+     * 与 webhtv 自身的网络超时统一（catvod 的 {@code OkHttp.TIMEOUT} 是 30s）。
+     * 海阔原实现是 okgo 默认 10s，跨境/弱网源上 10s 常常连不上（api.hclyz.com 就报过
+     * 连接 10s 超时），跟着 webhtv 走 30s，规则里显式写了 {@code timeout} 的仍按规则的来。
+     */
+    private static final long DEFAULT_TIMEOUT_SECONDS = 30;
     private static volatile OkHttpClient redirectClient;
     private static volatile OkHttpClient noRedirectClient;
 
@@ -164,32 +169,53 @@ public class HttpHelper {
             builder.method(method == null ? "GET" : method.toUpperCase(), requestBody);
 
             OkHttpClient client = client(followRedirect && redirect, timeout);
-            try (Response response = client.newCall(builder.build()).execute()) {
-                FetchResponse fetchResponse = new FetchResponse();
-                fetchResponse.realUrl = response.request().url().toString();
-                fetchResponse.statusCode = response.code();
-                fetchResponse.headers = response.headers().toMultimap();
-                boolean blocked = false;
-                if (headersInterceptor != null) blocked = !headersInterceptor.intercept(fetchResponse.headers);
-                if (!onlyHeaders && !blocked) {
-                    ResponseBody responseBody = response.body();
-                    if (responseBody != null) {
-                        byte[] bytes = responseBody.bytes();
-                        fetchResponse.fetchResult = toHex ? bytesToHex(bytes) : decode(bytes, charset);
+            Request request = builder.build();
+            // 海阔原实现是 10s 超时 + 不重试（okgo retryCount(0)）。实测弱网/跨境源经常第一次
+            // 卡在 TCP 连接超时、再点一次就好，所以只对无副作用的 GET 多发一次，POST/PUT 不动。
+            boolean retryable = !("POST".equalsIgnoreCase(method) || "PUT".equalsIgnoreCase(method));
+            int attempts = retryable ? 2 : 1;
+            IOException lastError = null;
+            for (int attempt = 1; attempt <= attempts; attempt++) {
+                try (Response response = client.newCall(request).execute()) {
+                    FetchResponse fetchResponse = new FetchResponse();
+                    fetchResponse.realUrl = response.request().url().toString();
+                    fetchResponse.statusCode = response.code();
+                    fetchResponse.headers = response.headers().toMultimap();
+                    boolean blocked = false;
+                    if (headersInterceptor != null) blocked = !headersInterceptor.intercept(fetchResponse.headers);
+                    if (!onlyHeaders && !blocked) {
+                        ResponseBody responseBody = response.body();
+                        if (responseBody != null) {
+                            byte[] bytes = responseBody.bytes();
+                            fetchResponse.fetchResult = toHex ? bytesToHex(bytes) : decode(bytes, charset);
+                        }
+                    }
+                    if (withHeaders || withStatusCode) {
+                        JSONObject json = new JSONObject();
+                        json.put("body", fetchResponse.fetchResult);
+                        json.put("headers", fetchResponse.headers);
+                        json.put("url", fetchResponse.realUrl);
+                        json.put("statusCode", fetchResponse.statusCode);
+                        json.put("error", fetchResponse.error);
+                        return json.toJSONString();
+                    }
+                    HikerLog.d("fetch 用时 %dms：%s", System.currentTimeMillis() - start, url);
+                    return fetchResponse.fetchResult == null ? "" : fetchResponse.fetchResult;
+                } catch (IOException e) {
+                    lastError = e;
+                    if (attempt < attempts) {
+                        HikerLog.w("fetch 连接失败，重试 1 次：%s %s", url, String.valueOf(e.getMessage()));
+                        try {
+                            Thread.sleep(300);
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
                     }
                 }
-                if (withHeaders || withStatusCode) {
-                    JSONObject json = new JSONObject();
-                    json.put("body", fetchResponse.fetchResult);
-                    json.put("headers", fetchResponse.headers);
-                    json.put("url", fetchResponse.realUrl);
-                    json.put("statusCode", fetchResponse.statusCode);
-                    json.put("error", fetchResponse.error);
-                    return json.toJSONString();
-                }
-                HikerLog.d("fetch 用时 %dms：%s", System.currentTimeMillis() - start, url);
-                return fetchResponse.fetchResult == null ? "" : fetchResponse.fetchResult;
             }
+            HikerLog.e(lastError, "fetch failed url=%s", url);
+            return "";
         } catch (Throwable e) {
             HikerLog.e(e);
             return "";

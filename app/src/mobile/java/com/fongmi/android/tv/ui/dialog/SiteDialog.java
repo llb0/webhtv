@@ -327,6 +327,10 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
     }
 
     private void deleteFileSite(int position, Site item) {
+        if (item.isHikerSite()) {
+            deleteHikerSite(position, item);
+            return;
+        }
         if (item.isIdjPlugin()) {
             deleteIdjSite(position, item);
             return;
@@ -368,6 +372,20 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         if (!siteList.isEmpty()) siteList.remove(item);
         Toast.makeText(requireActivity(), getString(R.string.setting_site_delete_done, item.getName()), Toast.LENGTH_SHORT).show();
         if (adapter != null) adapter.removeSite(item);
+    }
+
+    /** 海阔小程序：删掉 tvbox/hiker/&lt;id&gt; 整个目录，再按目录重算站点列表（不用重启）。 */
+    private void deleteHikerSite(int position, Site item) {
+        String id = item.getHikerSiteId();
+        boolean deleted = !TextUtils.isEmpty(id)
+                && com.fongmi.android.tv.plugin.hiker.HikerSiteStore.delete(id);
+        if (!deleted) {
+            Toast.makeText(requireActivity(), R.string.setting_site_delete_failed, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        com.fongmi.android.tv.api.config.VodConfig.refreshHikerSites();
+        if (adapter != null) adapter.removeSite(item);
+        Toast.makeText(requireActivity(), getString(R.string.setting_site_delete_done, item.getName()), Toast.LENGTH_SHORT).show();
     }
 
     private void deleteIdjSite(int position, Site item) {

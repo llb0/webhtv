@@ -6,7 +6,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * 照搬 hiker 的 HttpParser（只保留阶段1 用到的两个方法：首页地址还原、query 参数解析）。
+ * 照搬 hiker 的 HttpParser（首页地址还原、query 参数解析、地址末尾的头表解析）。
  *
  * <p>这两个方法是「解析规则」的一部分：`[firstPage=…]`、`fypage@-1@*2@/fyclass` 这些写法
  * 是规则里真实存在的地址运算语法，简化实现会让这一类规则取错首页/页码，所以逐行照抄原实现。
@@ -122,5 +122,70 @@ public final class HttpParser {
         int index = text.indexOf(search);
         if (index < 0) return text;
         return text.substring(0, index) + replacement + text.substring(index + search.length());
+    }
+
+    /**
+     * 照搬 hiker 的 {@code HttpParser.getHeaders}：hiker 把请求头挂在地址末尾，
+     * 形如 {@code http://x/a.m3u8;{cookie@k=v&&referer@http://y}}，最后一段就是头表，
+     * 用 {@code &&} 分隔键值、{@code @} 分隔键和值；值里可以写 {@code x.js:…} 或 {@code getTimeStamp()}。
+     * 播放地址上的 cookie/referer 就靠这个，规则本身没有 cookie 字段。
+     */
+    public static java.util.Map<String, String> getHeaders(String sourceUrl) {
+        if (TextUtils.isEmpty(sourceUrl)) return null;
+        String[] d = sourceUrl.split(";");
+        String header = d[d.length - 1];
+        if (!header.startsWith("{") || !header.endsWith("}")) return null;
+        header = StringUtil.decodeConflictStr(header);
+        java.util.Map<String, String> headers = new HashMap<>();
+        String h = header.substring(1);
+        h = h.substring(0, h.length() - 1);
+        h = parseHeadersByJs(h);
+        String[] hs = h.split("&&");
+        for (String h1 : hs) {
+            String[] keyValue = h1.split("@");
+            if (keyValue.length < 2) continue;
+            if ("getTimeStamp()".equals(keyValue[1])) {
+                headers.put(keyValue[0], String.valueOf(System.currentTimeMillis()));
+            } else {
+                if ("cookie".equalsIgnoreCase(keyValue[0]) && hitChinese(keyValue[1])) {
+                    String[] ck = keyValue[1].split(";");
+                    for (int i = 0; i < ck.length; i++) {
+                        String[] kvs = ck[i].split("=");
+                        if (hitChinese(kvs[0])) kvs[0] = encodeUrl(kvs[0]);
+                        if (kvs.length > 1 && hitChinese(kvs[1])) kvs[1] = encodeUrl(kvs[1]);
+                        ck[i] = StringUtil.arrayToString(kvs, 0, "=");
+                    }
+                    keyValue[1] = StringUtil.arrayToString(ck, 0, ";");
+                }
+                headers.put(keyValue[0], keyValue[1]);
+            }
+        }
+        return headers;
+    }
+
+    /** 去掉末尾那段头表，拿真正可以请求/播放的地址。 */
+    public static String getRealUrlFilterHeaders(String sourceUrl) {
+        if (TextUtils.isEmpty(sourceUrl)) return "";
+        String[] d = sourceUrl.split(";");
+        String header = d[d.length - 1];
+        if (!header.startsWith("{") || !header.endsWith("}")) return sourceUrl;
+        return d[0];
+    }
+
+    private static String parseHeadersByJs(String url) {
+        String[] ps = url.split("&&");
+        for (int i = 0; i < ps.length; i++) {
+            String[] kv = ps[i].split("@");
+            if (kv.length > 1) {
+                String[] vs = kv[1].split("\\.js:");
+                if (vs.length > 1) kv[1] = com.fongmi.hiker.service.parser.JSEngine.getInstance().evalJS(vs[1], vs[0]);
+                ps[i] = kv[0] + "@" + kv[1];
+            }
+        }
+        return StringUtil.listToString(java.util.Arrays.asList(ps), "&&");
+    }
+
+    private static boolean hitChinese(String value) {
+        return value != null && value.matches(".*[\\u4e00-\\u9fa5].*");
     }
 }

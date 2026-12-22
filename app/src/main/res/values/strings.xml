@@ -3756,4 +3756,7 @@
 <string name="hiker_import_delete_message">Delete \"%1$s\"? Its JS plugins go with it, and this cannot be undone.</string>
 <string name="hiker_import_deleted">Deleted \"%1$s\"</string>
 <string name="hiker_import_count">%1$d imported</string>
+<string name="hiker_clipboard_title">Hiker mini-program in clipboard</string>
+<string name="hiker_clipboard_message">“%1$s” found in the clipboard. Import it now?</string>
+<string name="hiker_clipboard_import">Import</string>
 </resources>

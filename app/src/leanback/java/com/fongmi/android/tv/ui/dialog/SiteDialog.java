@@ -414,7 +414,7 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
 
     @Override
     public void onDelete(Site item) {
-        if (!item.isFile() && !item.isIdjPlugin()) return;
+        if (!item.isFile() && !item.isIdjPlugin() && !item.isHikerSite()) return;
         FragmentActivity activity = host();
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
         new WebHtvAlertDialogBuilder(activity, R.style.Theme_WebHTV_Dialog)
@@ -425,9 +425,30 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
                 .show();
     }
 
+    /** 海阔小程序：删目录 + 目录重算站点列表，与文件源/idj 插件同一套删除入口。 */
+    private void deleteHikerSite(FragmentActivity activity, Site item) {
+        String id = item.getHikerSiteId();
+        boolean deleted = !android.text.TextUtils.isEmpty(id)
+                && com.fongmi.android.tv.plugin.hiker.HikerSiteStore.delete(id);
+        if (!deleted) {
+            Toast.makeText(activity, R.string.setting_site_delete_failed, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        com.fongmi.android.tv.api.config.VodConfig.refreshHikerSites();
+        if (adapter != null && binding != null) {
+            adapter.removeSite(item);
+            setRecyclerHeight(adapter.getItemCount());
+        }
+        Toast.makeText(activity, activity.getString(R.string.setting_site_delete_done, item.getName()), Toast.LENGTH_SHORT).show();
+    }
+
     private void deleteFileSite(Site item) {
         FragmentActivity activity = host();
         if (activity == null) return;
+        if (item.isHikerSite()) {
+            deleteHikerSite(activity, item);
+            return;
+        }
         if (item.isIdjPlugin()) {
             if (!com.fongmi.android.tv.plugin.idj.IdjPluginStore.delete(item.getIdjPluginId())) {
                 Toast.makeText(activity, R.string.setting_site_delete_failed, Toast.LENGTH_SHORT).show();
