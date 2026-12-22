@@ -10,6 +10,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 
 import com.fongmi.android.tv.R;
+import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.lab.LabFileBrowserDialog;
 import com.fongmi.android.tv.plugin.hiker.HikerSiteStore;
 import com.fongmi.android.tv.theme.WebHtvAlertDialogBuilder;
@@ -109,9 +110,9 @@ public final class HikerImportDialog {
 
     private static void importText(Activity activity, String text, Callback callback) {
         try {
-            String id = HikerSiteStore.importText(text);
-            SpiderDebug.log(TAG, "import text ok id=%s", id);
-            Notify.show(String.format(activity.getString(R.string.hiker_import_done), 1));
+            java.util.List<String> ids = HikerSiteStore.importText(text);
+            SpiderDebug.log(TAG, "import text ok count=%d first=%s", ids.size(), ids.isEmpty() ? "" : ids.get(0));
+            Notify.show(String.format(activity.getString(R.string.hiker_import_done), ids.size()));
             afterChange(callback);
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "import text fail msg=%s", e.getMessage());
@@ -129,6 +130,17 @@ public final class HikerImportDialog {
             return text == null ? "" : text.toString();
         } catch (Throwable e) {
             return "";
+        }
+    }
+
+    /** 导入成功后统一处理：立刻刷新站点列表，再通知调用方（列表 UI）。 */
+    private static void afterChange(Callback callback) {
+        VodConfig.refreshHikerSites();
+        if (callback == null) return;
+        try {
+            callback.onChanged();
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "import callback fail msg=%s", e.getMessage());
         }
     }
 

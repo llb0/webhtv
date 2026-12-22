@@ -72,9 +72,9 @@ public final class HikerClipboardWatcher {
     private static void importNow(Activity activity, String text, String mark) {
         Prefers.put(KEY_HANDLED, mark);
         try {
-            List<String> ids = HikerSiteStore.importText(text);
+            java.util.List<String> ids = HikerSiteStore.importText(text);
             VodConfig.refreshHikerSites();
-            Notify.show(activity.getString(R.string.hiker_import_done, ids.size()));
+            Notify.show(String.format(activity.getString(R.string.hiker_import_done), ids.size()));
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "clipboard import failed: %s", e.getMessage());
             Notify.show(e.getMessage());

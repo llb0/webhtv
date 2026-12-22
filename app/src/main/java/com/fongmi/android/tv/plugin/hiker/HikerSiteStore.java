@@ -114,15 +114,15 @@ public final class HikerSiteStore {
     /**
      * 导入一条规则。{@code text} 可以是口令（rule://…）、`￥home_rule￥…￥` 包裹体，或纯 JSON。
      *
-     * @return 新站点 id；失败抛异常由调用方提示
+     * @return 新站点 id 列表（一条口令里可能带多个小程序包）；失败抛异常由调用方提示
      */
-    public static String importText(String text) throws Exception {
+    public static List<String> importText(String text) throws Exception {
         installLogSink();
         SpiderDebug.log(TAG, "importText len=%d prefix=%s", text == null ? 0 : text.length(), text == null ? "" : text.substring(0, Math.min(12, text.length())));
         List<String> ids = importAny(text, 0);
         if (ids.isEmpty()) throw new IllegalArgumentException("没有解析出任何规则");
         SpiderDebug.log(TAG, "importText ok count=%d first=%s", ids.size(), ids.get(0));
-        return ids.size() == 1 ? ids.get(0) : ids.get(0) + "（共 " + ids.size() + " 条）";
+        return ids;
     }
 
     /**
