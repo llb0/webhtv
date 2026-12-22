@@ -901,12 +901,18 @@ public class JSEngine {
     @JSAnnotation
     public void confirm(@Parameter("ev") Object o) {
         Object obj = argsNativeObjectAdjust(o);
-        if (!(obj instanceof JSONObject)) return;
-        JSONObject json = (JSONObject) obj;
-        HikerEnv.confirm(json.getString("title"), json.getString("content"), ok -> {
-            String js = ok ? json.getString("confirm") : json.getString("cancel");
-            if (StringUtil.isNotEmpty(js)) HikerLog.d("confirm 回调暂存，待接 JS 执行：%s", js);
-        });
+        HikerHost.UiBridge ui = HikerHost.ui();
+        if (!(obj instanceof JSONObject)) {
+            HikerLog.w("confirm：参数不是对象，已忽略");
+            return;
+        }
+        if (ui == null) {
+            HikerLog.w("confirm：宿主未接界面桥，已忽略");
+            return;
+        }
+        String payload = ((JSONObject) obj).toString();
+        HikerLog.d("confirm %s", preview(payload));
+        ui.confirm(payload);
     }
 
     public List<String> getMethodList() {
@@ -3753,22 +3759,6 @@ public class JSEngine {
         }
         HikerLog.d("showSelectOptions %s", preview(value));
         ui.selectOptions(value);
-    }
-
-    @JSAnnotation(returnType = ReturnType.VOID)
-    public void confirm(@Parameter("json") Object json) {
-        HikerHost.UiBridge ui = HikerHost.ui();
-        if (ui == null) {
-            HikerLog.w("confirm：宿主未接界面桥，已忽略");
-            return;
-        }
-        String value = getString(json);
-        if (StringUtil.isEmpty(value)) {
-            HikerLog.w("confirm：参数为空，已忽略");
-            return;
-        }
-        HikerLog.d("confirm %s", preview(value));
-        ui.confirm(value);
     }
 
     /**
