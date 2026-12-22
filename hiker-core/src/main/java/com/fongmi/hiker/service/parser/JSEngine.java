@@ -97,6 +97,8 @@ public class JSEngine {
     private Map<String, String> varMap = new HashMap<>();
     private Map<String, OnFindCallBack<?>> callbackMap = new ConcurrentHashMap<>();
     private Map<String, String> resCodeMap = new ConcurrentHashMap<>();
+    /** 规则标题 -> 规则 JSON：require('hiker://page/xx') 要按当前规则查它的 pages 表。 */
+    private final Map<String, String> ruleJsonMap = new ConcurrentHashMap<>();
     private String jsPlugin;
     private List<String> logs = new ArrayList<>();
     public static final String AES_DEFAULT_KEY = "1234567890kkkk";
@@ -112,7 +114,10 @@ public class JSEngine {
                 "\n var MY_UA = JSON.parse(getUaObject());" +
                 "\n var MOBILE_UA =  MY_UA.mobileUa;" +
                 "\n var PC_UA = MY_UA.pcUa" +
-                "\n eval(getJsPlugin())";
+                "\n eval(getJsPlugin())" +
+                // hiker 原实现靠 plugin.js 把 require 挂到 $ 上，仓库里没有这个文件，
+                // 规则里普遍写 $.require('hiker://page/x')，这里直接补上同样的挂载
+                "\n try { if (typeof $ !== 'undefined') { $.require = require; $.fetch = fetch; $.post = post; } } catch (e) {}";
         updateTraceLog();
         classloaders = new ArrayList<>();
     }
@@ -156,6 +161,7 @@ public class JSEngine {
         String callbackKey = HikerEnv.uuid();
         callbackMap.put(callbackKey, callBack);
         resCodeMap.put(callbackKey, input);
+        rememberRule(articleListRule);
         try {
             runScript("\n" + getMyRule(articleListRule)
                     + generateInjectMap(injectMap)
@@ -173,6 +179,7 @@ public class JSEngine {
 
     public void parsePreRule(ArticleListRule articleListRule, boolean isCustomCatchError) {
         String callbackKey = HikerEnv.uuid();
+        rememberRule(articleListRule);
         try {
             runScript(getMyCallbackKey(callbackKey) + getMyType("preHome")
                     + getMyRule(articleListRule)
@@ -1106,6 +1113,72 @@ public class JSEngine {
         return js;
     }
 
+
+    /** 记住当前规则的 pages 表，供 require('hiker://page/xx') 使用。 */
+    private void rememberRule(ArticleListRule rule) {
+        if (rule == null || StringUtil.isEmpty(rule.getTitle()) || StringUtil.isEmpty(rule.getPages())) return;
+        ruleJsonMap.put(rule.getTitle(), JSON.toJSONString(rule));
+    }
+
+    /**
+     * 照搬 hiker 的 require 语义：hiker://page/xx 取当前规则 pages 里 path 相同的那条 JS，
+     * 其它 hiker://files / assets / 本地文件取文件内容，http 地址直接抓取源码，
+     * 最后都用 JS 的 eval（由注解注入 evalKey）执行，返回值就是 eval 的完成值（规则常写成 $.exports = xxx）。
+     */
+    @JSAnnotation(returnType = ReturnType.OBJECT)
+    public Object require(@Parameter("c") Object c, @Parameter("options") Object options,
+                          @Parameter("ruleTitleKey") Object r, @Parameter("evalKey") Object obj) throws Exception {
+        String url = getString(c);
+        HikerLog.d("require url=%s rule=%s", url, getString(r));
+        if (StringUtil.isEmpty(url)) throw new Exception("require 地址为空");
+        String code;
+        if (url.startsWith("hiker://page/")) {
+            code = pageRule(getRuleTitle(getString(r)), url);
+        } else if (url.startsWith("hiker://") || url.startsWith("file://")) {
+            Object fetched = fetchByHiker(url, null, false);
+            code = fetched instanceof String ? (String) fetched : "";
+        } else if (url.startsWith("http")) {
+            Map<String, Object> op = null;
+            Object adjusted = argsNativeObjectAdjust(options);
+            if (adjusted instanceof Map) op = (Map<String, Object>) adjusted;
+            code = HttpHelper.fetch(url, op, null, (path, toHex) -> false);
+        } else {
+            throw new Exception("require 地址不支持：" + url);
+        }
+        if (StringUtil.isEmpty(code)) throw new Exception("require 内容为空：" + url);
+        if (code.startsWith("js:")) code = code.substring(3);
+        return evalWithEvalFunction(obj, code);
+    }
+
+    /** 在 JS 的 eval 上执行代码（拿完成值，不落全局作用域）。 */
+    private Object evalWithEvalFunction(Object evalObj, String code) throws Exception {
+        Context context = Context.getCurrentContext();
+        Scriptable scope = ((IdFunctionObject) evalObj).getParentScope();
+        return ((IdFunctionObject) evalObj).call(context, scope, scope, new Object[]{code});
+    }
+
+    /** 从规则的 pages 表里按 path 取子规则体（对应 hiker 的 PageParser.parsePageRule）。 */
+    private String pageRule(String ruleTitle, String url) throws Exception {
+        String json = StringUtil.isEmpty(ruleTitle) ? null : ruleJsonMap.get(ruleTitle);
+        if (StringUtil.isEmpty(json)) throw new Exception("找不到小程序「" + ruleTitle + "」，无法 require：" + url);
+        String path = url.substring("hiker://page/".length());
+        int index = path.indexOf('?');
+        if (index >= 0) path = path.substring(0, index);
+        index = path.indexOf(';');
+        if (index >= 0) path = path.substring(0, index);
+        com.alibaba.fastjson.JSONObject rule = JSON.parseObject(json);
+        com.alibaba.fastjson.JSONArray pages = rule.getJSONArray("pages");
+        if (pages == null) throw new Exception("「" + ruleTitle + "」没有 pages 表，无法 require：" + url);
+        for (int i = 0; i < pages.size(); i++) {
+            com.alibaba.fastjson.JSONObject page = pages.getJSONObject(i);
+            if (page == null) continue;
+            if (path.equals(page.getString("path"))) {
+                HikerLog.d("require page hit rule=%s path=%s", ruleTitle, path);
+                return page.getString("rule");
+            }
+        }
+        throw new Exception("「" + ruleTitle + "」里没有 page「" + path + "」");
+    }
 
     private Object fetchByHiker(String url, Object rule, boolean toHex) {
         if (url.startsWith("hiker://files/") || url.startsWith("file://")) {

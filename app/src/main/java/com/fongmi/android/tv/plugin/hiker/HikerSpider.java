@@ -59,15 +59,21 @@ public class HikerSpider extends Spider {
             return "";
         }
         JSONArray classes = classes(rule);
-        // 首页取第一个分类的地址（hiker 也是先按 class_url[0] 抓一页）
-        String url = pageUrl(rule, 0, 1);
-        long start = System.currentTimeMillis();
-        List<ArticleList> items = run(rule, url);
-        SpiderDebug.log(TAG, "homeContent id=%s url=%s classes=%d items=%d cost=%dms",
-                siteId, url, classes.length(), items.size(), System.currentTimeMillis() - start);
         JSONObject root = new JSONObject();
         root.put("class", classes);
-        root.put("list", toVodList(items));
+        // 只有「本身就是推荐页」的规则（没配 class_name/class_url）才抓首页视频列表；
+        // 分了类的规则首页不硬抓第一个分类第一页——那样既浪费一次请求，也会把分类首页当推荐页展示。
+        if (TextUtils.isEmpty(rule.getClass_name())) {
+            String url = pageUrl(rule, 0, 1);
+            long start = System.currentTimeMillis();
+            List<ArticleList> items = run(rule, url);
+            SpiderDebug.log(TAG, "homeContent id=%s url=%s classes=%d items=%d cost=%dms",
+                    siteId, url, classes.length(), items.size(), System.currentTimeMillis() - start);
+            root.put("list", toVodList(items));
+        } else {
+            SpiderDebug.log(TAG, "homeContent id=%s recommend=none classes=%d（规则分了类，首页列表留空）", siteId, classes.length());
+            root.put("list", new JSONArray());
+        }
         return root.toString();
     }
 
