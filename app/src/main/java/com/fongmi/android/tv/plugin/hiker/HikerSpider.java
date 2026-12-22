@@ -118,7 +118,7 @@ public class HikerSpider extends Spider {
 
     private ArticleListRule rule() {
         JSONObject raw = HikerSiteStore.rule(siteId);
-        if (raw == null || raw.isEmpty()) return null;
+        if (raw == null || raw.length() == 0) return null;
         try {
             return com.alibaba.fastjson.JSON.parseObject(raw.toString(), ArticleListRule.class);
         } catch (Throwable e) {
