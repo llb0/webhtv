@@ -4,6 +4,7 @@ import android.text.TextUtils;
 
 import com.fongmi.hiker.model.MovieRule;
 import com.fongmi.hiker.ui.home.model.ArticleListRule;
+import com.fongmi.hiker.utils.HttpParser;
 import com.fongmi.hiker.utils.StringUtil;
 
 import org.jsoup.Jsoup;

@@ -1,5 +1,7 @@
 package com.fongmi.hiker.service.parser;
 
+import android.content.pm.PackageManager;
+import android.text.TextUtils;
 import android.util.Base64;
 
 import com.alibaba.fastjson.JSON;

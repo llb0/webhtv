@@ -78,8 +78,8 @@ public final class HikerSiteStore {
             Site site = Site.get("HIKER_" + item.getName(), title);
             site.setType(3);
             site.setApi("hiker://site/" + item.getName());
-            site.setSearchable(!TextUtils.isEmpty(json.optString("search_url")));
-            site.setChangeable(true);
+            site.setSearchable(TextUtils.isEmpty(json.optString("search_url")) ? 0 : 1);
+            site.setChangeable(1);
             SpiderDebug.log(TAG, "site id=%s title=%s search=%s", site.getKey(), title, site.isSearchable());
             result.add(site);
         }
