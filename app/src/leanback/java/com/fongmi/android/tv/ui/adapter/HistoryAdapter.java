@@ -20,6 +20,8 @@ public class HistoryAdapter extends BaseDiffAdapter<History, HistoryAdapter.View
     private int width, height;
     private boolean delete;
     private boolean lock;
+    /** 锁定模式下“已锁定”条目的中间锁透明度：淡显以区分状态。 */
+    private static final float LOCK_ON_ALPHA = 0.25f;
 
     public HistoryAdapter(OnClickListener listener) {
         this.listener = listener;
@@ -104,7 +106,10 @@ public class HistoryAdapter extends BaseDiffAdapter<History, HistoryAdapter.View
         holder.binding.playback.setVisibility(!delete && item.hasPlaybackTime() ? View.VISIBLE : View.GONE);
         setProgress(holder.binding, item);
         holder.binding.delete.setVisibility(!delete ? View.GONE : View.VISIBLE);
-        holder.binding.lock.setVisibility(lock && !item.isLocked() ? View.VISIBLE : View.GONE);
+        // 锁定模式下每个条目都显示中间锁：未锁定＝正常不透明（提示可点锁上），
+        // 已锁定＝同一把锁淡显，配合右下角小锁区分状态，避免只有一条记录时看不出是否进了锁模式。
+        holder.binding.lock.setVisibility(lock ? View.VISIBLE : View.GONE);
+        holder.binding.lock.setAlpha(item.isLocked() ? LOCK_ON_ALPHA : 1.0f);
         holder.binding.lockBadge.setVisibility(item.isLocked() ? View.VISIBLE : View.GONE);
         holder.binding.remark.setVisibility(same ? View.INVISIBLE : View.VISIBLE);
         ImgUtil.load(item.getVodName(), item.getVodPic(), holder.binding.image);
