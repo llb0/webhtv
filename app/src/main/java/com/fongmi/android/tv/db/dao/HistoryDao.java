@@ -77,6 +77,11 @@ public abstract class HistoryDao extends BaseDao<History> {
         insertOrUpdate(item);
     }
 
+    /** 批量版：备份恢复等整表写入逐条保留锁定标记。 */
+    public void insertOrUpdatePreservingLock(List<History> items) {
+        for (History item : items) insertOrUpdatePreservingLock(item);
+    }
+
     @Query("DELETE FROM History WHERE cid = :cid AND `key` = :key")
     public abstract int delete(int cid, String key);
 

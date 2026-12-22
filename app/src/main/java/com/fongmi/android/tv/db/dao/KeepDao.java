@@ -32,6 +32,11 @@ public abstract class KeepDao extends BaseDao<Keep> {
         insertOrUpdate(item);
     }
 
+    /** 批量版：备份恢复等整表写入逐条保留锁定标记。 */
+    public void insertOrUpdatePreservingLock(List<Keep> items) {
+        for (Keep item : items) insertOrUpdatePreservingLock(item);
+    }
+
     @Query("DELETE FROM Keep WHERE type = 1 AND `key` = :key")
     public abstract void delete(String key);
 
