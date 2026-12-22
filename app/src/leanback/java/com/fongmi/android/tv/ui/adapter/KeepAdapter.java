@@ -21,7 +21,7 @@ public class KeepAdapter extends BaseDiffAdapter<Keep, KeepAdapter.ViewHolder> {
     private boolean delete;
     private boolean lock;
     /** 锁定模式下“已锁定”条目的中间锁透明度：淡显以区分状态。 */
-    private static final float LOCK_ON_ALPHA = 0.25f;
+    private static final float LOCK_ON_ALPHA = 0.5f;
 
     public KeepAdapter(OnClickListener listener) {
         this.listener = listener;
