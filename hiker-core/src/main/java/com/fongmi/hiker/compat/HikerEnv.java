@@ -98,15 +98,14 @@ public final class HikerEnv {
     /** 读模块自带 asset（Hikerurl.js 等 JS 胶水）。 */
     public static String assetString(String name) {
         if (app == null || TextUtils.isEmpty(name)) return "";
+        // assets 不保证 available() 给出完整长度（压缩/流式 asset 会返回 0），
+        // 之前按 available() 一次分配再读，读成空串会让 $ 插件失效，这里改成按块读到 EOF。
         try (InputStream is = app.getAssets().open(name)) {
-            byte[] buf = new byte[is.available()];
-            int read = 0;
-            while (read < buf.length) {
-                int r = is.read(buf, read, buf.length - read);
-                if (r <= 0) break;
-                read += r;
-            }
-            return new String(buf, 0, read, StandardCharsets.UTF_8);
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int r;
+            while ((r = is.read(buf)) > 0) out.write(buf, 0, r);
+            return out.toString("UTF-8");
         } catch (Throwable e) {
             HikerLog.e(e);
             return "";

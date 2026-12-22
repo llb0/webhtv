@@ -3,6 +3,7 @@ package com.fongmi.android.tv.plugin.hiker;
 import android.text.TextUtils;
 
 import com.fongmi.hiker.engine.HikerEngine;
+import com.fongmi.hiker.engine.PlayListParser;
 import com.fongmi.hiker.ui.home.model.ArticleList;
 import com.fongmi.hiker.ui.home.model.ArticleListRule;
 import com.github.catvod.crawler.Spider;
@@ -120,8 +121,11 @@ public class HikerSpider extends Spider {
     }
 
     /**
-     * 末层条目 → 详情。海阔这一层是「网页浏览或直接播放」，webhtv 这边统一出一个单集，
-     * 地址交给 {@link #playerContent} 原样返回（顺丰的视频条目本身就是直链）。
+     * 条目 → 详情。海阔的详情页是一张「播放列表」，不是单个地址：
+     * ① 有 {@code detail_find_rule} 的（直播盒子这种平台→主播），先跑那一层，条目即剧集；
+     * ② 首集地址本身就是播放列表文本（{@code 剧集名$地址}、多行、{@code $$$} 线路，或
+     *    {@code {"names":[],"urls":[]}}），交给 {@link PlayListParser} 拆成线路 + 剧集，
+     *    不再整段当地址丢给播放器。
      */
     @Override
     public String detailContent(List<String> ids) throws Exception {
@@ -130,23 +134,97 @@ public class HikerSpider extends Spider {
         JSONObject payload = decode(id);
         String name = payload == null ? "" : payload.optString("n");
         String url = payload == null ? id : payload.optString("u");
-        if (TextUtils.isEmpty(url)) return "";
-        SpiderDebug.log(TAG, "detail id=%s name=%s url=%s", siteId, name, url);
+        String extra = payload == null ? "" : payload.optString("p");
+        String detailRule = payload == null ? "" : payload.optString("r");
+        String detailCol = payload == null ? "" : payload.optString("c");
+        List<PlayListParser.Line> lines = new ArrayList<>();
+        if (!TextUtils.isEmpty(detailRule)) {
+            ArticleListRule parent = rule();
+            ArticleListRule next = HikerEngine.ruleFromDetail(parent, url, extra);
+            if (next == null) {
+                // 深层目录里 parent 可能是临时拼出来的规则（没有 detail_find_rule），
+                // 用条目自带的那条 detail 规则补一个父规则再还原，别因为缺字段直接丢掉这一层。
+                ArticleListRule fake = parent == null ? new ArticleListRule()
+                        : com.alibaba.fastjson.JSON.parseObject(com.alibaba.fastjson.JSON.toJSONString(parent), ArticleListRule.class);
+                if (fake != null) {
+                    fake.setDetail_find_rule(detailRule);
+                    next = HikerEngine.ruleFromDetail(fake, url, extra);
+                }
+            }
+            if (next != null) {
+                next.setFind_rule(detailRule);
+                if (!TextUtils.isEmpty(detailCol)) next.setCol_type(detailCol);
+                String pageUrl = firstPageUrl(next);
+                long start = System.currentTimeMillis();
+                List<ArticleList> items = run(next, pageUrl);
+                PlayListParser.Line line = toLine("hiker", items);
+                if (line != null) lines.add(line);
+                SpiderDebug.log(TAG, "detail sub id=%s url=%s items=%d lines=%d cost=%dms", siteId, pageUrl,
+                        items == null ? 0 : items.size(), lines.size(), System.currentTimeMillis() - start);
+            }
+        }
+        if (lines.isEmpty()) lines.addAll(PlayListParser.parse(url));
+        SpiderDebug.log(TAG, "detail id=%s name=%s url=%s lines=%s episodes=%s", siteId, name,
+                url == null ? "" : url.substring(0, Math.min(96, url.length())), lines.size(), totalEpisodes(lines));
+        if (lines.isEmpty()) return "";
         JSONObject vod = new JSONObject();
         vod.put("vod_id", id);
         vod.put("vod_name", name);
         vod.put("vod_remarks", "");
         vod.put("vod_pic", payload == null ? "" : payload.optString("pic"));
         vod.put("vod_content", "");
-        // 单集：标题用条目名，地址用条目 url（hiker 的「网页浏览」语义在 webhtv 里就是这一集）
-        vod.put("vod_play_from", "hiker");
-        String episode = (TextUtils.isEmpty(name) ? url : name) + "$" + url;
-        vod.put("vod_play_url", "hiker$" + episode);
+        vod.put("vod_play_from", TextUtils.join("$$$", lineNames(lines)));
+        vod.put("vod_play_url", playUrl(lines));
         JSONObject root = new JSONObject();
         JSONArray list = new JSONArray();
         list.put(vod);
         root.put("list", list);
         return root.toString();
+    }
+
+    /** 列表条目 → 一条线路；条目 url 里如果再带播放列表文本（含 $ / 换行 / $$$），继续展开成多集。 */
+    private PlayListParser.Line toLine(String lineName, List<ArticleList> items) {
+        if (items == null || items.isEmpty()) return null;
+        List<PlayListParser.Episode> episodes = new ArrayList<>();
+        for (ArticleList item : items) {
+            if (item == null) continue;
+            String title = stripHtml(item.getTitle());
+            String itemUrl = item.getUrl() == null ? "" : item.getUrl().trim();
+            if (TextUtils.isEmpty(itemUrl)) continue;
+            if (itemUrl.contains("$") || itemUrl.contains("\n") || itemUrl.contains("$$$")
+                    || itemUrl.trim().startsWith("{")) {
+                List<PlayListParser.Episode> parsed = PlayListParser.episodesOf(itemUrl);
+                if (!parsed.isEmpty()) {
+                    episodes.addAll(parsed);
+                    continue;
+                }
+            }
+            episodes.add(PlayListParser.newEpisode(title, itemUrl));
+        }
+        if (episodes.isEmpty()) return null;
+        return PlayListParser.newLine(TextUtils.isEmpty(lineName) ? "hiker" : lineName, episodes);
+    }
+
+    private List<String> lineNames(List<PlayListParser.Line> lines) {
+        List<String> names = new ArrayList<>();
+        for (PlayListParser.Line line : lines) names.add(line.name);
+        return names;
+    }
+
+    private String playUrl(List<PlayListParser.Line> lines) {
+        List<String> blocks = new ArrayList<>();
+        for (PlayListParser.Line line : lines) {
+            List<String> rows = new ArrayList<>();
+            for (PlayListParser.Episode episode : line.episodes) rows.add(episode.name + "$" + episode.url);
+            blocks.add(TextUtils.join("#", rows));
+        }
+        return TextUtils.join("$$$", blocks);
+    }
+
+    private int totalEpisodes(List<PlayListParser.Line> lines) {
+        int count = 0;
+        for (PlayListParser.Line line : lines) count += line.episodes.size();
+        return count;
     }
 
     @Override
@@ -167,6 +245,16 @@ public class HikerSpider extends Spider {
                 url = base;
             } else {
                 url = resolved;
+            }
+        }
+        // 海阔末层也可能是一整段播放列表文本（剧集名$地址 / 多行 / $$$ 线路 / {"names":[],"urls":[]}）。
+        // 这种先按 hiker 的 getPosUrl 取第一条线路的第一集，绝不能把整段当成一个地址丢给播放器。
+        if (url.contains("$") || url.trim().startsWith("{")) {
+            String picked = PlayListParser.firstUrl(url);
+            if (!TextUtils.equals(picked, url)) {
+                SpiderDebug.log(TAG, "player pick url lines=%d picked=%s", PlayListParser.parse(url).size(),
+                        picked == null ? "" : picked.substring(0, Math.min(96, picked.length())));
+                url = picked;
             }
         }
         if (TextUtils.isEmpty(url)) return "";
@@ -296,11 +384,14 @@ public class HikerSpider extends Spider {
                 vod.put("vod_id", encode(DIR_ID, title, url, item.getExtra(), null, null));
                 vod.put("vod_tag", "folder");
             } else if (allowDetail && rule != null && !TextUtils.isEmpty(rule.getDetail_find_rule())) {
-                // 直播盒子这类：条目 url 是普通网页，规则用 detail_find_rule 再出一层列表（平台→主播）
-                vod.put("vod_id", encode(DIR_ID, title, url, item.getExtra(), rule.getDetail_find_rule(), rule.getDetail_col_type()));
-                vod.put("vod_tag", "folder");
+                // 直播盒子这类：条目 url 是普通网页，规则用 detail_find_rule 再出一层列表（平台→主播）。
+                // 海阔里这一层就是「详情页的剧集列表」，所以这里不再当目录多套一层，直接把
+                // detail_find_rule 塞进条目，点开即由 detailContent 展开成剧集。
+                vod.put("vod_id", encode(VOD_ID, title, url, item.getExtra(), rule.getDetail_find_rule(), rule.getDetail_col_type(), item.getPic()));
             } else {
-                vod.put("vod_id", encode(VOD_ID, title, normalizeUrl(url), null, null, null, item.getPic()));
+                // 地址原样带进详情：可能是 {urls:[…]}（多线路）或含 $ / 换行的播放列表，
+                // 统一在 detailContent 里按海阔语义拆，别在这里提前只取第一条。
+                vod.put("vod_id", encode(VOD_ID, title, url, null, null, null, item.getPic()));
             }
             list.put(vod);
         }

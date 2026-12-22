@@ -127,10 +127,12 @@ public class JSEngine {
                 "\n var MY_UA = JSON.parse(getUaObject());" +
                 "\n var MOBILE_UA =  MY_UA.mobileUa;" +
                 "\n var PC_UA = MY_UA.pcUa" +
-                "\n eval(getJsPlugin())" +
-                // hiker 原实现靠 plugin.js 把 require 挂到 $ 上，仓库里没有这个文件，
-                // 规则里普遍写 $.require('hiker://page/x')，这里直接补上同样的挂载
-                "\n try { if (typeof $ !== 'undefined') { $.require = require; $.fetch = fetch; $.post = post; } } catch (e) {}";
+                // Hikerurl.js 就是 hiker 里 eval(getJsPlugin()) 注入的 $（$.toString/.lazyRule/.fn 都在里面）；
+                // 读不到 asset 时它会是空串，规则里 $.require(...) 就整段 ReferenceError，所以这里必须兜底：
+                // 先保证 $ 存在，再把 require/fetch/post 挂上去，语义与 hiker 的插件保持一致。
+                "\n try { eval(getJsPlugin()); } catch (e) { __hiker_plugin_error = e + ''; }" +
+                "\n if (typeof $ === 'undefined') { $ = {}; }" +
+                "\n try { $.require = require; $.fetch = fetch; $.post = post; } catch (e) {}";
         updateTraceLog();
         classloaders = new ArrayList<>();
     }
@@ -429,7 +431,8 @@ public class JSEngine {
     @JSAnnotation(returnType = ReturnType.STRING)
     public String getJsPlugin() {
         if (jsPlugin == null) {
-            jsPlugin = HikerEnv.assetString("Hikerurl.js");
+            jsPlugin = HikerUrlJs.code();
+            HikerLog.d("jsPlugin len=%d", jsPlugin == null ? 0 : jsPlugin.length());
         }
         return jsPlugin;
     }
