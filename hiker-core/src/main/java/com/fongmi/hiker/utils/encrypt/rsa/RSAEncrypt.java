@@ -309,6 +309,67 @@ public class RSAEncrypt {
     /**
      * 处理异常
      */
+    // ---- 兼容海阔 JSEngine 的 $.rsaEncrypt/$.rsaDecrypt：多一个 long(1 普通/2 分段) 与 block 参数 ----
+
+    public static String encryptByPublicKey(String data, String pubKey, int type, boolean block) {
+        return encryptByPublicKey(data, pubKey, ECB_PKCS1_PADDING, type, block);
+    }
+
+    public static String encryptByPublicKey(String data, String pubKey, String config, int type, boolean block) {
+        if (type == 1) return encryptSingle(data, config, getPublicKey(pubKey), true);
+        return encryptByPublicKey(data, pubKey, config);
+    }
+
+    public static String encryptByPrivateKey(String data, String prvKey, int type, boolean block) {
+        return encryptByPrivateKey(data, prvKey, ECB_PKCS1_PADDING, type, block);
+    }
+
+    public static String encryptByPrivateKey(String data, String prvKey, String config, int type, boolean block) {
+        if (type == 1) return encryptSingle(data, config, getPrivateKey(prvKey), false);
+        return encryptByPrivateKey(data, prvKey, config);
+    }
+
+    public static String decryptByPrivateKey(String encryptBase64Data, String prvKey, int type, boolean block) {
+        return decryptByPrivateKey(encryptBase64Data, prvKey, ECB_PKCS1_PADDING, type, block);
+    }
+
+    public static String decryptByPrivateKey(String encryptBase64Data, String prvKey, String config, int type, boolean block) {
+        if (type == 1) return decryptSingle(encryptBase64Data, config, getPrivateKey(prvKey), false);
+        return decryptByPrivateKey(encryptBase64Data, prvKey, config);
+    }
+
+    public static String decryptByPublicKey(String encryptBase64Data, String pubKey, int type, boolean block) {
+        return decryptByPublicKey(encryptBase64Data, pubKey, ECB_PKCS1_PADDING, type, block);
+    }
+
+    public static String decryptByPublicKey(String encryptBase64Data, String pubKey, String config, int type, boolean block) {
+        if (type == 1) return decryptSingle(encryptBase64Data, config, getPublicKey(pubKey), true);
+        return decryptByPublicKey(encryptBase64Data, pubKey, config);
+    }
+
+    /** 不分段：整体一次 doFinal（分段长度由现有的 117/128 固定实现负责，block 只影响语义标注） */
+    private static String encryptSingle(String data, String config, java.security.Key key, boolean isPublic) {
+        try {
+            Cipher cipher = Cipher.getInstance(config);
+            cipher.init(Cipher.ENCRYPT_MODE, key);
+            return DataUtils.base64Encode(cipher.doFinal(data.getBytes(CHARSET_UTF8)));
+        } catch (Exception e) {
+            handleException(e);
+        }
+        return null;
+    }
+
+    private static String decryptSingle(String encryptBase64Data, String config, java.security.Key key, boolean isPublic) {
+        try {
+            Cipher cipher = Cipher.getInstance(config);
+            cipher.init(Cipher.DECRYPT_MODE, key);
+            return new String(cipher.doFinal(DataUtils.base64Decode(encryptBase64Data)), CHARSET_UTF8);
+        } catch (Exception e) {
+            handleException(e);
+        }
+        return null;
+    }
+
     private static void handleException(Exception e) {
         e.printStackTrace();
         Log.e(TAG, TAG + e);

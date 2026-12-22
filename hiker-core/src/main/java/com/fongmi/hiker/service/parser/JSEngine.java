@@ -112,6 +112,7 @@ public class JSEngine {
     /** 规则标题 -> 规则 JSON：require('hiker://page/xx') 要按当前规则查它的 pages 表。 */
     private final Map<String, String> ruleJsonMap = new ConcurrentHashMap<>();
     private String jsPlugin;
+    private String jsLazyPlugin;
     private List<String> logs = new ArrayList<>();
     public static final String AES_DEFAULT_KEY = "1234567890kkkk";
 

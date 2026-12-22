@@ -97,23 +97,23 @@ public final class HikerHost {
     }
 
     public static void loading(boolean show, String text) {
-        if (sink == null) return log("loading", "show=%s text=%s", show, text);
+        if (sink == null) log("loading", "show=%s text=%s", show, text);
         sink.loading(show, text);
     }
 
     public static void copy(String text) {
         if (TextUtils.isEmpty(text)) return;
-        if (sink == null) return log("copy", "len=%d", text.length());
+        if (sink == null) log("copy", "len=%d", text.length());
         sink.copy(text);
     }
 
     public static void pageMeta(String type, String value) {
-        if (sink == null) return log("pageMeta", "%s=%s", type, value);
+        if (sink == null) log("pageMeta", "%s=%s", type, value);
         sink.pageMeta(type, value);
     }
 
     public static void ui(String action, String value) {
-        if (sink == null) return log("ui", "%s=%s", action, value);
+        if (sink == null) log("ui", "%s=%s", action, value);
         sink.ui(action, value);
     }
 
