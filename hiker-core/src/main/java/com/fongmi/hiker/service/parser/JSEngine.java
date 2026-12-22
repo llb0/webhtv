@@ -58,7 +58,6 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -351,12 +350,8 @@ public class JSEngine {
         if (StringUtil.isEmpty(ticket)) {
             return ticket;
         }
-        try {
-            return HikerCache.get(ticket);
-        } catch (ExecutionException e) {
-            e.printStackTrace();
-            return ticket;
-        }
+        String title = HikerCache.get(ticket);
+        return StringUtil.isEmpty(title) ? ticket : title;
     }
 
     private String generateMyParams(String params) {
