@@ -4,6 +4,7 @@ import android.text.TextUtils;
 
 import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.setting.Setting;
+import com.fongmi.hiker.compat.HikerLog;
 import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.utils.Path;
 
@@ -42,12 +43,24 @@ public final class HikerSiteStore {
     private HikerSiteStore() {
     }
 
+    /**
+     * 把 hiker-core 的引擎日志接到 app 自己的调试日志上（同一条链路、同一个开关），
+     * 免得排查时要在 app 调试日志和 logcat 两处来回比时间。
+     */
+    private static void installLogSink() {
+        HikerLog.setSink((level, message) -> {
+            if (message == null) return;
+            SpiderDebug.log(TAG, "%s %s", level, message);
+        });
+    }
+
     public static File root() {
         return new File(Path.root(), "tvbox/" + DIR);
     }
 
     /** 站点清单：只认有 rule.json 的子目录，标题取 title，缺省用目录名。 */
     public static List<Site> sites() {
+        installLogSink();
         List<Site> result = new ArrayList<>();
         if (!Setting.isHikerSitesEnabled()) return result;
         File dir = root();
@@ -88,6 +101,7 @@ public final class HikerSiteStore {
      * @return 新站点 id；失败抛异常由调用方提示
      */
     public static String importText(String text) throws Exception {
+        installLogSink();
         SpiderDebug.log(TAG, "importText len=%d prefix=%s", text == null ? 0 : text.length(), text == null ? "" : text.substring(0, Math.min(12, text.length())));
         String raw = unwrap(text);
         if (TextUtils.isEmpty(raw)) throw new IllegalArgumentException("内容为空");

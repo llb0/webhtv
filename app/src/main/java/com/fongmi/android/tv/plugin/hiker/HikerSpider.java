@@ -44,6 +44,11 @@ public class HikerSpider extends Spider {
     @Override
     public void init(android.content.Context context) throws Exception {
         HikerEngine.init(context);
+        // 引擎日志接到 app 调试日志（同一条链路），排查时不用再翻 logcat
+        com.fongmi.hiker.compat.HikerLog.setSink((level, message) -> {
+            if (message == null) return;
+            SpiderDebug.log(TAG, "%s %s", level, message);
+        });
     }
 
     @Override
