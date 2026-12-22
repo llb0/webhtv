@@ -3321,6 +3321,7 @@
 <string name="source_sites_py">資料夾：/tvbox/sites-py/</string>
 <string name="source_sites_raw">資料夾：/tvbox/sites/ </string>
 <string name="source_lives_file">資料夾：/tvbox/lives/ </string>
+<string name="source_hiker_sites">海闊小程式</string>
 <string name="setting_default_launch">默認啟動</string>
 <string name="setting_title_lines">標題換行</string>
 <string name="setting_site_delete_title">刪除文件站點</string>
@@ -3556,4 +3557,22 @@
     <string name="reader_shelf_type_local">本機</string>
     <string name="reader_shelf_type_legado">書源</string>
     <string name="reader_shelf_type_site">站源</string>
+<string name="hiker_import_entry">匯入海闊小程式</string>
+<string name="hiker_import_title">海闊小程式</string>
+<string name="hiker_import_file">從檔案匯入（json / txt / 小程式包）</string>
+<string name="hiker_import_paste">貼上口令或規則 JSON</string>
+<string name="hiker_import_clipboard">從剪貼簿匯入</string>
+<string name="hiker_import_manage">管理已匯入規則</string>
+<string name="hiker_import_hint">貼上 rule:// 口令，或直接貼上規則 JSON</string>
+<string name="hiker_import_done">已匯入 %1$d 條規則</string>
+<string name="hiker_import_failed">匯入失敗</string>
+<string name="hiker_import_none">還沒有匯入任何規則</string>
+<string name="hiker_import_clipboard_empty">剪貼簿裡沒有可匯入的內容</string>
+<string name="hiker_import_delete_title">刪除規則</string>
+<string name="hiker_import_delete_message">確定刪除「%1$s」？它的 JS 外掛會一起刪掉，此操作不可恢復。</string>
+<string name="hiker_import_deleted">已刪除「%1$s」</string>
+<string name="hiker_import_count">已匯入 %1$d 條</string>
+<string name="hiker_clipboard_title">偵測到海闊小程式</string>
+<string name="hiker_clipboard_message">剪貼簿裡有「%1$s」，要現在匯入嗎？</string>
+<string name="hiker_clipboard_import">匯入</string>
 </resources>

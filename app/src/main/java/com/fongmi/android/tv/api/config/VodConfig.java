@@ -19,6 +19,7 @@ import com.fongmi.android.tv.bean.Parse;
 import com.fongmi.android.tv.bean.Rule;
 import com.fongmi.android.tv.bean.Service;
 import com.fongmi.android.tv.bean.Site;
+import com.fongmi.android.tv.plugin.hiker.HikerSiteStore;
 import com.fongmi.android.tv.plugin.idj.IdjPluginStore;
 import com.fongmi.android.tv.bean.TmdbConfig;
 import com.fongmi.android.tv.bean.Style;
@@ -826,6 +827,54 @@ public class VodConfig extends BaseConfig {
         return home == null ? new Site() : home;
     }
 
+    /**
+     * 海阔小程序导入/删除后原地刷新站点列表，不用重启 app。
+     *
+     * <p>只重算本地目录型站点里的「海阔小程序」这一段：目录扫描本身就是即时读盘，
+     * 其它来源（远端配置、json/js/py 目录、idj、pq）原样保留，避免为了一个本地导入重新拉远端配置。
+     */
+    public static void refreshHikerSites() {
+        get().refreshHikerSitesInternal();
+    }
+
+    private void refreshHikerSitesInternal() {
+        List<Site> current = sites;
+        if (current == null) return;
+        Site previousHome = home;
+        List<Site> merged = new ArrayList<>();
+        int hikerCount = 0;
+        if (Setting.isHikerSitesEnabled()) {
+            List<Site> hiker = new ArrayList<>();
+            try {
+                hiker.addAll(HikerSiteStore.sites());
+            } catch (Throwable e) {
+                SpiderDebug.log("config-sites", "refresh hiker sites fail: %s", String.valueOf(e.getMessage()));
+                return;
+            }
+            hikerCount = hiker.size();
+            merged.addAll(hiker);
+        }
+        for (Site site : current) {
+            String api = site == null ? null : site.getApi();
+            if (api != null && api.startsWith("hiker://site/")) continue;
+            merged.add(site);
+        }
+        sites = merged;
+        String keptHome = previousHome == null ? null : previousHome.getKey();
+        Site resolved = null;
+        if (!TextUtils.isEmpty(keptHome)) {
+            for (Site site : merged) if (site != null && keptHome.equals(site.getKey())) { resolved = site; break; }
+        }
+        if (resolved == null && previousHome != null && previousHome.getApi() != null && previousHome.getApi().startsWith("hiker://site/")) {
+            resolved = merged.isEmpty() ? new Site() : merged.get(0);
+        }
+        if (resolved == null) resolved = previousHome;
+        setHome(getConfig(), resolved, false);
+        SpiderDebug.log("config-sites", "refresh hiker sites total=%s hiker=%s", String.valueOf(merged.size()), String.valueOf(hikerCount));
+        ConfigEvent.vod();
+        RefreshEvent.home();
+    }
+
     public void setHome(Site site) {
         setHome(getConfig(), site, true);
         RefreshEvent.home();
@@ -888,6 +937,9 @@ public class VodConfig extends BaseConfig {
         }
         if (Setting.isSourceAllowed(Setting.SOURCE_SITES_PY)) {
             try { result.addAll(loadPySites(globalSpider)); } catch (Throwable e) { logFileSites("py", e); }
+        }
+        if (Setting.isHikerSitesEnabled()) {
+            try { result.addAll(HikerSiteStore.sites()); } catch (Throwable e) { logFileSites("hiker", e); }
         }
         if (Setting.isIdjSitesEnabled()) {
             try { result.addAll(IdjPluginStore.sites(globalSpider)); } catch (Throwable e) { logFileSites("idj", e); }

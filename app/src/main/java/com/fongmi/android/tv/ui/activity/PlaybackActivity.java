@@ -1784,6 +1784,17 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
         }
 
         @Override
+        public void onPlaybackTailError(long position, long duration, int code) {
+            // 片尾拿不到尾部数据（EOF 误报）不是播放故障：按播完处理，让既有的片尾推进接住，
+            // 否则错误链会换核重建，把已经播完的这集从头再放一遍并作废短剧队列。
+            if (!isOwner()) return;
+            if (SpiderDebug.isEnabled()) {
+                SpiderDebug.log("playback-lifecycle", "tail error as ended position=%d duration=%d code=%d", position, duration, code);
+            }
+            onStateChanged(Player.STATE_ENDED);
+        }
+
+        @Override
         public void onPlayerRenderRequired() {
             if (!isOwner()) return;
             int targetRender = getRender();

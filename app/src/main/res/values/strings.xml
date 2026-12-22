@@ -3433,7 +3433,8 @@
 <string name="source_sites_py">Folder: /tvbox/sites-py/</string>
 <string name="source_sites_raw">Folder: /tvbox/sites/ </string>
 <string name="source_lives_file">Folder: /tvbox/lives/ </string>
-<string name="source_idj_sites">iDuanJu plugin sites</string>
+<string name="source_hiker_sites">Hiker mini-program sites</string>
+    <string name="source_idj_sites">iDuanJu plugin sites</string>
 <string name="source_idj_adult">iDuanJu adult plugins</string>
 <string name="setting_idj_sites_state">iDuanJu plugins: %1$s · adult: %2$s</string>
 <string name="setting_default_launch">Default launch</string>
@@ -3740,4 +3741,22 @@
     <string name="reader_shelf_type_local">Local</string>
     <string name="reader_shelf_type_legado">Source</string>
     <string name="reader_shelf_type_site">Site</string>
+<string name="hiker_import_entry">Import Hiker mini-programs</string>
+<string name="hiker_import_title">Hiker mini-program</string>
+<string name="hiker_import_file">Import from file (json / txt / package)</string>
+<string name="hiker_import_paste">Paste command or rule JSON</string>
+<string name="hiker_import_clipboard">Import from clipboard</string>
+<string name="hiker_import_manage">Manage imported rules</string>
+<string name="hiker_import_hint">Paste a rule:// command, or the rule JSON itself</string>
+<string name="hiker_import_done">Imported %1$d rule(s)</string>
+<string name="hiker_import_failed">Import failed</string>
+<string name="hiker_import_none">No rules imported yet</string>
+<string name="hiker_import_clipboard_empty">Nothing to import in the clipboard</string>
+<string name="hiker_import_delete_title">Delete rule</string>
+<string name="hiker_import_delete_message">Delete \"%1$s\"? Its JS plugins go with it, and this cannot be undone.</string>
+<string name="hiker_import_deleted">Deleted \"%1$s\"</string>
+<string name="hiker_import_count">%1$d imported</string>
+<string name="hiker_clipboard_title">Hiker mini-program in clipboard</string>
+<string name="hiker_clipboard_message">“%1$s” found in the clipboard. Import it now?</string>
+<string name="hiker_clipboard_import">Import</string>
 </resources>

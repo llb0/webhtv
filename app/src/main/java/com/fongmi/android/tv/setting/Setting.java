@@ -1891,6 +1891,15 @@ public class Setting {
     }
 
     /** iDuanJu 成人插件独立开关：默认屏蔽（不允许），单独于站点开关与来源屏蔽掩码。 */
+    /** 海阔小程序站点开关（默认开）。语义与 idj 一致：来源屏蔽里「勾选=屏蔽」。 */
+    public static boolean isHikerSitesEnabled() {
+        return Prefers.getBoolean("hiker_sites_enabled", true);
+    }
+
+    public static void putHikerSitesEnabled(boolean enabled) {
+        Prefers.put("hiker_sites_enabled", enabled);
+    }
+
     public static boolean isIdjAdultAllowed() {
         return Prefers.getBoolean("idj_allow_adult", false);
     }

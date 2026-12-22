@@ -293,7 +293,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.textfield.TextInputEditText;
 import com.google.android.material.textfield.TextInputLayout;
 
-public class VideoActivity extends PlaybackActivity implements CustomKeyDownVod.Listener, TrackDialog.Listener, ArrayAdapter.OnClickListener, FlagAdapter.OnClickListener, EpisodeAdapter.OnClickListener, QualityAdapter.OnClickListener, QuickAdapter.OnClickListener, ParseAdapter.OnClickListener, Clock.Callback, SubtitlePlaybackSession.Host, com.fongmi.android.tv.ui.host.TmdbDetailHost, ControlDialog.Listener, DanmakuDialog.Host, CastDialog.Listener, com.fongmi.android.tv.ui.novel.NovelReaderHost {
+public class VideoActivity extends PlaybackActivity implements com.fongmi.android.tv.plugin.hiker.HikerPlay.Refresher, CustomKeyDownVod.Listener, TrackDialog.Listener, ArrayAdapter.OnClickListener, FlagAdapter.OnClickListener, EpisodeAdapter.OnClickListener, QualityAdapter.OnClickListener, QuickAdapter.OnClickListener, ParseAdapter.OnClickListener, Clock.Callback, SubtitlePlaybackSession.Host, com.fongmi.android.tv.ui.host.TmdbDetailHost, ControlDialog.Listener, DanmakuDialog.Host, CastDialog.Listener, com.fongmi.android.tv.ui.novel.NovelReaderHost {
     /**
      * 用户拖拽 seek 时加载圈的最小可见时长。
      *
@@ -2687,6 +2687,10 @@ private boolean runtimeHasSourceBundle;
      */
     private int applyHistoryPlayerKernel(String sourceUrl, boolean forcePrepare) {
         int kernel = mHistory == null ? PlayerSetting.getPlayer() : mHistory.getPlaybackPlayerOrDefault(kernelFlag());
+        // 历史只记用户的选择；这份作品在这台设备上是否跑得动由播放侧实测决定。
+        // 自动回退成功过的内核必须优先，否则每集都会把同一套解码器再失败一次。
+        int effective = player() == null ? PlayerSetting.NONE : player().effectivePlayerFor(getPlaybackKey());
+        if (effective != PlayerSetting.NONE) kernel = effective;
         // 本地 /file 代理地址正常带原后缀；若被编码/截断丢了后缀，再用当前文件名兜底判断。
         boolean legacyContainer = PlayerSetting.isLegacyContainer(sourceUrl)
                 || PlayerSetting.isLegacyContainer(getName());
@@ -5126,7 +5130,7 @@ private boolean runtimeHasSourceBundle;
         mShortDramaQueuedResult = result;
         mShortDramaQueuedEpisode = target;
         player().setPlaylistPreloadDurationMs(5_000L);
-        if (SpiderDebug.isEnabled()) SpiderDebug.log("short-drama-queue", "append generation=%d index=%d kind=%s", generation, target.getIndex(), resolved.kind());
+        if (SpiderDebug.isEnabled()) SpiderDebug.log("short-drama-queue", "append generation=%d index=%d kind=%s url=%s", generation, descriptor.index(), resolved.kind(), url);
     }
 
     private void saveShortDramaEpisodeProgress(Episode episode) {
@@ -5262,6 +5266,8 @@ private boolean runtimeHasSourceBundle;
 
     private void fallbackShortDramaQueued() {
         if (mShortDramaQueueFallbackUsed || mShortDramaQueuedEpisode == null) return;
+        // 播单已经自行切走（transition 消费了 queued）就不该再补一刀。
+        if (!mShortDramaQueue.shouldSuppressLegacyAutoAdvance()) return;
         mShortDramaQueueFallbackUsed = true;
         Episode target = mShortDramaQueuedEpisode;
         saveShortDramaEpisodeProgress(getEpisode());
@@ -5272,7 +5278,8 @@ private boolean runtimeHasSourceBundle;
     private void scheduleShortDramaEndedFallback() {
         if (mShortDramaEndedFallbackScheduled) return;
         mShortDramaEndedFallbackScheduled = true;
-        App.post(mShortDramaEndedFallback, 1_500L);
+        // 引擎没重建时 Exo 播单会自己过渡，补切只在播单丢了下一项时才需要，没有等待的理由。
+        App.post(mShortDramaEndedFallback);
     }
 
 
@@ -5609,6 +5616,8 @@ private boolean runtimeHasSourceBundle;
 
     @Override
     protected void onResume() {
+        // 规则 refreshVideoUrl 需要找到「当前正在播的页面」，进前台即挂上、销毁即摘掉
+        com.fongmi.android.tv.plugin.hiker.HikerPlay.attach(this);
         super.onResume();
         if(isTmdbSourceEnabled() && mTmdbUIAdapter!=null)mTmdbUIAdapter.refreshManualEpisodeMatches();
         syncPicturePositionFromViewer();
@@ -8670,6 +8679,8 @@ private boolean runtimeHasSourceBundle;
         // 引擎重建＝新引擎的第一次渲染，首帧标志必须重来，否则上一轮的首帧会替新引擎收圈。
         // 等待起点由播放器按当前片源记账，这里不用管。
         playbackFirstFrameRendered = false;
+        // 换内核重建＝Exo 播单里的下一项没了：短剧队列必须作废，否则播完仍屏蔽 legacy 切集。
+        if (mShortDramaQueueSessionActive || mShortDramaQueuedEpisode != null) invalidateShortDramaQueue("player-rebuild");
         setPlayerKernel();
         setDecode();
         refreshControlDialog();
@@ -8834,6 +8845,7 @@ private boolean runtimeHasSourceBundle;
                 break;
             case Player.STATE_ENDED:
                 if (mShortDramaQueue.shouldSuppressLegacyAutoAdvance()) {
+                    if (SpiderDebug.isEnabled()) SpiderDebug.log("short-drama-queue", "ended queued=%s fallbackUsed=%s", mShortDramaQueuedEpisode != null, mShortDramaQueueFallbackUsed);
                     scheduleShortDramaEndedFallback();
                     break;
                 }
@@ -11776,8 +11788,63 @@ private boolean runtimeHasSourceBundle;
         super.onPause();
     }
 
+    /* ---------------- 海阔规则：refreshVideoUrl ---------------- */
+
+    /**
+     * 手册 {@code refreshVideoUrl(url, reset)}：把「当前这一集」换成规则给的新地址继续播。
+     *
+     * <p>落到 {@code PlayerManager.refreshPlaybackResult}：沿用换线路/换内核那段「重建引擎、
+     * 恢复位置」的机制，但不动内核选择与解码开关。不重新解析详情、不切集、不改标题；
+     * {@code reset=true} 才从 0 开始。
+     * 规则地址里带的 {@code @headers=} 已在引擎侧剥进 headers，这里合并进 Result 头。
+     */
+    @Override
+    public boolean refreshPlayUrl(String url, java.util.Map<String, String> headers, boolean reset) {
+        if (android.text.TextUtils.isEmpty(url)) return false;
+        if (player() == null) {
+            com.github.catvod.crawler.SpiderDebug.log("hiker", "refreshVideoUrl 当前没有播放器，已忽略 url=%s", url);
+            return false;
+        }
+        final String target = url;
+        final java.util.Map<String, String> extra = headers == null
+                ? new java.util.LinkedHashMap<>() : new java.util.LinkedHashMap<>(headers);
+        final boolean fromStart = reset;
+        // 播放实例、选集状态、进度都只在主线程读，避免规则线程读到半更新的状态
+        com.fongmi.android.tv.App.post(() -> {
+            try {
+                PlayerManager manager = player();
+                com.fongmi.android.tv.bean.Flag flag = getFlag();
+                com.fongmi.android.tv.bean.Episode episode = getEpisode();
+                if (manager == null || flag == null || episode == null) {
+                    com.github.catvod.crawler.SpiderDebug.log("hiker", "refreshVideoUrl 当前没有在播的一集，已忽略 url=%s", target);
+                    return;
+                }
+                long position = fromStart ? 0 : manager.getPosition();
+                float speed = manager.getSpeed();
+                boolean repeat = manager.isRepeatOne();
+                java.util.Map<String, String> merged = new java.util.LinkedHashMap<>();
+                java.util.Map<String, String> current = manager.getHeaders();
+                if (current != null) merged.putAll(current);
+                merged.putAll(extra);
+                com.fongmi.android.tv.bean.Result result = new com.fongmi.android.tv.bean.Result();
+                result.setUrl(target);
+                result.setHeader(merged);
+                com.github.catvod.crawler.SpiderDebug.log("hiker",
+                        "refreshVideoUrl key=%s url=%s headers=%d reset=%s position=%d",
+                        getKey(), target, merged.size(), String.valueOf(fromStart), position);
+                manager.refreshPlaybackResult(result, activePlaybackKey(), buildMetadata(), isUseParse(),
+                        position, speed, repeat);
+            } catch (Throwable e) {
+                com.github.catvod.crawler.SpiderDebug.log("hiker", "refreshVideoUrl 播放器接管失败 url=%s err=%s\n%s",
+                        target, e.toString(), android.util.Log.getStackTraceString(e));
+            }
+        });
+        return true;
+    }
+
     @Override
     protected void onDestroy() {
+        com.fongmi.android.tv.plugin.hiker.HikerPlay.detach(this);
         TrickplayStore.stopBackground();
         closeMetadataSession();
         invalidateShortDramaQueue("destroy");

@@ -289,7 +289,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-public class VideoActivity extends PlaybackActivity implements AudioMiniSession.Owner, Clock.Callback, CustomKeyDown.Listener, TrackDialog.Listener, ControlDialog.Listener, DanmakuDialog.Host, FlagAdapter.OnClickListener, EpisodeAdapter.OnClickListener, EpisodeGroupAdapter.OnClickListener, QualityAdapter.OnClickListener, QuickAdapter.OnClickListener, ParseAdapter.OnClickListener, CastDialog.Listener, InfoDialog.Listener, SubtitlePlaybackSession.Host, com.fongmi.android.tv.ui.novel.NovelReaderHost, com.fongmi.android.tv.plugin.PluginSurface.ImmersiveAware {
+public class VideoActivity extends PlaybackActivity implements com.fongmi.android.tv.plugin.hiker.HikerPlay.Refresher, AudioMiniSession.Owner, Clock.Callback, CustomKeyDown.Listener, TrackDialog.Listener, ControlDialog.Listener, DanmakuDialog.Host, FlagAdapter.OnClickListener, EpisodeAdapter.OnClickListener, EpisodeGroupAdapter.OnClickListener, QualityAdapter.OnClickListener, QuickAdapter.OnClickListener, ParseAdapter.OnClickListener, CastDialog.Listener, InfoDialog.Listener, SubtitlePlaybackSession.Host, com.fongmi.android.tv.ui.novel.NovelReaderHost, com.fongmi.android.tv.plugin.PluginSurface.ImmersiveAware {
     /**
      * 用户拖拽 seek 时加载圈的最小可见时长。
      *
@@ -1969,6 +1969,8 @@ private final Task.Scope mPersonalRecommendationTasks = new Task.Scope(Task.reco
         // 引擎重建＝新引擎的第一次渲染，首帧标志必须重来，否则上一轮的首帧会替新引擎收圈。
         // 等待起点由播放器按当前片源记账（buildEngine 里已归零），宿主这边不用管。
         playbackFirstFrameRendered = false;
+        // 换内核重建＝Exo 播单里的下一项没了：短剧队列必须作废，否则播完仍屏蔽 legacy 切集。
+        if (mShortDramaQueueSessionActive || mShortDramaQueuedEpisode != null) invalidateShortDramaQueue("player-rebuild");
         setPlayerKernel();
         setDecode();
         setLut();
@@ -2919,6 +2921,10 @@ private void setupSeekPreview() {
      */
     private int applyHistoryPlayerKernel(String sourceUrl, boolean forcePrepare) {
         int kernel = mHistory == null ? PlayerSetting.getPlayer() : mHistory.getPlaybackPlayerOrDefault(kernelFlag());
+        // 历史只记用户的选择；这份作品在这台设备上是否跑得动由播放侧实测决定。
+        // 自动回退成功过的内核必须优先，否则每集都会把同一套解码器再失败一次。
+        int effective = player() == null ? PlayerSetting.NONE : player().effectivePlayerFor(getPlaybackKey());
+        if (effective != PlayerSetting.NONE) kernel = effective;
         // 本地 /file 代理地址正常带原后缀；若被编码/截断丢了后缀，再用当前文件名兜底判断。
         boolean legacyContainer = PlayerSetting.isLegacyContainer(sourceUrl)
                 || PlayerSetting.isLegacyContainer(getName());
@@ -4404,7 +4410,7 @@ private void setupSeekPreview() {
         mShortDramaQueuedResult = result;
         mShortDramaQueuedEpisode = target;
         player().setPlaylistPreloadDurationMs(5_000L);
-        if (SpiderDebug.isEnabled()) SpiderDebug.log("short-drama-queue", "append generation=%d index=%d kind=%s", generation, target.getIndex(), resolved.kind());
+        if (SpiderDebug.isEnabled()) SpiderDebug.log("short-drama-queue", "append generation=%d index=%d kind=%s url=%s", generation, descriptor.index(), resolved.kind(), url);
     }
 
     private void saveShortDramaEpisodeProgress(Episode episode) {
@@ -4539,6 +4545,8 @@ private void setupSeekPreview() {
 
     private void fallbackShortDramaQueued() {
         if (mShortDramaQueueFallbackUsed || mShortDramaQueuedEpisode == null) return;
+        // 播单已经自行切走（transition 消费了 queued）就不该再补一刀。
+        if (!mShortDramaQueue.shouldSuppressLegacyAutoAdvance()) return;
         mShortDramaQueueFallbackUsed = true;
         Episode target = mShortDramaQueuedEpisode;
         saveShortDramaEpisodeProgress(getEpisode());
@@ -4549,7 +4557,8 @@ private void setupSeekPreview() {
     private void scheduleShortDramaEndedFallback() {
         if (mShortDramaEndedFallbackScheduled) return;
         mShortDramaEndedFallbackScheduled = true;
-        App.post(mShortDramaEndedFallback, 1_500L);
+        // 引擎没重建时 Exo 播单会自己过渡，补切只在播单丢了下一项时才需要，没有等待的理由。
+        App.post(mShortDramaEndedFallback);
     }
 
     private void invalidatePlayerContent() {
@@ -5865,6 +5874,7 @@ private void setupSeekPreview() {
         // 用户显式选择的方向要压过 checkOrientation 的自动纠正：切下一集时新视频的尺寸回调
         // 会再次进来，否则「横屏视频手动转竖屏」会被当成过时状态立刻改回横屏。
         manualRotate = true;
+        SpiderDebug.log("short-drama-queue", "orient manual rotate=%s portraitVideo=%s", isRotate(), isPortraitVideo());
         setRequestedOrientation(PlaybackOrientation.getRotateOrientation(isRotate()));
     }
 
@@ -7432,6 +7442,7 @@ private void setupSeekPreview() {
         mBinding.video.setLayoutParams(new RelativeLayout.LayoutParams(RelativeLayout.LayoutParams.MATCH_PARENT, RelativeLayout.LayoutParams.MATCH_PARENT));
         mBinding.video.bringToFront();
         setRequestedOrientation(PlaybackOrientation.getEnterFullscreenOrientation(current.isPortrait()));
+        SpiderDebug.log("short-drama-queue", "orient enter fullscreen portraitVideo=%s shortDrama=%s", current.isPortrait(), isShortDramaSession());
         mBinding.control.title.setVisibility(View.VISIBLE);
         setSizeText();
         setRotate(current.isPortrait());
@@ -10198,6 +10209,7 @@ private void setupSeekPreview() {
                 break;
             case Player.STATE_ENDED:
                 if (mShortDramaQueue.shouldSuppressLegacyAutoAdvance()) {
+                    if (SpiderDebug.isEnabled()) SpiderDebug.log("short-drama-queue", "ended queued=%s fallbackUsed=%s", mShortDramaQueuedEpisode != null, mShortDramaQueueFallbackUsed);
                     scheduleShortDramaEndedFallback();
                     break;
                 }
@@ -12075,8 +12087,18 @@ private void setupSeekPreview() {
         if (!isShortDramaSession()) return;
         // 详情页里不替用户决定全屏：预览/详情拿到 READY 也不能自动跳到全屏，否则返回会直接退页。
         if (!isFullscreen()) return;
+        boolean portrait = isPortraitVideo();
+        SpiderDebug.log("short-drama-queue", "orient apply portrait=%s manualRotate=%s rotate=%s", portrait, manualRotate, isRotate());
+        // 用户手动转过方向就由他决定：这里只按当前形态还布局与手势，绝不改方向。
+        // 否则每集 READY 都会把用户转出来的方向按素材重新摆一次。
+        if (manualRotate) {
+            applyNormalFullscreenLayout();
+            syncShortDramaGesture();
+            hideControl();
+            return;
+        }
         // 旋转/铺满看画面比例，不看是不是短剧：横屏素材保持普通全屏形态。
-        if (!isPortraitVideo()) {
+        if (!portrait) {
             resetShortDramaLayout();
             return;
         }
@@ -12090,7 +12112,8 @@ private void setupSeekPreview() {
         if (!isFullscreen()) {
             setFullscreen(true);
             mBinding.video.setLayoutParams(new RelativeLayout.LayoutParams(RelativeLayout.LayoutParams.MATCH_PARENT, RelativeLayout.LayoutParams.MATCH_PARENT));
-            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT);
+            // 方向按素材宽高比定，和 enterFullscreen 同一条规则：竖屏素材才锁竖屏。
+            setRequestedOrientation(PlaybackOrientation.getEnterFullscreenOrientation(isPortraitVideo()));
             mKeyDown.resetScale();
         }
         syncShortDramaGesture();
@@ -12102,9 +12125,9 @@ private void setupSeekPreview() {
     /**
      * 手势轴向跟着呈现形态走：短剧竖屏全屏时整屏上下滑切集、长按后上下滑调亮度/音量。
      * <p>
-     * 必须由「当前是否处于短剧全屏」推导，不能在进入时置一次了事：横屏短剧允许自由旋转，
-     * 转回竖屏会走 exitFullscreen 退回内嵌小窗，此时若手势仍是短剧那套，在详情页上
-     * 竖滑就会误切集。同理换到另一部短剧时形态保持不变，标记也不该被清掉。
+     * 必须由「当前是否处于短剧全屏」推导，不能在进入时置一次了事：横屏素材在普通全屏形态下
+     * 由旋转按钮换向，退回内嵌小窗时若手势仍是短剧那套，在详情页上竖滑就会误切集。
+     * 同理换到另一部短剧时形态保持不变，标记也不该被清掉。
      */
     private void syncShortDramaGesture() {
         if (mKeyDown != null) mKeyDown.setShortDrama(isFullscreen() && isShortDramaSession() && isPortraitVideo());
@@ -12115,11 +12138,25 @@ private void setupSeekPreview() {
                 && player().getVideoWidth() > 0 && player().getVideoHeight() > 0 && player().isPortrait();
     }
 
-    /** 横屏短剧回普通全屏形态：还原画面布局比例，避免继续沿用竖屏铺满的裁切。 */
-    private void resetShortDramaLayout() {
+    /** 普通全屏形态的画面布局（不动方向）：横屏素材与用户手动转过方向时共用。 */
+    private void applyNormalFullscreenLayout() {
         mBinding.video.setLayoutParams(new RelativeLayout.LayoutParams(RelativeLayout.LayoutParams.MATCH_PARENT, RelativeLayout.LayoutParams.MATCH_PARENT));
         if (mKeyDown != null) mKeyDown.resetScale();
-        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_FULL_USER);
+        // 短剧竖屏铺满的裁切要一起交还，否则横过来还是被裁过的那块画面。
+        applyResizeMode(getScale());
+    }
+
+    /**
+     * 横屏短剧全屏：回到普通全屏形态并锁定横屏。
+     *
+     * <p>这里不能用 {@code FULL_USER}：它跟随手机握持方向，竖持看横屏短剧会被摆回竖屏，
+     * 于是「从历史进入」「快进后」「切集后」都变成了强制竖屏。方向要由素材宽高比决定，
+     * 用户想改就按旋转按钮走 {@link #onRotate()}。
+     */
+    private void resetShortDramaLayout() {
+        applyNormalFullscreenLayout();
+        setRequestedOrientation(PlaybackOrientation.getEnterFullscreenOrientation(false));
+        setRotate(false);
     }
 
     private void setShortDramaScale() {
@@ -12411,6 +12448,8 @@ private void setupSeekPreview() {
 
     @Override
     protected void onResume() {
+        // 规则 refreshVideoUrl 需要找到「当前正在播的页面」，进前台即挂上、销毁即摘掉
+        com.fongmi.android.tv.plugin.hiker.HikerPlay.attach(this);
         if (mAudioMiniMode && !mAudioMiniExpanding) {
             super.onResume();
             showLastBrowser();
@@ -12566,8 +12605,63 @@ private void setupSeekPreview() {
         super.onPause();
     }
 
+    /* ---------------- 海阔规则：refreshVideoUrl ---------------- */
+
+    /**
+     * 手册 {@code refreshVideoUrl(url, reset)}：把「当前这一集」换成规则给的新地址继续播。
+     *
+     * <p>落到 {@code PlayerManager.refreshPlaybackResult}：沿用换线路/换内核那段「重建引擎、
+     * 恢复位置」的机制，但不动内核选择与解码开关。不重新解析详情、不切集、不改标题；
+     * {@code reset=true} 才从 0 开始。
+     * 规则地址里带的 {@code @headers=} 已在引擎侧剥进 headers，这里合并进 Result 头。
+     */
+    @Override
+    public boolean refreshPlayUrl(String url, java.util.Map<String, String> headers, boolean reset) {
+        if (android.text.TextUtils.isEmpty(url)) return false;
+        if (player() == null) {
+            com.github.catvod.crawler.SpiderDebug.log("hiker", "refreshVideoUrl 当前没有播放器，已忽略 url=%s", url);
+            return false;
+        }
+        final String target = url;
+        final java.util.Map<String, String> extra = headers == null
+                ? new java.util.LinkedHashMap<>() : new java.util.LinkedHashMap<>(headers);
+        final boolean fromStart = reset;
+        // 播放实例、选集状态、进度都只在主线程读，避免规则线程读到半更新的状态
+        com.fongmi.android.tv.App.post(() -> {
+            try {
+                PlayerManager manager = player();
+                com.fongmi.android.tv.bean.Flag flag = getFlag();
+                com.fongmi.android.tv.bean.Episode episode = getEpisode();
+                if (manager == null || flag == null || episode == null) {
+                    com.github.catvod.crawler.SpiderDebug.log("hiker", "refreshVideoUrl 当前没有在播的一集，已忽略 url=%s", target);
+                    return;
+                }
+                long position = fromStart ? 0 : manager.getPosition();
+                float speed = manager.getSpeed();
+                boolean repeat = manager.isRepeatOne();
+                java.util.Map<String, String> merged = new java.util.LinkedHashMap<>();
+                java.util.Map<String, String> current = manager.getHeaders();
+                if (current != null) merged.putAll(current);
+                merged.putAll(extra);
+                com.fongmi.android.tv.bean.Result result = new com.fongmi.android.tv.bean.Result();
+                result.setUrl(target);
+                result.setHeader(merged);
+                com.github.catvod.crawler.SpiderDebug.log("hiker",
+                        "refreshVideoUrl key=%s url=%s headers=%d reset=%s position=%d",
+                        getKey(), target, merged.size(), String.valueOf(fromStart), position);
+                manager.refreshPlaybackResult(result, activePlaybackKey(), buildMetadata(), isUseParse(),
+                        position, speed, repeat);
+            } catch (Throwable e) {
+                com.github.catvod.crawler.SpiderDebug.log("hiker", "refreshVideoUrl 播放器接管失败 url=%s err=%s\n%s",
+                        target, e.toString(), android.util.Log.getStackTraceString(e));
+            }
+        });
+        return true;
+    }
+
     @Override
     protected void onDestroy() {
+        com.fongmi.android.tv.plugin.hiker.HikerPlay.detach(this);
         TrickplayStore.stopBackground();
         cancelPendingSeekPreview();
         mSeekPreviewHandler.removeCallbacksAndMessages(null);

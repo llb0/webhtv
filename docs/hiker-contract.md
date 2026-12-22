@@ -1,0 +1,157 @@
+# 海阔视界（hiker）规则契约对照表
+
+依据：hiker 官方开发手册 `app/src/main/assets/help_js.json`（82 节）、`help_rules.json`（35 节）、
+`help_film_list_rules.json`（7 节）、`help_tag.json`（21 节），逐节核对本仓库 webhtv 的 hiker 运行时
+（`hiker-core/.../service/parser/JSEngine.java`、`app/.../plugin/hiker/HikerSpider.java`）实现状态。
+
+状态含义：
+
+- ✅ 等价：语义与手册一致，规则可以照搬
+- ◐ 近似：能用，但与海阔的实现有已知差异（差异写在说明里）
+- ⚠ 占位：方法存在、调用不报错，但只打 WARN 不做实际动作
+- ❌ 未实现：规则调用会拿不到预期结果（说明里给出原因）
+
+## 1. 结果与解析
+
+| 手册节 | API | 状态 | 说明 |
+| --- | --- | --- | --- |
+| 返回结果数据 | `setResult` | ✅ | `col_type` 走宿主的 `ArticleColTypeEnum` 映射 |
+| 返回结果数据 | `setPreResult` | ✅ | 预结果按 callbackKey 暂存，`setResult` 到达时按「预结果 + 本次结果」合并下发；预结果那次也下发，但不摘 callback，避免后一条 `setResult` 丢失 |
+| 解析规则增强 | `getResCode` / `setHomeResult` / `setError` | ✅ | |
+| 解析规则增强 | `pdfh` / `pdfa` / `pd` | ✅ | JSoup + hiker 选择器语法（`@`/`&&`/`Text`/`Html`/`attr`） |
+| 执行 XPath 规则 | `xpath` / `xpathArray` | ✅ | JAXP，命名空间按手册忽略 |
+| 最新章节 | `setLastChapterRule` / `getResCode` | ✅ | |
+| 工具 | `$.rule` / `$.lazyRule` / `$.x5Rule` / `$.toString` / `$.require` / `$.exports` | ✅ | 由 `Hikerurl.js`（脚本自带）提供，运行时已注入 `$.exports` 命名空间 |
+| 工具 | `$.fn.image` / `$.fn.input` / `$.fn.confirm` | ❌ | 手册只描述用途、未给链接格式；上游 `Hikerurl.js` 只有 v2（缺这三项），无参考实现可照搬，不自造协议 |
+| JS 域内变量 | `MY_URL/MY_PAGE/MY_NAME/MY_RULE/MY_PARAMS/MY_CALLBACK_KEY/...` | ✅ | `MY_CLASS_NAME/MY_CLASS_URL` 按手册仅首页且规则写了替换词时可用；`MY_KEYWORD` 由搜索链路注入 |
+| JS 域内变量 | `MY_SORT_*` / `MY_AREA_*` / `MY_YEAR_*` | ✅ | 规则的 `area_name/area_url`、`year_name/year_url`、`sort_name/sort_url` 转成宿主筛选条，选中值回写成 `MY_*_NAME/MY_*_URL` 并替换 `fyarea/fyyear/fysort/fyAll` |
+
+## 2. 网络
+
+| 手册节 | API | 状态 | 说明 |
+| --- | --- | --- | --- |
+| 发起请求 | `fetch` / `post` / `request` / `buildUrl` | ✅ | okhttp 后端，`headers/body/method/timeout/toHex/withHeaders/onlyHeaders/withStatusCode` 语义照搬 |
+| 发起请求类似 ajax | `http.fetch().headers().success().error().start()` | ◐ | 已封装，但 `start()` 内部同步执行，回调立即触发（海阔是异步） |
+| 批量请求 | `batchFetch` / `batchExecute` | ✅ | 线程池并发，结果顺序与入参一致 |
+| Cookie | `fetchCookie`、自动 Set-Cookie 回填、`#noCookie#` | ✅ | 进程内按 host 存 cookie；规则自带 `Cookie` 头优先；写 `#noCookie#` 表示本次不带 |
+| 自定义 DNS | `registerDNS` | ◐ | 仅对 hiker 运行时的域名解析做映射，不影响宿主播放器 |
+| ipping | `ipping` / `findReachableIP` | ✅ | 80 端口连通性探测 |
+| 获取手机 IP | `getIP` | ✅ | |
+| 本地文件下载 | `?url=` 后缀解析 | ✅ | m3u8 本地化下载时解析真实地址 |
+| 下载文件到本地 | `downloadFile` / `requireDownload` | ✅ | |
+| 搜索引擎链接 | `search_url` 的 `**`/`%%` 占位 + `searchFind` | ✅ | 关键词编码替换、`fypage` 固定首页、`searchFind` 写 `*` 时复用 `find_rule`，页面 `MY_TYPE=search` |
+| JS 预处理 | `preRule` | ✅ | 首页与搜索解析前都会先跑一遍（规则常用来取 cookie） |
+| WebView 获取源码 | `fetchCodeByWebView` | ✅ | 宿主无窗口 WebView（`HikerWebCapture`）：支持 `headers`、`blockRules` 拦截、`timeout`、`checkJs` 就绪判定，同步阻塞取 outerHTML |
+
+## 3. 编解码
+
+| 手册节 | API | 状态 | 说明 |
+| --- | --- | --- | --- |
+| JS 里面编解码 | `decodeStr` / `encodeStr` / `base64Encode` / `base64Decode` / `aesEncode` / `aesDecode` / `rsaEncrypt` / `rsaDecrypt` | ✅ | |
+| 编解码增强 | `getCryptoJS` | ✅ | 走规则资源里的 crypto-js |
+| md5 | `md5` | ✅ | |
+| RC4 加解密 | `rc4.encode/decode` | ✅ | 运行时内置实现，字符集按 UTF-8 |
+| hexToBytes | `hexToBytes` | ✅ | |
+| 16 进制转 base64 | `hexToBase64` | ✅ | |
+| base64 / atob / btoa | `atob` / `btoa` / `window0.atob` / `window0.btoa` | ✅ | |
+| base64 byte 数组 | `_base64.decode` / `decodeToString` / `encodeToString` | ✅ | flags 语义（NO_PADDING/NO_WRAP/URL_SAFE） |
+| 图片转 base64 | `convertBase64Image` | ✅ | |
+| 写入 16 进制文件 | `writeHexFile` | ✅ | |
+
+## 4. 存储
+
+| 手册节 | API | 状态 | 说明 |
+| --- | --- | --- | --- |
+| 常用方法 | `putMyVar` / `getMyVar` / `clearMyVar` / `putVar` / `getVar` / `clearVar` / `listMyVarKeys` | ✅ | 按规则标题隔离；`listMyVarKeys` 本轮补齐 |
+| 私有化存储 | `getItem` / `setItem` / `clearItem` / `readFile` / `saveFile` / `deleteFile` / `fileExist` | ✅ | |
+| 公开存储 | `setPublicItem` / `getPublicItem` / `clearPublicItem` | ✅ | 删规则不清，与手册一致 |
+| `storage0` | `storage0.putMyVar/getMyVar/...` | ✅ | 运行时对象，本轮补齐 |
+| 配置管理 | `initConfig` / `config` | ✅ | 运行时对象，仅在本页面内可见 |
+
+## 5. 页面与界面
+
+| 手册节 | API | 状态 | 说明 |
+| --- | --- | --- | --- |
+| 修改页面标题 | `getPageTitle` / `setPageTitle` | ✅ | 同时写 kv，供回读 |
+| 修改页面图片地址 | `setPagePicUrl` | ✅ | |
+| 修改页面附加参数 | `setPageParams` | ✅ | 本轮补齐 |
+| 修改最新章节规则 | `setLastChapterRule` | ✅ | |
+| 复制到剪贴板 | `copy` | ✅ | |
+| 图片保存 | `saveImage` | ✅ | |
+| 显示/隐藏 Loading | `showLoading` / `hideLoading` | ✅ | |
+| 消息提示 | `toast` | ✅ | |
+| 显示确认弹窗 | `confirm` | ⚠ | 需要宿主弹窗 sink，当前只记 WARN |
+| 下拉选择框 | `showSelectOptions` | ⚠ | 同上 |
+| 页面生命周期监听 | `addListener` | ✅ | |
+| 动态刷新界面元素 | `addItemBefore` / `addItemAfter` / `updateItem` / `deleteItem` / `deleteItemByCls` / `findItem` / `findItemsByCls` | ✅ | 依赖宿主 ItemBridge；本轮补齐 `findItem/findItemsByCls` 的对外名字（原来只有 `_findItem`） |
+| 关闭页面 | `closeMe` / `back` | ✅ | |
+| 刷新页面 | `refreshPage` | ✅ | |
+| 页面单独窗口 | `extra.newWindow` / `windowId` / `x5://` / `func://background` | ◐ | 宿主是单窗口：`x5://` 条目改为内置 WebView 打开（带规则 UA），`func://…` 回明确提示，`newWindow/windowId` 只记日志；同一 windowId 再点会重新打开一层，是单窗口的必然差别 |
+| 沉浸式 | 手册本节无方法名（由页面类型决定） | — | 不适用 |
+
+## 6. 规则与订阅
+
+| 手册节 | API | 状态 | 说明 |
+| --- | --- | --- | --- |
+| 规则订阅 | `hasHomeSub` / `getHomeSub` | ✅ | |
+| 常用历史规则 | `getLastRules` | ✅ | | |
+| 小程序数量 | `getRuleCount` | ✅ | |
+| 所有首页样式 | `getColTypes` | ✅ | |
+| 刷新 X5 链接/内容 | `refreshX5Desc` / `refreshX5WebView` | ✅ / ⚠ | 前者可用，后者依赖 WebView 实例 |
+| 云剪贴板 | `getPastes` / `parsePaste` / `sharePaste` | ◐ | 海阔服务端未开源：列表返回空，`parsePaste` 按普通链接抓取，`sharePaste` 返回空 |
+| 提交规则到云仓库 | `publishRule` | ⚠ | 无云仓库服务端 |
+| 远程模块引用 | `requireCache` / `fetchCache` / `deleteCache` | ✅ | 落在规则缓存目录 |
+| 全局模块引用 | `requirejs` | ✅ | 支持 http/file/hiker://page 三类路径；返回 `module.exports` 对象本体（走 eval 注入，不是字符串） |
+
+## 7. 播放相关
+
+| 手册节 | API | 状态 | 说明 |
+| --- | --- | --- | --- |
+| 缓存 m3u8 索引 | `cacheM3u8` / `batchCacheM3u8` | ✅ | |
+| 修正 m3u8 路径 | `fixM3u8` | ✅ | |
+| 刷新播放地址 | `refreshVideoUrl` | ✅ | `HikerHost.PlayBridge` → `HikerPlay` → 两端 `VideoActivity.refreshPlayUrl` → `PlayerManager.refreshPlaybackResult`：换 Result、保内核与解码、按 `reset` 决定是否从 0；引擎重建有短暂中断（与自动换源同量级），非热替换 |
+| 执行 webRule 代码 | `executeWebRule` | ✅ | 同一 WebView 通道：每 `checkTime`（默认 250ms）执行一次脚本直到返回非空，支持 `ua`/`blockRules`/`timeout` |
+| 移除 M3U8 广告片段 | `clearM3u8AdLazy` / `clearM3u8Ad` | ✅ | lazy 形式把 `$.clearM3u8Ad(input, …)` 拼成 `@lazyRule`；立即形式下载 m3u8 → 删两段 `#EXT-X-DISCONTINUITY` 之间的分片 → 返回 `file://` |
+| png 分段 m3u8 | `cacheM3u8WithPngProxy` / `convertM3u8WithPngProxy` | ⚠ | 代理已有；还缺「png 分段转 ts」的转换实现（海阔这段写在它自己的 JS 插件里，本仓库无源码可照搬） |
+| 启动代理服务器 | `startProxyServer` | ✅ | 复用宿主 HTTP 端口，路径 `/hiker/m3u8/<token>.m3u8`；每次请求把 query 交给规则 JS（`MY_PARAMS`）；返回纯内容或 `{body,headers,statusCode}`，默认 Content-Type `application/vnd.apple.mpegurl` |
+| 切换倒序/顺序 | `setPageReverse` / `isPageReversed` | ✅ | 输出选集/目录列表时按设置反转 |
+
+## 8. 系统能力
+
+| 手册节 | API | 状态 | 说明 |
+| --- | --- | --- | --- |
+| 应用版本号 | `getAppVersion` | ✅ | |
+| 获取文件绝对路径 | `getPath` | ✅ | |
+| 手机 CPU 架构 | `getCpuAbi` | ✅ | |
+| 加载 java 字节码 | `loadJavaClass` | ⚠ | 只支持宿主已内置的类，不做动态字节码加载 |
+| 定时周期任务 | `registerTask` / `unRegisterTask` | ✅ | 真实调度（`ScheduledExecutorService`，最小 500ms），随页面解析结束自动清理 |
+| 打开第三方软件 | `openAppIntent` | ⛔ | 按用户决定不放开，只记 WARN（策略不开放，非能力缺失） |
+| 二维码 | `createQRCode` / `startQRScanPage` | ✅ | 走 `HikerHost.UiBridge`：二维码用宿主 `QRCode` 渲染（`showInput` 时可改文本重绘），扫码走双端 `ScanActivity` 的 `hikerRaw` 模式，结果交回规则动作分发 |
+| 同步锁定任务 | `syncExecute` | ✅ | 本轮补齐 |
+| 精准搜索模式 | `getSearchMode` / `setSearchMode` / `searchContains` | ✅ | 本轮补齐 |
+| 获取子页面内容 | `request` | ✅ | |
+| 获取 URL 参数 | `getParam` | ✅ | |
+| WebView 取源码链接前缀 | `webview://` | ✅ | 在 `HikerEngine.fetch` 里剥前缀走宿主无窗口 WebView，之后沿用同一条规则解析链路 |
+| 记录日志 | `log` | ✅ | |
+
+## 9. 本轮核对补记（界面/条目/动作/图片）
+
+| 手册节 | API | 状态 | 说明 |
+| --- | --- | --- | --- |
+| 确认框 | `confirm` | ✅ | `WebHtvAlertDialogBuilder`，确认/取消分别执行回调 js；无需点击即可弹 |
+| 下拉选择 | `showSelectOptions` | ✅ | 列表对话框，选中项作为 `input` 传给回调 js |
+| 条目增删改 | `findItem` / `findItemsByCls` / `addItem` / `deleteItem` | ✅ | 引擎内页缓冲：id 取 `extra.id`、cls 取 `extra.cls`（空格分词），改动后整表回推；锚点缺失时追加并 WARN |
+| 搜索回调 | `setSearchResult` | ✅ | 与 `setResult` 同语义（此前直接报「阶段2未接入」） |
+| 动作型条目 | `toast://` / `copy://` / `share://` / `refreshPage` / `refreshX5WebView` / `javascript:` | ◐ | 生成动作卡、点击走宿主动作分发；`toast`/`copy`/`share`/`refresh*` 可用，`javascript:` 需要网页上下文只记日志 |
+| 图片解密 | `@js=` / `@headers=` 图片后缀 | ✅ | `HikerImageModel` + `HikerImageLoader`（Glide 注册）：按规则头取字节 → 跑脚本 → 解码；失败回落原图并记日志 |
+| 播放地址请求头 | `@headers=` | ✅ | 解析后并入播放头，地址本体剥掉后缀再交给播放器 |
+| 目录分页 | `fypage` | ✅ | 目录内按页取（此前固定第一页） |
+| 错误与日志 | — | ✅ | 五个入口方法统一 try/catch（异常带堆栈落宿主调试日志）；JS 报错、解析超时、空结果、被丢弃条目均有记录 |
+
+## 10. 已知缺口（宿主侧，非 API 契约）
+
+1. **png 分段 m3u8**：代理通道已通，缺 png→ts 的字节转换实现（海阔把它写在自带 JS 插件里，本仓库无源码）。
+2. **多窗口页面**：`extra.newWindow` 按单窗口降级（`x5://` 能打开、`windowId` 不能回到已开的那一页）。
+3. **云仓库 / 云剪贴板服务端**：海阔未开源，相关接口只能降级。
+4. **`refreshVideoUrl`**：已接（`refreshPlaybackResult`），但宿主没有「一边解一边换流」的热替换，重建引擎时有一次短暂中断；做不到零中断。
+5. **`$.fn.image/input/confirm`**：手册未给完整链接格式，按已公开的 `@headers=`/`@js=` 语义实现。

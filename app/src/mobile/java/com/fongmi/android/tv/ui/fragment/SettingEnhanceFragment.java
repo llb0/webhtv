@@ -37,6 +37,7 @@ import com.fongmi.android.tv.ui.dialog.AudioSourceDialog;
 import com.fongmi.android.tv.ui.dialog.ComicSourceDialog;
 import com.fongmi.android.tv.ui.dialog.NovelSourceDialog;
 import com.fongmi.android.tv.ui.dialog.ShortDramaSourceDialog;
+import com.fongmi.android.tv.ui.dialog.HikerImportDialog;
 import com.fongmi.android.tv.ui.dialog.SourceBlockDialog;
 import com.fongmi.android.tv.ui.dialog.CspWarmupDialog;
 import com.fongmi.android.tv.ui.dialog.CustomCspDialog;
@@ -106,6 +107,7 @@ public class SettingEnhanceFragment extends BaseFragment {
         mBinding.shortDramaSource.setOnClickListener(this::setShortDramaSource);
         mBinding.debugLog.setOnClickListener(this::setDebugLog);
         mBinding.fileSites.setOnClickListener(view -> SourceBlockDialog.show(requireContext(), this::setText));
+        mBinding.hikerImport.setOnClickListener(view -> HikerImportDialog.show(requireActivity(), this::setText));
         mBinding.siteHealthSort.setOnClickListener(view -> SiteHealthDialog.show(this, this::setText));
         mBinding.siteHealthSort.setOnLongClickListener(this::clearSiteHealth);
         mBinding.webHomeExtension.setOnClickListener(view -> WebHomeExtensionDialog.show(this, this::setText));
@@ -169,6 +171,7 @@ public class SettingEnhanceFragment extends BaseFragment {
                 mBinding.siteHealthSort,
                 mBinding.debugLog,
                 mBinding.fileSites,
+                mBinding.hikerImport,
                 mBinding.playbackWebhook,
                 mBinding.pluginManager
         };
@@ -186,6 +189,7 @@ public class SettingEnhanceFragment extends BaseFragment {
         safeSet("shortDramaSource", mBinding.shortDramaSourceText, () -> getSwitch(!ShortDramaConfig.objectFrom(Setting.getShortDramaConfig()).getDisplayRules().isEmpty()));
         safeSet("debugLog", mBinding.debugLogText, () -> getSwitch(Setting.isDebugLog()));
         safeSet("fileSites", mBinding.fileSitesText, () -> getString(R.string.setting_source_block_count, Setting.getSourceBlockedCount(), Setting.SOURCE_ALL.length) + " · " + getString(R.string.setting_idj_sites_state, getSwitch(Setting.isIdjSitesEnabled()), getSwitch(Setting.isIdjAdultAllowed())));
+        safeSet("hikerImport", mBinding.hikerImportText, () -> HikerImportDialog.summary(requireContext()));
         safeSet("siteHealthSort", mBinding.siteHealthSortText, this::getSiteHealthText);
         safeSet("webHomeExtension", mBinding.webHomeExtensionText, () -> {
             WebHomeExtensionRegistry.Snapshot webHomeExtension = WebHomeExtensionRegistry.get().snapshot();

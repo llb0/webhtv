@@ -203,6 +203,13 @@ public class PlayerManager implements ParseCallback {
     /** 点播失败要尽快暴露给换源/换线路径，只给两次短重试，避免死链让用户等十几秒。 */
     private static final int TRANSIENT_SOURCE_VOD_MAX_RETRY = 2;
     private static final long[] TRANSIENT_SOURCE_RETRY_DELAYS_MS = {600, 1200, 2000, 3000, 3000, 3000};
+    /**
+     * 片尾取不到尾部数据不是播放故障：不少源在末尾那次 m3u8 刷新会返回解析不了的内容，
+     * Exo 把它当成解析/解码失败（3003/hf5）而不是播完。已经越过结尾就按「播完」交付，
+     * 否则错误链会换核并重建播放器——重建会作废短剧队列并从 0 重播本集，正是
+     * 「片尾又回到本集开头」的来源。500ms 只用来兜住时长取整与末帧时间戳误差。
+     */
+    private static final long TAIL_ERROR_GRACE_MS = 500L;
     // 以内核常量为下标，长度随顺序表推导，避免新增内核时标记表长度漏改。
     private static final int PLAYER_COUNT = PlayerSetting.kernelIndexSize();
     private static final int MPV_AUTO_OUTPUT_PROBE_MAX_ATTEMPTS = 20;
@@ -424,11 +431,24 @@ public class PlayerManager implements ParseCallback {
     private int retry;
     private int localProxyRetry;
     private int transientSourceRetry;
+    /** 本条目已经按「片尾播完」交付过，避免同一处 EOF 误报重复触发切集。 */
+    private boolean tailEndedDelivered;
     private int prepareSeq;
     private int lutApplySeq;
     private long parseHealthStartedAt;
     private boolean[] playerFallbackTried;
     private final KernelFallbackState kernelFallbackState = new KernelFallbackState();
+    /**
+     * 自动回退后实测出过画面的内核，按作品键记录。
+     *
+     * <p>回退是「这台设备 + 这份流跑不动某个内核」的结论，同一部作品的下一集面对的是同一套
+     * 解码器和同一个站源，恢复成原意图只会把同一次失败再演一遍（日志里表现为每集先
+     * {@code IJK→EXO} 失败再回退，白等数秒）。所以只有换作品才还原用户的选择。</p>
+     */
+    private String effectiveKernelKey;
+    private int effectiveKernelPlayer = PlayerSetting.NONE;
+    private String pendingEffectiveKernelKey;
+    private int pendingEffectiveKernelPlayer = PlayerSetting.NONE;
     private int lutWarmupRecoveredErrors;
     private int mpvOutputEvaluationSeq;
     private int mpvAutoOutputProbeAttempts;
@@ -3351,6 +3371,8 @@ public void resetTrack(int type) {
 
     public void switchPlayer(int type, Result result, String key, MediaMetadata metadata, boolean useParse, long position, float speed, boolean repeat) {
         kernelFallbackState.clear();
+        // 用户亲手换内核：之前的「实测内核」不能再压着他这次的选择。
+        forgetEffectiveKernel();
         if (engine == null || player == null || result == null || result.hasMsg() || result.getRealUrl().isEmpty()) return;
         // 这里只会从用户主动选择内核的路径进入；清掉自动起播设置的会话覆盖，
         // 让后续取址/重建按用户刚选的内核走，而不是继续被旧覆盖拉回 IJK。
@@ -3398,8 +3420,61 @@ public void resetTrack(int type) {
         }
     }
 
+    /**
+     * 用一个新的取流结果顶替「当前这一条」继续播：保持内核与解码不变、保持播放位置。
+     *
+     * <p>和 {@link #switchPlayer(int, Result, String, MediaMetadata, boolean, long, float, boolean)}
+     * 的区别只在「谁发起的」：那个是用户亲手换内核，要作废实测内核记忆、清会话覆盖；
+     * 这里是解析规则自己算出了新地址（海阔的 {@code refreshVideoUrl}），
+     * 绝不能顺手把内核选择也改掉，否则规则一刷新地址，用户的解码选择就被冲掉了。
+     *
+     * <p>没有「一边解一边换流」的热替换：引擎会重建，因此有短暂中断，
+     * 与自动换源同量级；{@code position} 由调用方给（0 表示从头）。
+     */
+    public void refreshPlaybackResult(Result result, String key, MediaMetadata metadata, boolean useParse, long position, float speed, boolean repeat) {
+        if (engine == null || player == null || result == null || result.hasMsg() || result.getRealUrl().isEmpty()) {
+            if (SpiderDebug.isEnabled()) SpiderDebug.log("player", "refresh result skip：引擎或结果不可用");
+            return;
+        }
+        timeshift.clear();
+        beginPlaybackTrace("refresh-result");
+        int decode = engine.getDecode();
+        boolean wasPlayWhenReady = player.getPlayWhenReady();
+        prepareSeq++;
+        resetLutRuntimeState("refresh_result", true);
+        stopNativeAudioSession();
+        stopParse();
+        engine.release();
+        engine = buildEngine(playerType, decode);
+        player = engine.getPlayer();
+        playWhenReady = wasPlayWhenReady;
+        callback.onPlayerRebuild(player, false);
+        if (result.needParse() || useParse) {
+            pendingSwitchRestore = true;
+            pendingSwitchPositionMs = position;
+            pendingSwitchSpeed = speed;
+            pendingSwitchRepeat = repeat;
+            spec = PlaySpec.fromParse(result, key, metadata, useParse);
+            timeshift.start(spec);
+            bindPlaybackTrace();
+            if (SpiderDebug.isEnabled()) SpiderDebug.log("player", "refresh result parse decode=%d position=%d spec=%s", decode, position, debugSpec());
+            startParseJob(result, useParse);
+        } else {
+            spec = PlaySpec.from(result, key, metadata);
+            timeshift.start(spec);
+            bindPlaybackTrace();
+            if (SpiderDebug.isEnabled()) SpiderDebug.log("player", "refresh result fresh decode=%d position=%d spec=%s", decode, position, debugSpec());
+            setMediaItem(Constant.TIMEOUT_PLAY);
+            if (position > 0 && !timeshift.isActive()) seekTo(position);
+            if (speed != 1f) setSpeed(speed);
+            setRepeatOne(repeat);
+        }
+    }
+
     private void switchPlayer(int type, boolean manual) {
         kernelFallbackState.clear();
+        // 用户亲手选内核＝重新给出意图，之前的「实测内核」不能再压着他的选择。
+        if (manual) forgetEffectiveKernel();
         if (engine == null || player == null) return;
         type = PlayerSetting.sanitizePlayer(type);
         type = manual ? resolveManualPlayer(type) : resolveAvailablePlayer(type);
@@ -3446,7 +3521,16 @@ public void resetTrack(int type) {
 
     private void switchEngine(int type, boolean chosen, boolean notifyPrepare, int decode, long position, float speed, boolean repeat, boolean wasPlayWhenReady, String cause) {
         int previousType = playerType;
-        if (!chosen) kernelFallbackState.recordAutomaticTransition(previousType, type);
+        if (!chosen) {
+            kernelFallbackState.recordAutomaticTransition(previousType, type);
+            // 只有自动换核才可能变成「这份作品的实测内核」；用户手选的由历史记录承载。
+            pendingEffectiveKernelKey = getKey();
+            pendingEffectiveKernelPlayer = type;
+        } else {
+            // 用户亲手选内核：之前那次自动回退还没结账就作废，别让它顶掉用户的选择。
+            pendingEffectiveKernelKey = null;
+            pendingEffectiveKernelPlayer = PlayerSetting.NONE;
+        }
         int previousDecode = engine == null ? -1 : engine.getDecode();
         prepareSeq++;
         resetLutRuntimeState("switch_player", true);
@@ -5537,7 +5621,49 @@ public void resetTrack(int type) {
         return PlayerSetting.IJK;
     }
 
+    /**
+     * 同一部作品内实测可播的内核；没有记录或换了作品就返回 {@link PlayerSetting#NONE}。
+     *
+     * <p>给上层「起播前按历史选内核」用：历史只记录用户的选择，不代表这份流在这台设备上跑得动，
+     * 所以实测结论优先。</p>
+     */
+    public int effectivePlayerFor(String key) {
+        if (effectiveKernelPlayer == PlayerSetting.NONE) return PlayerSetting.NONE;
+        if (TextUtils.isEmpty(key) || !key.equals(effectiveKernelKey)) return PlayerSetting.NONE;
+        return effectiveKernelPlayer;
+    }
+
+    /** 新内核真正起播（READY）才算数：换核后立刻失败的内核不能变成「实测内核」。 */
+    private void confirmEffectiveKernel() {
+        int pending = pendingEffectiveKernelPlayer;
+        String key = pendingEffectiveKernelKey;
+        pendingEffectiveKernelPlayer = PlayerSetting.NONE;
+        pendingEffectiveKernelKey = null;
+        if (pending == PlayerSetting.NONE || TextUtils.isEmpty(key)) return;
+        effectiveKernelKey = key;
+        effectiveKernelPlayer = playerType;
+        if (SpiderDebug.isEnabled()) SpiderDebug.log("player", "effective-kernel key=%s player=%s",
+                key, getPlayerText(playerType));
+    }
+
+    private void forgetEffectiveKernel() {
+        effectiveKernelKey = null;
+        effectiveKernelPlayer = PlayerSetting.NONE;
+        pendingEffectiveKernelKey = null;
+        pendingEffectiveKernelPlayer = PlayerSetting.NONE;
+    }
+
     private void restoreKernelForNewPlayback() {
+        // 上一次播放遗留的候选内核不许跨作品结账。
+        pendingEffectiveKernelKey = null;
+        pendingEffectiveKernelPlayer = PlayerSetting.NONE;
+        // 同一部作品的自动连播沿用实测内核：回退判据是解码器/站源能力，不会因为换了一集而变。
+        int effective = effectivePlayerFor(getKey());
+        if (effective != PlayerSetting.NONE) {
+            kernelFallbackState.clear();
+            if (effective != playerType) preparePlayer(effective);
+            return;
+        }
         int intended = kernelFallbackState.consumeOr(playerType);
         if (intended != playerType) preparePlayer(intended);
     }
@@ -10347,6 +10473,12 @@ public void resetTrack(int type) {
 
         void onReload(String msg);
 
+        /**
+         * 片尾取不到尾部数据，已按「播完」处理：宿主应该走片尾推进，不要当播放错误弹提示。
+         */
+        default void onPlaybackTailError(long position, long duration, int code) {
+        }
+
         default void onPlayerRenderRequired() {
         }
 
@@ -10419,8 +10551,12 @@ public void resetTrack(int type) {
             if (state != Player.STATE_IDLE) App.removeCallbacks(runnable);
             if (SpiderDebug.isEnabled()) SpiderDebug.log("player", "state=%s spec=%s", stateName(state), debugSpec());
             publishPlaybackAutoContext(state != Player.STATE_IDLE);
+            // 片尾交付标记按条目生命周期重算：READY 是这一路真的在播（新条目/换源/重试），
+            // IDLE 是这一路结束。留着旧标记会让换集后的片尾误报被静默丢掉。
+            if (state == Player.STATE_READY || state == Player.STATE_IDLE) tailEndedDelivered = false;
             if (state == Player.STATE_READY) {
                 // 起播成功。环境不再靠锁独占（进详情时搜索已经停掉），这里不需要放手动作。
+                confirmEffectiveKernel();
                 rememberDuration();
                 cancelBufferingStallWatchdog();
                 completeMpvDirectFirstFrame(state);
@@ -10603,6 +10739,7 @@ public void resetTrack(int type) {
 
         @Override
         public void onPlayerError(@NonNull PlaybackException e) {
+            if (deliverTailErrorAsEnded(e)) return;
             App.removeCallbacks(mpvVideoOutputRunnable);
             if (recoverMpvDecoderInitialization(e)) return;
             App.removeCallbacks(runnable);
@@ -11219,6 +11356,32 @@ public void resetTrack(int type) {
             if (SpiderDebug.isEnabled()) SpiderDebug.log("player", "local proxy retry start attempt=%d spec=%s", attempt, debugSpec());
             setMediaItem();
         }, LOCAL_PROXY_RETRY_DELAY_MS);
+        return true;
+    }
+
+    /**
+     * 片尾取不到尾部数据按「播完」交付，不当播放故障处理。
+     *
+     * <p>判据只有位置：时长已知、非直播，且已越过结尾（留 {@link #TAIL_ERROR_GRACE_MS}
+     * 兜住取整误差）就认定是 EOF 误报。此时任何换核/重试/重建都只会把已经播完的内容
+     * 从头再放一遍，并且顺手作废短剧队列，所以直接交给宿主走片尾推进。
+     */
+    private boolean deliverTailErrorAsEnded(PlaybackException e) {
+        if (player == null || spec == null || tailEndedDelivered || isLive()) return false;
+        long duration = player.getDuration();
+        if (duration <= 0) return false;
+        long position = Math.max(0, player.getCurrentPosition());
+        if (position < duration - TAIL_ERROR_GRACE_MS) return false;
+        tailEndedDelivered = true;
+        int code = e == null ? 0 : e.errorCode;
+        PlaybackTrace.log("playback-error", playbackTrace.current(),
+                "tail-as-ended position=%d duration=%d code=%d", position, duration, code);
+        if (SpiderDebug.isEnabled()) {
+            SpiderDebug.log("player",
+                    "tail-as-ended position=%d duration=%d code=%d cause=%s spec=%s",
+                    position, duration, code, causeChain(e), debugSpec());
+        }
+        callback.onPlaybackTailError(position, duration, code);
         return true;
     }
 
