@@ -1969,6 +1969,8 @@ private final Task.Scope mPersonalRecommendationTasks = new Task.Scope(Task.reco
         // 引擎重建＝新引擎的第一次渲染，首帧标志必须重来，否则上一轮的首帧会替新引擎收圈。
         // 等待起点由播放器按当前片源记账（buildEngine 里已归零），宿主这边不用管。
         playbackFirstFrameRendered = false;
+        // 换内核重建＝Exo 播单里的下一项没了：短剧队列必须作废，否则播完仍屏蔽 legacy 切集。
+        if (mShortDramaQueueSessionActive || mShortDramaQueuedEpisode != null) invalidateShortDramaQueue("player-rebuild");
         setPlayerKernel();
         setDecode();
         setLut();
@@ -2919,6 +2921,10 @@ private void setupSeekPreview() {
      */
     private int applyHistoryPlayerKernel(String sourceUrl, boolean forcePrepare) {
         int kernel = mHistory == null ? PlayerSetting.getPlayer() : mHistory.getPlaybackPlayerOrDefault(kernelFlag());
+        // 历史只记用户的选择；这份作品在这台设备上是否跑得动由播放侧实测决定。
+        // 自动回退成功过的内核必须优先，否则每集都会把同一套解码器再失败一次。
+        int effective = player() == null ? PlayerSetting.NONE : player().effectivePlayerFor(getPlaybackKey());
+        if (effective != PlayerSetting.NONE) kernel = effective;
         // 本地 /file 代理地址正常带原后缀；若被编码/截断丢了后缀，再用当前文件名兜底判断。
         boolean legacyContainer = PlayerSetting.isLegacyContainer(sourceUrl)
                 || PlayerSetting.isLegacyContainer(getName());
@@ -4404,7 +4410,7 @@ private void setupSeekPreview() {
         mShortDramaQueuedResult = result;
         mShortDramaQueuedEpisode = target;
         player().setPlaylistPreloadDurationMs(5_000L);
-        if (SpiderDebug.isEnabled()) SpiderDebug.log("short-drama-queue", "append generation=%d index=%d kind=%s", generation, target.getIndex(), resolved.kind());
+        if (SpiderDebug.isEnabled()) SpiderDebug.log("short-drama-queue", "append generation=%d index=%d kind=%s url=%s", generation, descriptor.index(), resolved.kind(), url);
     }
 
     private void saveShortDramaEpisodeProgress(Episode episode) {
@@ -4539,6 +4545,8 @@ private void setupSeekPreview() {
 
     private void fallbackShortDramaQueued() {
         if (mShortDramaQueueFallbackUsed || mShortDramaQueuedEpisode == null) return;
+        // 播单已经自行切走（transition 消费了 queued）就不该再补一刀。
+        if (!mShortDramaQueue.shouldSuppressLegacyAutoAdvance()) return;
         mShortDramaQueueFallbackUsed = true;
         Episode target = mShortDramaQueuedEpisode;
         saveShortDramaEpisodeProgress(getEpisode());
@@ -4549,7 +4557,8 @@ private void setupSeekPreview() {
     private void scheduleShortDramaEndedFallback() {
         if (mShortDramaEndedFallbackScheduled) return;
         mShortDramaEndedFallbackScheduled = true;
-        App.post(mShortDramaEndedFallback, 1_500L);
+        // 引擎没重建时 Exo 播单会自己过渡，补切只在播单丢了下一项时才需要，没有等待的理由。
+        App.post(mShortDramaEndedFallback);
     }
 
     private void invalidatePlayerContent() {
@@ -10198,6 +10207,7 @@ private void setupSeekPreview() {
                 break;
             case Player.STATE_ENDED:
                 if (mShortDramaQueue.shouldSuppressLegacyAutoAdvance()) {
+                    if (SpiderDebug.isEnabled()) SpiderDebug.log("short-drama-queue", "ended queued=%s fallbackUsed=%s", mShortDramaQueuedEpisode != null, mShortDramaQueueFallbackUsed);
                     scheduleShortDramaEndedFallback();
                     break;
                 }

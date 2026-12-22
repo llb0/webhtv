@@ -429,6 +429,17 @@ public class PlayerManager implements ParseCallback {
     private long parseHealthStartedAt;
     private boolean[] playerFallbackTried;
     private final KernelFallbackState kernelFallbackState = new KernelFallbackState();
+    /**
+     * 自动回退后实测出过画面的内核，按作品键记录。
+     *
+     * <p>回退是「这台设备 + 这份流跑不动某个内核」的结论，同一部作品的下一集面对的是同一套
+     * 解码器和同一个站源，恢复成原意图只会把同一次失败再演一遍（日志里表现为每集先
+     * {@code IJK→EXO} 失败再回退，白等数秒）。所以只有换作品才还原用户的选择。</p>
+     */
+    private String effectiveKernelKey;
+    private int effectiveKernelPlayer = PlayerSetting.NONE;
+    private String pendingEffectiveKernelKey;
+    private int pendingEffectiveKernelPlayer = PlayerSetting.NONE;
     private int lutWarmupRecoveredErrors;
     private int mpvOutputEvaluationSeq;
     private int mpvAutoOutputProbeAttempts;
@@ -3351,6 +3362,8 @@ public void resetTrack(int type) {
 
     public void switchPlayer(int type, Result result, String key, MediaMetadata metadata, boolean useParse, long position, float speed, boolean repeat) {
         kernelFallbackState.clear();
+        // 用户亲手换内核：之前的「实测内核」不能再压着他这次的选择。
+        forgetEffectiveKernel();
         if (engine == null || player == null || result == null || result.hasMsg() || result.getRealUrl().isEmpty()) return;
         // 这里只会从用户主动选择内核的路径进入；清掉自动起播设置的会话覆盖，
         // 让后续取址/重建按用户刚选的内核走，而不是继续被旧覆盖拉回 IJK。
@@ -3400,6 +3413,8 @@ public void resetTrack(int type) {
 
     private void switchPlayer(int type, boolean manual) {
         kernelFallbackState.clear();
+        // 用户亲手选内核＝重新给出意图，之前的「实测内核」不能再压着他的选择。
+        if (manual) forgetEffectiveKernel();
         if (engine == null || player == null) return;
         type = PlayerSetting.sanitizePlayer(type);
         type = manual ? resolveManualPlayer(type) : resolveAvailablePlayer(type);
@@ -3446,7 +3461,16 @@ public void resetTrack(int type) {
 
     private void switchEngine(int type, boolean chosen, boolean notifyPrepare, int decode, long position, float speed, boolean repeat, boolean wasPlayWhenReady, String cause) {
         int previousType = playerType;
-        if (!chosen) kernelFallbackState.recordAutomaticTransition(previousType, type);
+        if (!chosen) {
+            kernelFallbackState.recordAutomaticTransition(previousType, type);
+            // 只有自动换核才可能变成「这份作品的实测内核」；用户手选的由历史记录承载。
+            pendingEffectiveKernelKey = getKey();
+            pendingEffectiveKernelPlayer = type;
+        } else {
+            // 用户亲手选内核：之前那次自动回退还没结账就作废，别让它顶掉用户的选择。
+            pendingEffectiveKernelKey = null;
+            pendingEffectiveKernelPlayer = PlayerSetting.NONE;
+        }
         int previousDecode = engine == null ? -1 : engine.getDecode();
         prepareSeq++;
         resetLutRuntimeState("switch_player", true);
@@ -5537,7 +5561,49 @@ public void resetTrack(int type) {
         return PlayerSetting.IJK;
     }
 
+    /**
+     * 同一部作品内实测可播的内核；没有记录或换了作品就返回 {@link PlayerSetting#NONE}。
+     *
+     * <p>给上层「起播前按历史选内核」用：历史只记录用户的选择，不代表这份流在这台设备上跑得动，
+     * 所以实测结论优先。</p>
+     */
+    public int effectivePlayerFor(String key) {
+        if (effectiveKernelPlayer == PlayerSetting.NONE) return PlayerSetting.NONE;
+        if (TextUtils.isEmpty(key) || !key.equals(effectiveKernelKey)) return PlayerSetting.NONE;
+        return effectiveKernelPlayer;
+    }
+
+    /** 新内核真正起播（READY）才算数：换核后立刻失败的内核不能变成「实测内核」。 */
+    private void confirmEffectiveKernel() {
+        int pending = pendingEffectiveKernelPlayer;
+        String key = pendingEffectiveKernelKey;
+        pendingEffectiveKernelPlayer = PlayerSetting.NONE;
+        pendingEffectiveKernelKey = null;
+        if (pending == PlayerSetting.NONE || TextUtils.isEmpty(key)) return;
+        effectiveKernelKey = key;
+        effectiveKernelPlayer = playerType;
+        if (SpiderDebug.isEnabled()) SpiderDebug.log("player", "effective-kernel key=%s player=%s",
+                key, getPlayerText(playerType));
+    }
+
+    private void forgetEffectiveKernel() {
+        effectiveKernelKey = null;
+        effectiveKernelPlayer = PlayerSetting.NONE;
+        pendingEffectiveKernelKey = null;
+        pendingEffectiveKernelPlayer = PlayerSetting.NONE;
+    }
+
     private void restoreKernelForNewPlayback() {
+        // 上一次播放遗留的候选内核不许跨作品结账。
+        pendingEffectiveKernelKey = null;
+        pendingEffectiveKernelPlayer = PlayerSetting.NONE;
+        // 同一部作品的自动连播沿用实测内核：回退判据是解码器/站源能力，不会因为换了一集而变。
+        int effective = effectivePlayerFor(getKey());
+        if (effective != PlayerSetting.NONE) {
+            kernelFallbackState.clear();
+            if (effective != playerType) preparePlayer(effective);
+            return;
+        }
         int intended = kernelFallbackState.consumeOr(playerType);
         if (intended != playerType) preparePlayer(intended);
     }
@@ -10421,6 +10487,7 @@ public void resetTrack(int type) {
             publishPlaybackAutoContext(state != Player.STATE_IDLE);
             if (state == Player.STATE_READY) {
                 // 起播成功。环境不再靠锁独占（进详情时搜索已经停掉），这里不需要放手动作。
+                confirmEffectiveKernel();
                 rememberDuration();
                 cancelBufferingStallWatchdog();
                 completeMpvDirectFirstFrame(state);
