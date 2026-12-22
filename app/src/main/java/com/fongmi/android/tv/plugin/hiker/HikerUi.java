@@ -128,7 +128,7 @@ public final class HikerUi implements HikerHost.UiBridge {
             input.setVisibility(showInput ? View.VISIBLE : View.GONE);
             if (!TextUtils.isEmpty(text)) input.setText(text);
             renderQr(text, image);
-            android.app.AlertDialog dialog = new WebHtvAlertDialogBuilder(activity)
+            androidx.appcompat.app.AlertDialog dialog = new WebHtvAlertDialogBuilder(activity)
                     .setTitle("二维码")
                     .setView(view)
                     .setPositiveButton(showInput ? "生成" : activity.getString(android.R.string.ok), null)
@@ -136,7 +136,7 @@ public final class HikerUi implements HikerHost.UiBridge {
                     .create();
             dialog.show();
             if (showInput) {
-                dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
                     String value = input.getText() == null ? "" : input.getText().toString().trim();
                     if (TextUtils.isEmpty(value)) {
                         Notify.show("请输入内容");

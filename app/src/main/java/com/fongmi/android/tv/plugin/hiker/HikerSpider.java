@@ -563,7 +563,7 @@ public class HikerSpider extends Spider {
         // 倒序 key 是规则标题（JS 侧 setPageReverse 写的就是它），不是站点 id
         if (!com.fongmi.hiker.service.parser.JSEngine.isPageReversedFor(ruleTitle)) return list;
         JSONArray reversed = new JSONArray();
-        for (int i = list.length() - 1; i >= 0; i--) reversed.add(list.get(i));
+        for (int i = list.length() - 1; i >= 0; i--) reversed.put(list.get(i));
         return reversed;
     }
 
@@ -772,7 +772,7 @@ public class HikerSpider extends Spider {
             SpiderDebug.log(TAG, "dirContent 第 %d 页为空，按到底处理 url=%s", page, url);
             return "";
         }
-        list = applyReverse(rule.getTitle(), list);
+        list = applyReverse(parent.getTitle(), list);
         JSONObject root = new JSONObject();
         root.put("page", page);
         root.put("pagecount", page + 1);
