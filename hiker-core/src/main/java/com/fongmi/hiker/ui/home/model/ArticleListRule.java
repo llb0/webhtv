@@ -60,6 +60,8 @@ public class ArticleListRule implements Serializable, Cloneable {
     private String firstHeader;
     private String type;
     private String icon;
+    /** 最近一次使用时间戳（$.getLastRules 按它排序；webhtv 侧由站点加载时写入）。 */
+    private long lastUseTime;
     private String author;
     private String version;
     private String proxy;
@@ -149,6 +151,9 @@ public class ArticleListRule implements Serializable, Cloneable {
             return JSON.parseObject(toJson(), ArticleListRule.class);
         }
     }
+
+    public long getLastUseTime() { return lastUseTime; }
+    public void setLastUseTime(long lastUseTime) { this.lastUseTime = lastUseTime; }
 
     /** 原模型里用于 JS 内 _displayName 的展示名，缺省就是 title。 */
     public String getDisplayName() {

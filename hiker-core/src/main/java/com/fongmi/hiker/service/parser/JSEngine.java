@@ -11,15 +11,22 @@ import com.alibaba.fastjson.JSONObject;
 import com.fongmi.hiker.cache.HikerCache;
 import com.fongmi.hiker.compat.HikerEnv;
 import com.fongmi.hiker.compat.HikerFiles;
+import com.fongmi.hiker.compat.HikerHost;
 import com.fongmi.hiker.compat.HikerLog;
+import com.fongmi.hiker.constants.ArticleColTypeEnum;
 import com.fongmi.hiker.constants.JSONPreFilter;
 import com.fongmi.hiker.constants.UAEnum;
 import com.fongmi.hiker.model.MovieRule;
 import com.fongmi.hiker.ui.home.model.ArticleList;
 import com.fongmi.hiker.ui.home.model.ArticleListRule;
+import com.fongmi.hiker.utils.FileUtil;
 import com.fongmi.hiker.utils.HttpParser;
+import com.fongmi.hiker.utils.M3u8Utils;
+import com.fongmi.hiker.utils.RequireUtils;
 import com.fongmi.hiker.utils.StringUtil;
 import com.fongmi.hiker.utils.Utils;
+import com.fongmi.hiker.utils.encrypt.AesUtil;
+import com.fongmi.hiker.utils.encrypt.rsa.RSAEncrypt;
 
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
@@ -43,6 +50,8 @@ import org.mozilla.javascript.Undefined;
 import org.w3c.dom.NodeList;
 
 import java.io.ByteArrayInputStream;
+import dalvik.system.DexClassLoader;
+
 import java.io.File;
 import java.io.IOException;
 import java.lang.annotation.Annotation;
@@ -1328,6 +1337,1208 @@ public class JSEngine {
             return input.toString();
         }
         return input;
+    }
+
+    // ======================= 补齐的 JS API（照搬 hiker JSEngine 的 66 个方法） =======================
+
+    /** 规则级变量：key 前拼规则标题，和 hiker 一致（同名 key 在不同规则里互不干扰）。 */
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String getMyVar(@Parameter("o") Object o, @Parameter("defaultVal") Object defaultVal, @Parameter("ruleTitleKey") Object r) {
+        String rule = getRuleTitle(getString(r));
+        Object res = argsNativeObjectAdjust(o);
+        if (!(res instanceof String)) {
+            return "";
+        }
+        return getVar(rule + "@" + res, defaultVal);
+    }
+
+    @JSAnnotation
+    public void putMyVar(@Parameter("o") Object o, @Parameter("o2") Object o2, @Parameter("ruleTitleKey") Object r) {
+        String rule = getRuleTitle(getString(r));
+        Object res = argsNativeObjectAdjust(o);
+        if (!(res instanceof String)) {
+            return;
+        }
+        putVar2(rule + "@" + res, o2);
+    }
+
+    @JSAnnotation
+    public void clearMyVar(@Parameter("o") Object o, @Parameter("ruleTitleKey") Object r) {
+        String rule = getRuleTitle(getString(r));
+        Object res = argsNativeObjectAdjust(o);
+        if (!(res instanceof String)) {
+            return;
+        }
+        varMap.remove(rule + "@" + res);
+    }
+
+    @JSAnnotation
+    public void showLoading(@Parameter("o") Object o) {
+        Object oo1 = argsNativeObjectAdjust(o);
+        if (!(oo1 instanceof String)) {
+            return;
+        }
+        HikerHost.loading(true, (String) oo1);
+    }
+
+    @JSAnnotation
+    public void hideLoading() {
+        HikerHost.loading(false, null);
+    }
+
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String decodeStr(@Parameter("o1") Object o1, @Parameter("o2") Object o2) {
+        Object oo1 = argsNativeObjectAdjust(o1);
+        Object oo2 = argsNativeObjectAdjust(o2);
+        if (!(oo1 instanceof String) || !(oo2 instanceof String)) {
+            return "";
+        }
+        return HttpParser.decodeUrl((String) oo1, (String) oo2);
+    }
+
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String encodeStr(@Parameter("o1") Object o1, @Parameter("o2") Object o2) {
+        Object oo1 = argsNativeObjectAdjust(o1);
+        Object oo2 = argsNativeObjectAdjust(o2);
+        if (!(oo1 instanceof String) || !(oo2 instanceof String)) {
+            return "";
+        }
+        return HttpParser.encodeUrl((String) oo1, (String) oo2);
+    }
+
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String aesDecode(@Parameter("o1") Object o1, @Parameter("o2") Object o2) {
+        Object oo1 = argsNativeObjectAdjust(o1);
+        Object oo2 = argsNativeObjectAdjust(o2);
+        if (!(oo1 instanceof String) || !(oo2 instanceof String)) {
+            return "";
+        }
+        try {
+            return AesUtil.decrypt((String) oo1, (String) oo2);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String aesEncode(@Parameter("o1") Object o1, @Parameter("o2") Object o2) {
+        Object oo1 = argsNativeObjectAdjust(o1);
+        Object oo2 = argsNativeObjectAdjust(o2);
+        if (!(oo1 instanceof String) || !(oo2 instanceof String)) {
+            return "";
+        }
+        try {
+            return AesUtil.encrypt((String) oo1, (String) oo2);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** 规则里常写的 {@code eval($.getCryptoJS())}，返回打包进 assets 的 CryptoJS。 */
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String getCryptoJS() {
+        try {
+            return HikerEnv.assetString("aes.js");
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** RSA 加密；options 语义与 hiker 一致：config / type(1 公钥加 2 私钥加) / long / block。 */
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String rsaEncrypt(@Parameter("data") Object data, @Parameter("key") Object key, @Parameter("options") Object options) throws Exception {
+        Object oData = argsNativeObjectAdjust(data);
+        Object oKey = argsNativeObjectAdjust(key);
+        if (!(oData instanceof String) || !(oKey instanceof String)) {
+            return "";
+        }
+        int mLong = 1;
+        int mType = 1;
+        boolean mBlock = true;
+        String mConfig = null;
+        if (options != null && !isUndefined(options)) {
+            Map op = (Map) argsNativeObjectAdjust(options);
+            if (op.containsKey("config")) {
+                try {
+                    mConfig = (String) op.get("config");
+                } catch (Exception e) {
+                    e.printStackTrace();
+                }
+            }
+            if (op.containsKey("type")) {
+                try {
+                    mType = ((Double) op.get("type")).intValue();
+                } catch (Exception e) {
+                    e.printStackTrace();
+                }
+            }
+            if (op.containsKey("long")) {
+                try {
+                    mLong = ((Double) op.get("long")).intValue();
+                } catch (Exception e) {
+                    e.printStackTrace();
+                }
+            }
+            if (op.containsKey("block")) {
+                try {
+                    mBlock = (Boolean) op.get("block");
+                } catch (Exception e) {
+                    e.printStackTrace();
+                }
+            }
+        }
+        String mData = (String) oData;
+        String mKey = (String) oKey;
+        try {
+            switch (mType) {
+                case 1:
+                    return mConfig != null
+                            ? RSAEncrypt.encryptByPublicKey(mData, mKey, mConfig, mLong, mBlock)
+                            : RSAEncrypt.encryptByPublicKey(mData, mKey, mLong, mBlock);
+                case 2:
+                    return mConfig != null
+                            ? RSAEncrypt.encryptByPrivateKey(mData, mKey, mConfig, mLong, mBlock)
+                            : RSAEncrypt.encryptByPrivateKey(mData, mKey, mLong, mBlock);
+                default:
+                    return "";
+            }
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String rsaDecrypt(@Parameter("encryptBase64Data") Object encryptBase64Data, @Parameter("key") Object key, @Parameter("options") Object options) throws Exception {
+        Object oData = argsNativeObjectAdjust(encryptBase64Data);
+        Object oKey = argsNativeObjectAdjust(key);
+        if (!(oData instanceof String) || !(oKey instanceof String)) {
+            return "";
+        }
+        int mLong = 1;
+        int mType = 1;
+        boolean mBlock = true;
+        String mConfig = null;
+        if (options != null && !isUndefined(options)) {
+            Map op = (Map) argsNativeObjectAdjust(options);
+            if (op.containsKey("config")) {
+                try {
+                    mConfig = (String) op.get("config");
+                } catch (Exception e) {
+                    e.printStackTrace();
+                }
+            }
+            if (op.containsKey("type")) {
+                try {
+                    mType = ((Double) op.get("type")).intValue();
+                } catch (Exception e) {
+                    e.printStackTrace();
+                }
+            }
+            if (op.containsKey("long")) {
+                try {
+                    mLong = ((Double) op.get("long")).intValue();
+                } catch (Exception e) {
+                    e.printStackTrace();
+                }
+            }
+            if (op.containsKey("block")) {
+                try {
+                    mBlock = (Boolean) op.get("block");
+                } catch (Exception e) {
+                    e.printStackTrace();
+                }
+            }
+        }
+        String mData = (String) oData;
+        String mKey = (String) oKey;
+        try {
+            switch (mType) {
+                case 1:
+                    return mConfig != null
+                            ? RSAEncrypt.decryptByPrivateKey(mData, mKey, mConfig, mLong, mBlock)
+                            : RSAEncrypt.decryptByPrivateKey(mData, mKey, mLong, mBlock);
+                case 2:
+                    return mConfig != null
+                            ? RSAEncrypt.decryptByPublicKey(mData, mKey, mConfig, mLong, mBlock)
+                            : RSAEncrypt.decryptByPublicKey(mData, mKey, mLong, mBlock);
+                default:
+                    return "";
+            }
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String getRule(@Parameter("ruleStrKey") Object ruleStrKey) {
+        return (String) argsNativeObjectAdjust(ruleStrKey);
+    }
+
+    @JSAnnotation
+    public void refreshX5WebView(@Parameter("url") Object url) {
+        HikerHost.ui("refreshWebView", (String) argsNativeObjectAdjust(url));
+    }
+
+    @JSAnnotation
+    public void refreshX5Desc(@Parameter("desc") Object desc) {
+        HikerHost.ui("refreshX5Height", (String) argsNativeObjectAdjust(desc));
+    }
+
+    @JSAnnotation(alias = "refresh")
+    public void refreshPage(@Parameter("scrollTop") Object scrollTop) {
+        Object top = argsNativeObjectAdjust(scrollTop);
+        boolean toTop = top != null && !isUndefined(top) && top instanceof Boolean ? (Boolean) top : true;
+        HikerHost.ui("refresh", String.valueOf(toTop));
+    }
+
+    @JSAnnotation
+    public void back(@Parameter("refreshPage") Object refreshPage) {
+        Object refresh = argsNativeObjectAdjust(refreshPage);
+        boolean toRefresh = refresh != null && !isUndefined(refresh) && refresh instanceof Boolean ? (Boolean) refresh : true;
+        HikerHost.ui("back", String.valueOf(toRefresh));
+    }
+
+    @JSAnnotation
+    public void setLastChapterResult(@Parameter("o") Object o, @Parameter("callbackKey") Object callbackKey, @Parameter("ruleKey") Object ruleKey) {
+        setStrResult(o, callbackKey, ruleKey);
+    }
+
+    @JSAnnotation(alias = "listen")
+    public void addListener(@Parameter("event") Object event, @Parameter("listener") Object listener, @Parameter("callbackKey") Object callbackKey) {
+        String callbackStr = (String) argsNativeObjectAdjust(callbackKey);
+        OnFindCallBack onFindCallBack = callbackMap.get(callbackStr);
+        if (onFindCallBack == null) {
+            return;
+        }
+        Object event1 = argsNativeObjectAdjust(event);
+        Object listener1 = argsNativeObjectAdjust(listener);
+        if (event1 instanceof String && listener1 instanceof String) {
+            onFindCallBack.onUpdate((String) event1, (String) listener1);
+        }
+    }
+
+    /**
+     * 搜索结果回调。hiker 这里分 home / search 两路；webhtv 的搜索链路在阶段2 接，
+     * 现在先把 home 路（与 setHomeResult 等价）跑通，search 路给规则一个明确的错误，而不是静默空返回。
+     */
+    @JSAnnotation
+    public void setSearchResult(@Parameter("o") Object o, @Parameter("callbackKey") Object callbackKey,
+                                @Parameter("ruleKey") Object ruleKey, @Parameter("typeKey") Object typeKey) {
+        if ("home".equals(argsNativeObjectAdjust(typeKey))) {
+            callbackHomeResult(o, callbackKey, ruleKey, true);
+        } else {
+            HikerLog.w("setSearchResult：搜索回调阶段2 接入，本次忽略");
+            String callbackStr = (String) argsNativeObjectAdjust(callbackKey);
+            OnFindCallBack onFindCallBack = callbackMap.get(callbackStr);
+            if (onFindCallBack != null) onFindCallBack.showErr("搜索结果解析待接入（阶段2）");
+            callbackMap.remove(callbackStr);
+        }
+    }
+
+    @JSAnnotation
+    public void setPageTitle(@Parameter("title") String o) {
+        HikerHost.pageMeta("title", o);
+    }
+
+    @JSAnnotation
+    public void setPagePicUrl(@Parameter("title") String o) {
+        HikerHost.pageMeta("pic", o);
+    }
+
+    @JSAnnotation
+    public void setLastChapterRule(@Parameter("rule") String o) {
+        HikerHost.pageMeta("lastChapterRule", o);
+    }
+
+    @JSAnnotation
+    public void copy(@Parameter("o") Object o) {
+        String text = (String) argsNativeObjectAdjust(o);
+        if (StringUtil.isNotEmpty(text) && !"undefined".equalsIgnoreCase(text)) {
+            HikerHost.copy(text);
+        }
+    }
+
+    @JSAnnotation
+    public void saveImage(@Parameter("url") String o2, @Parameter("path") Object o1) {
+        String path = (String) argsNativeObjectAdjust(o1);
+        String urls = (String) argsNativeObjectAdjust(o2);
+        if (StringUtil.isNotEmpty(path) && !"undefined".equalsIgnoreCase(path)
+                && StringUtil.isNotEmpty(urls) && !"undefined".equalsIgnoreCase(urls)) {
+            path = getFilePath(path);
+            try {
+                M3u8Utils.downloadSync(urls, path, null);
+            } catch (Throwable e) {
+                HikerLog.e(e, "saveImage 失败 %s", urls);
+            }
+        }
+    }
+
+    @JSAnnotation(returnType = ReturnType.BOOL, alias = "exist")
+    public String fileExist(@Parameter("path") Object o1, @Parameter("ruleTitleKey") Object r) {
+        String path = (String) argsNativeObjectAdjust(o1);
+        if (StringUtil.isNotEmpty(path) && !"undefined".equalsIgnoreCase(path)) {
+            String rule = getRuleTitle(getString(r));
+            if (StringUtil.isNotEmpty(rule) && !path.contains(File.separator)) {
+                path = getFilesDir() + rule + File.separator + path;
+                return new File(path).exists() ? "true" : "false";
+            }
+            path = FileUtil.getExistFilePath(path);
+            if (path != null) {
+                return "true";
+            }
+        }
+        return "false";
+    }
+
+    @JSAnnotation(returnType = ReturnType.JSON, alias = "bf")
+    public String batchFetch(@Parameter("params") Object params, @Parameter("threadNum") Object threadNum, @Parameter("ruleKey") Object ruleKey) {
+        Object res = argsNativeObjectAdjust(params);
+        if (!(res instanceof JSONArray)) {
+            return "[]";
+        }
+        JSONArray jsonArray = (JSONArray) res;
+        return JSON.toJSONString(batchExecute(jsonArray, ruleKey, (index, url, options, ruleKey1) ->
+                fetch(url, options, ruleKey1)));
+    }
+
+    @JSAnnotation(returnType = ReturnType.VOID, alias = "be")
+    public void batchExecute(@Parameter("tasks") Object task, @Parameter("listener0") Object listener0,
+                             @Parameter(value = "success", defaultInt = 0) Object success,
+                             @Parameter("ruleKey") Object ruleKey) {
+        JSONArray tasks = (JSONArray) argsNativeObjectAdjust(task, true);
+        JSONObject listener = listener0 == null || isUndefined(listener0) ? null : (JSONObject) argsNativeObjectAdjust(listener0, true);
+
+        BaseFunction listenerFunc = listener != null && listener.containsKey("func") ? (BaseFunction) listener.get("func") : null;
+        Object listenerParam = listener == null ? null : listener.get("param");
+
+        Context context = Context.getCurrentContext();
+        int maxThread = Math.min(tasks.size(), 16);
+        int successCount = tasks.size();
+        Object oo1 = argsNativeObjectAdjust(success);
+        if (oo1 instanceof Integer) {
+            successCount = (Integer) oo1;
+        } else if (oo1 instanceof Double) {
+            successCount = ((Double) oo1).intValue();
+        }
+        if (successCount <= 0 || successCount > tasks.size()) {
+            successCount = tasks.size();
+        }
+        ExecutorService jsExecutorService = new ThreadPoolExecutor(maxThread, maxThread,
+                1L, TimeUnit.SECONDS, new LinkedBlockingDeque<>(4096));
+        CountDownLatch countDownLatch = new CountDownLatch(tasks.size());
+        AtomicInteger counter = new AtomicInteger(0);
+        String tag = HikerEnv.uuid();
+        for (int i = 0; i < tasks.size(); i++) {
+            JSONObject jsonObject = (JSONObject) (tasks.get(i));
+            int finalSuccessCount = successCount;
+            jsExecutorService.execute(() -> {
+                if (countDownLatch.getCount() > 0 && counter.get() >= finalSuccessCount) {
+                    countDownLatch.countDown();
+                    return;
+                }
+                HttpHelper.addTagForThread(tag);
+                Context ctx = context.getFactory().enterContext();
+                initRhino(ctx);
+                long start = System.currentTimeMillis();
+                String id = jsonObject.getString("id");
+                String error = null;
+                Object result = null;
+                try {
+                    BaseFunction func = (BaseFunction) jsonObject.get("func");
+                    Object param = jsonObject.get("param");
+                    Scriptable scope = func.getParentScope();
+                    result = func.call(ctx, scope, scope, new Object[]{param});
+                    counter.incrementAndGet();
+                } catch (Exception e) {
+                    e.printStackTrace();
+                    error = e.getMessage();
+                } finally {
+                    synchronized (countDownLatch) {
+                        try {
+                            if (listenerFunc != null && counter.get() <= finalSuccessCount) {
+                                Scriptable listenerScope = listenerFunc.getParentScope();
+                                Object res = listenerFunc.call(ctx, listenerScope, listenerFunc, new Object[]{listenerParam, id, error, result});
+                                if (res != null && !isUndefined(res)) {
+                                    Object oo2 = argsNativeObjectAdjust(res);
+                                    //用户主动返回了break表示已经获取到想要的结果了
+                                    if ("break".equals(oo2)) {
+                                        counter.getAndSet(finalSuccessCount);
+                                    }
+                                }
+                            }
+                        } catch (Exception e) {
+                            e.printStackTrace();
+                        }
+                        try {
+                            if (countDownLatch.getCount() > 0) {
+                                countDownLatch.countDown();
+                            }
+                        } catch (Exception e) {
+                            e.printStackTrace();
+                        }
+                        HikerLog.d("js task end, used %dms", System.currentTimeMillis() - start);
+                        try {
+                            if (Context.getCurrentContext() != null) {
+                                Context.exit();
+                            }
+                        } catch (Throwable e) {
+                            e.printStackTrace();
+                        }
+
+                        try {
+                            if (countDownLatch.getCount() > 0 && counter.get() >= finalSuccessCount) {
+                                for (long l = 0; l < countDownLatch.getCount(); l++) {
+                                    countDownLatch.countDown();
+                                }
+                            }
+                        } catch (Exception e) {
+                            e.printStackTrace();
+                        }
+                    }
+                }
+            });
+        }
+        try {
+            countDownLatch.await(tasks.size() / 16 * 30 + 30, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            e.printStackTrace();
+        }
+        HttpHelper.cancelByTag(tag);
+        try {
+            if (!jsExecutorService.isShutdown() && !jsExecutorService.isTerminated()) {
+                jsExecutorService.shutdownNow();
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String cacheM3u8(@Parameter("url") String url, @Parameter("options") Object options,
+                            @Parameter(value = "fileName", defaultValue = "video.m3u8") String fileName,
+                            @Parameter("ruleKey") Object ruleKey) {
+        fileName = StringUtil.isEmpty(fileName) ? "video.m3u8" : fileName;
+        String file = M3u8Utils.downloadM3u8(url, fileName, options, ruleKey);
+        return file.equals(url) ? url : file + "##" + url;
+    }
+
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String fixM3u8(@Parameter("url") String url, @Parameter("content") String content) {
+        return M3u8Utils.fixPath(content, url);
+    }
+
+    @JSAnnotation(returnType = ReturnType.JSON, alias = "bcm")
+    public String batchCacheM3u8(@Parameter("params") Object params, @Parameter("ruleKey") Object ruleKey) {
+        Object res = argsNativeObjectAdjust(params);
+        if (!(res instanceof JSONArray)) {
+            return "[]";
+        }
+        JSONArray jsonArray = (JSONArray) res;
+        return JSON.toJSONString(batchExecute(jsonArray, ruleKey, (index, url, options, ruleKey1) -> {
+            String file = M3u8Utils.downloadM3u8(url, "video" + index + ".m3u8", options, ruleKey1);
+            return file.equals(url) ? url : file + "##" + url;
+        }));
+    }
+
+    /** 走 WebView 取网页最终源码；宿主不实现时返回空串（规则里通常还会回退到 fetch）。 */
+    @JSAnnotation(returnType = ReturnType.STRING, alias = "fcbw")
+    public String fetchCodeByWebView(@Parameter("url") String url, @Parameter("options") Object options) {
+        Map<String, Object> op = options == null || isUndefined(options) ? null : (Map<String, Object>) argsNativeObjectAdjust(options);
+        return HikerHost.fetchByWebView(url, op);
+    }
+
+    @JSAnnotation
+    public void writeFile(@Parameter("filePath") String filePath, @Parameter("content") String content) {
+        stringToFile(content, getFilePath(filePath), null);
+    }
+
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String getPath(@Parameter("filePath") String filePath) {
+        return "file://" + getFilePath(filePath);
+    }
+
+    @JSAnnotation
+    public void saveFile(@Parameter("filePath") String filePath, @Parameter("content") String content, @Parameter("ruleTitleKey") Object r) {
+        String rule = getRuleTitle(getString(r));
+        if (filePath.startsWith("hiker://files/")) {
+            stringToFile(content, getFilePath(filePath), null);
+            return;
+        }
+        String[] split = filePath.split(File.separator);
+        filePath = split[split.length - 1];
+        filePath = getFilesDir() + rule + File.separator + filePath;
+        stringToFile(content, filePath, rule);
+    }
+
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String readFile(@Parameter("filePath") String filePath, @Parameter("ruleTitleKey") Object r) {
+        String rule = getRuleTitle(getString(r));
+        if (filePath.contains(File.separator)) {
+            //公开读
+            return fileToString(new File(getFilePath(filePath)), null);
+        }
+        //私有读
+        String[] split = filePath.split(File.separator);
+        filePath = split[split.length - 1];
+        filePath = getFilesDir() + rule + File.separator + filePath;
+        return fileToString(new File(filePath), rule);
+    }
+
+    @JSAnnotation
+    public void deleteFile(@Parameter("filePath") String filePath, @Parameter("ruleTitleKey") Object r) {
+        String rule = getRuleTitle(getString(r));
+        if (filePath.contains(File.separator)) {
+            File file = new File(getFilePath(filePath));
+            if (file.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                file.delete();
+            }
+        }
+        String[] split = filePath.split(File.separator);
+        filePath = split[split.length - 1];
+        filePath = getFilesDir() + rule + File.separator + filePath;
+        File file = new File(filePath);
+        if (file.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            file.delete();
+        }
+    }
+
+    private String fileToString(File file, String rule) {
+        if (!file.exists()) return "";
+        String path = file.getAbsolutePath();
+        if (path.endsWith(".zip") || path.endsWith(".db") || path.endsWith(".apk")
+                || path.endsWith(".mp4") || path.endsWith(".png") || path.endsWith(".jpg")
+                || path.contains(File.separator + "backup" + File.separator)) {
+            return "";
+        }
+        if (StringUtil.isNotEmpty(rule)) {
+            String key = getItemNow("i--", "", rule);
+            if (StringUtil.isNotEmpty(key)) {
+                return aesDecode(key, FileUtil.fileToString(path));
+            }
+        } else {
+            String filesDir = getFilesDir();
+            if (path.contains(filesDir)) {
+                return "";
+            }
+        }
+        return FileUtil.fileToString(path);
+    }
+
+    private void stringToFile(String content, String path, String rule) {
+        try {
+            if (path.endsWith(".zip") || path.endsWith(".db") || path.endsWith(".apk")
+                    || path.endsWith(".mp4") || path.endsWith(".png") || path.endsWith(".jpg")
+                    || path.contains(File.separator + "backup" + File.separator)) {
+                return;
+            }
+            if (StringUtil.isNotEmpty(rule)) {
+                String defaultKey = String.valueOf(System.currentTimeMillis());
+                String key = getItemNow("i--", defaultKey, rule);
+                if (StringUtil.isNotEmpty(key)) {
+                    if (defaultKey.equals(key)) {
+                        setItemNow("i--", defaultKey, rule);
+                    }
+                    FileUtil.stringToFile(aesEncode(key, content), path);
+                    return;
+                }
+            } else {
+                String filesDir = getFilesDir();
+                if (path.contains(filesDir) || inJsDir(path)) {
+                    //私有文件目录或者JS插件目录且文件名包含点的不允许写入
+                    return;
+                }
+            }
+            FileUtil.stringToFile(content, path);
+        } catch (IOException e) {
+            e.printStackTrace();
+        }
+    }
+
+    // ---------------- 条目增删改查：宿主实现放在 HikerHost.ItemBridge ----------------
+
+    @JSAnnotation
+    public void updateItem(@Parameter("id") Object o1, @Parameter("o") Object o) throws Exception {
+        Object res = argsNativeObjectAdjust(o);
+        Object res1 = argsNativeObjectAdjust(o1);
+        String id = null;
+        if (res1 instanceof JSONObject) {
+            res = res1;
+        } else if (res1 instanceof String) {
+            id = (String) res1;
+        }
+        if (!(res instanceof JSONObject)) {
+            throw new Exception("updateItem：格式有误，只支持json");
+        }
+        HikerHost.ItemBridge bridge = HikerHost.items();
+        if (bridge == null) {
+            HikerLog.w("updateItem 无宿主实现，已忽略");
+            return;
+        }
+        bridge.modify("UPDATE", id, false, null, ((JSONObject) res).toJSONString());
+    }
+
+    @JSAnnotation
+    public void addItemAfter(@Parameter("id") Object id, @Parameter("o") Object o) throws Exception {
+        addItem0(id, o, true);
+    }
+
+    @JSAnnotation
+    public void addItemBefore(@Parameter("id") Object id, @Parameter("o") Object o) throws Exception {
+        addItem0(id, o, false);
+    }
+
+    private void addItem0(Object id, Object o, boolean after) throws Exception {
+        Object res1 = argsNativeObjectAdjust(id);
+        if (!(res1 instanceof String)) {
+            throw new Exception("addItemAfter：格式有误，请传入ID字符串");
+        }
+        Object res = argsNativeObjectAdjust(o);
+        if (!(res instanceof JSONArray) && !(res instanceof JSONObject)) {
+            throw new Exception("addItem：格式有误，只支持json");
+        }
+        HikerHost.ItemBridge bridge = HikerHost.items();
+        if (bridge == null) {
+            HikerLog.w("addItem 无宿主实现，已忽略");
+            return;
+        }
+        String json = res instanceof JSONArray ? ((JSONArray) res).toJSONString() : ((JSONObject) res).toJSONString();
+        bridge.modify("ADD", (String) res1, after, null, json);
+    }
+
+    @JSAnnotation
+    public void deleteItem(@Parameter("o") Object o, @Parameter("ruleKey") Object ruleKey) throws Exception {
+        Object res = argsNativeObjectAdjust(o);
+        if (!(res instanceof JSONArray) && !(res instanceof String)) {
+            throw new Exception("deleteItem：格式有误，请传入ID字符串");
+        }
+        HikerHost.ItemBridge bridge = HikerHost.items();
+        if (bridge == null) {
+            HikerLog.w("deleteItem 无宿主实现，已忽略");
+            return;
+        }
+        String json = res instanceof JSONArray ? ((JSONArray) res).toJSONString() : JSON.toJSONString(Collections.singletonList(res));
+        bridge.modify("DELETE", null, false, null, json);
+    }
+
+    @JSAnnotation
+    public void deleteItemByCls(@Parameter("o") Object o) throws Exception {
+        Object res = argsNativeObjectAdjust(o);
+        if (!(res instanceof String)) {
+            throw new Exception("deleteItemByCls：格式有误，请传入cls字符串");
+        }
+        HikerHost.ItemBridge bridge = HikerHost.items();
+        if (bridge == null) {
+            HikerLog.w("deleteItemByCls 无宿主实现，已忽略");
+            return;
+        }
+        bridge.modify("DELETE", null, false, (String) res, null);
+    }
+
+    @JSAnnotation(returnType = ReturnType.JSON)
+    public Object _findItem(@Parameter("o") Object o) throws Exception {
+        Object res = argsNativeObjectAdjust(o);
+        if (!(res instanceof String)) {
+            throw new Exception("findItem：格式有误，请传入ID字符串");
+        }
+        HikerHost.ItemBridge bridge = HikerHost.items();
+        if (bridge == null) {
+            HikerLog.w("_findItem 无宿主实现，返回空");
+            return "null";
+        }
+        return bridge.findItem((String) res);
+    }
+
+    @JSAnnotation(returnType = ReturnType.JSON)
+    public Object _findItemsByCls(@Parameter("o") Object o) throws Exception {
+        Object res = argsNativeObjectAdjust(o);
+        if (!(res instanceof String)) {
+            throw new Exception("findItemsByCls：格式有误，请传入cls字符串");
+        }
+        HikerHost.ItemBridge bridge = HikerHost.items();
+        if (bridge == null) {
+            HikerLog.w("_findItemsByCls 无宿主实现，返回空");
+            return "[]";
+        }
+        return bridge.findItemsByCls((String) res);
+    }
+
+    // ---------------- 规则级 storage（$.getItem / $.setItem / $.clearItem） ----------------
+
+    private String getItemNow(String key, String defaultValue, String r) {
+        if (StringUtil.isNotEmpty(key) && StringUtil.isNotEmpty(r)) {
+            HikerHost.RuleBridge bridge = HikerHost.rules();
+            String json = bridge == null ? null : bridge.jsonByTitle(r);
+            if (json == null) {
+                HikerLog.w("getItem 找不到规则「%s」", r);
+                return "";
+            }
+            return getItemFromRuleJson(key, defaultValue, json);
+        }
+        return defaultValue;
+    }
+
+    private String getItemFromRuleJson(String key, String defaultValue, String ruleJson) {
+        try {
+            JSONObject rule = JSON.parseObject(ruleJson);
+            String storage = rule == null ? null : rule.getString("storage");
+            if (StringUtil.isEmpty(storage)) return defaultValue;
+            JSONObject jsonObject = JSON.parseObject(storage);
+            if (jsonObject != null && jsonObject.containsKey(key)) {
+                return jsonObject.getString(key);
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+        return defaultValue;
+    }
+
+    private void setItemNow(String key, String value, String r) {
+        if (StringUtil.isEmpty(key) || StringUtil.isEmpty(r)) return;
+        HikerHost.RuleBridge bridge = HikerHost.rules();
+        if (bridge == null) {
+            HikerLog.w("setItem 无宿主实现，已忽略 rule=%s key=%s", r, key);
+            return;
+        }
+        String ruleJson = bridge.jsonByTitle(r);
+        if (ruleJson == null) {
+            HikerLog.w("setItem 找不到规则「%s」", r);
+            return;
+        }
+        try {
+            JSONObject storage;
+            JSONObject rule = JSON.parseObject(ruleJson);
+            String old = rule.getString("storage");
+            storage = StringUtil.isEmpty(old) ? new JSONObject() : JSON.parseObject(old);
+            storage.put(key, value);
+            if (bridge.saveStorage(r, storage.toJSONString())) {
+                HikerLog.d("setItem ok rule=%s key=%s", r, key);
+            }
+        } catch (Exception e) {
+            HikerLog.e(e, "setItem 失败 rule=%s key=%s", r, key);
+        }
+    }
+
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String getItem(@Parameter("key") Object k1, @Parameter("def") Object def, @Parameter("ruleTitleKey") Object rule) {
+        String key = getString(k1);
+        String defaultValue = getString(def);
+        String r = getRuleTitle(getString(rule));
+        return getItemNow(key, defaultValue, r);
+    }
+
+    @JSAnnotation
+    public void clearItem(@Parameter("key") Object k1, @Parameter("ruleTitleKey") Object rule) {
+        String key = getString(k1);
+        String r = getRuleTitle(getString(rule));
+        if (StringUtil.isEmpty(key) || StringUtil.isEmpty(r)) return;
+        HikerHost.RuleBridge bridge = HikerHost.rules();
+        if (bridge == null) {
+            HikerLog.w("clearItem 无宿主实现，已忽略");
+            return;
+        }
+        String ruleJson = bridge.jsonByTitle(r);
+        if (ruleJson == null) return;
+        try {
+            JSONObject rule1 = JSON.parseObject(ruleJson);
+            String old = rule1.getString("storage");
+            if (StringUtil.isEmpty(old)) return;
+            JSONObject storage = JSON.parseObject(old);
+            storage.remove(key);
+            bridge.saveStorage(r, storage.toJSONString());
+        } catch (Exception e) {
+            HikerLog.e(e, "clearItem 失败 rule=%s key=%s", r, key);
+        }
+    }
+
+    @JSAnnotation
+    public void setItem(@Parameter("key") Object k1, @Parameter("v") Object v, @Parameter("ruleTitleKey") Object rule) throws Exception {
+        String key = tryGetString(k1);
+        String value = tryGetString(v);
+        String r = getRuleTitle(getString(rule));
+        setItemNow(key, value, r);
+    }
+
+    @JSAnnotation(returnType = ReturnType.JSON)
+    public String getColTypes() {
+        return JSON.toJSONString(ArticleColTypeEnum.getCodeArray());
+    }
+
+    @JSAnnotation(returnType = ReturnType.JSON)
+    public String getLastRules(@Parameter("c") Object c) {
+        int count;
+        if (c == null || isUndefined(c)) {
+            count = 12;
+        } else {
+            Object oo1 = argsNativeObjectAdjust(c);
+            if (oo1 instanceof Integer) {
+                count = (Integer) oo1;
+            } else if (oo1 instanceof Double) {
+                count = ((Double) oo1).intValue();
+            } else {
+                return "[]";
+            }
+            if (count == -1) count = Integer.MAX_VALUE;
+        }
+        HikerHost.RuleBridge bridge = HikerHost.rules();
+        if (bridge == null) return "[]";
+        List<ArticleListRule> rules = new ArrayList<>();
+        for (String json : bridge.allJson()) {
+            try {
+                ArticleListRule rule = JSON.parseObject(json, ArticleListRule.class);
+                if (rule != null) rules.add(rule);
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }
+        List<ArticleListRule> result = new ArrayList<>();
+        Collections.sort(rules, (o1, o2) -> Long.compare(o2.getLastUseTime(), o1.getLastUseTime()));
+        for (int i = 0; i < rules.size() && i < count; i++) {
+            if (rules.get(i).getLastUseTime() <= 0) continue;
+            result.add(rules.get(i));
+        }
+        return JSON.toJSONString(result, JSONPreFilter.getShareFilter());
+    }
+
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String getRuleCount() {
+        HikerHost.RuleBridge bridge = HikerHost.rules();
+        return String.valueOf(bridge == null ? 0 : bridge.allJson().size());
+    }
+
+    // ---------------- 订阅 / 云剪贴板 / require 缓存 ----------------
+
+    @JSAnnotation(returnType = ReturnType.BOOL)
+    public String hasHomeSub(@Parameter("url") Object url) {
+        Object oo1 = argsNativeObjectAdjust(url);
+        if (!(oo1 instanceof String) || StringUtil.isEmpty((String) oo1)) {
+            return Boolean.FALSE.toString();
+        }
+        String urls = (String) oo1;
+        for (String record : HikerEnv.kvGet("homeSubRecords", "[]").split("\\$\\$")) {
+            if (record.contains("\"url\":\"" + urls + "\"")) return Boolean.TRUE.toString();
+        }
+        return Boolean.FALSE.toString();
+    }
+
+    @JSAnnotation(returnType = ReturnType.JSON)
+    public String getHomeSub() {
+        return HikerEnv.kvGet("homeSubRecords", "[]");
+    }
+
+    /** 海阔的云剪贴板服务没开源（RuleImporterManager 在公开源码里整类缺失），同步渠道列表给空。 */
+    @JSAnnotation(returnType = ReturnType.JSON)
+    public String getPastes() {
+        HikerLog.w("getPastes：海阔云剪贴板服务端未开源，返回空列表");
+        return "[]";
+    }
+
+    /** 没有修饰的粘贴服务，按普通链接抓取处理；规则里通常还会自己 fetch。 */
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String parsePaste(@Parameter("url") Object url) {
+        String link = getString(url);
+        if (StringUtil.isEmpty(link)) return "";
+        HikerLog.d("parsePaste 按 http 直取 %s", link);
+        return M3u8Utils.getSync(link, null);
+    }
+
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String sharePaste(@Parameter("content") Object c, @Parameter("paste") Object p) {
+        HikerLog.w("sharePaste：海阔云剪贴板服务端未开源，无法生成短码");
+        return "";
+    }
+
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String getPrivateJS(@Parameter("c") Object c) throws Exception {
+        return AesUtil.encrypt(AES_DEFAULT_KEY, tryGetString(c));
+    }
+
+    @JSAnnotation(returnType = ReturnType.OBJECT)
+    public Object evalPrivateJS(@Parameter("c") Object c, @Parameter("evalKey") Object obj) throws Exception {
+        String code = tryGetString(c);
+        code = AesUtil.decrypt(AES_DEFAULT_KEY, code);
+        return evalWithEvalFunction(obj, code);
+    }
+
+    @JSAnnotation(returnType = ReturnType.OBJECT)
+    public Object hexToBytes(@Parameter("c") Object c, @Parameter("evalKey") Object obj) throws Exception {
+        String code = tryGetString(c);
+        code = "let hexString = \"" + code + "\";\n" +
+                "let MAP_HEX = {\n" +
+                "    0: 0,\n    1: 1,\n    2: 2,\n    3: 3,\n    4: 4,\n    5: 5,\n    6: 6,\n    7: 7,\n" +
+                "    8: 8,\n    9: 9,\n    a: 10,\n    b: 11,\n    c: 12,\n    d: 13,\n    e: 14,\n    f: 15,\n" +
+                "    A: 10,\n    B: 11,\n    C: 12,\n    D: 13,\n    E: 14,\n    F: 15\n" +
+                "};\n" +
+                "    let bytes = new Uint8Array(Math.floor((hexString || \"\").length / 2));\n" +
+                "    let i;\n" +
+                "    for (i = 0; i < bytes.length; i++) {\n" +
+                "        let a = MAP_HEX[hexString[i * 2]];\n" +
+                "        let b = MAP_HEX[hexString[i * 2 + 1]];\n" +
+                "        if (a === undefined || b === undefined) {\n            break;\n        }\n" +
+                "        bytes[i] = (a << 4) | b;\n    }\n" +
+                "    i === bytes.length ? bytes : bytes.slice(0, i)";
+        return evalWithEvalFunction(obj, code);
+    }
+
+    @JSAnnotation
+    public void deleteCache(@Parameter(value = "c", defaultValue = "-1") Object c, @Parameter("ruleTitleKey") Object r) throws Exception {
+        String url = tryGetString(c);
+        if ("-1".equals(url)) {
+            RequireUtils.deleteCacheByRule(getRuleTitle(getString(r)));
+        } else {
+            RequireUtils.deleteCache(url);
+        }
+    }
+
+    @JSAnnotation(returnType = ReturnType.OBJECT, alias = "rc")
+    public Object requireCache(@Parameter("c") Object c, @Parameter("h") Object h, @Parameter("options") Object options,
+                               @Parameter(value = "v", defaultInt = 0) Object version,
+                               @Parameter("ruleTitleKey") Object r, @Parameter("evalKey") Object obj) throws Exception {
+        int hour = 24;
+        String rule = getRuleTitle(getString(r));
+        Object oo1 = argsNativeObjectAdjust(h);
+        if (oo1 instanceof Integer) {
+            hour = (Integer) oo1;
+        } else if (oo1 instanceof Double) {
+            hour = ((Double) oo1).intValue();
+        }
+        return require0(c, hour, options, obj, true, rule, getRequireVersion(version));
+    }
+
+    private int getRequireVersion(Object version) {
+        if (version == null || isUndefined(version)) return 0;
+        Object oo1 = argsNativeObjectAdjust(version);
+        if (oo1 instanceof Integer) {
+            return (Integer) oo1;
+        } else if (oo1 instanceof Double) {
+            return ((Double) oo1).intValue();
+        } else if (oo1 instanceof String) {
+            try {
+                return Integer.parseInt((String) oo1);
+            } catch (Exception e) {
+                return 0;
+            }
+        }
+        return 0;
+    }
+
+    @JSAnnotation(returnType = ReturnType.STRING, alias = "fc")
+    public String fetchCache(@Parameter("c") Object c, @Parameter("h") Object h, @Parameter("options") Object options,
+                             @Parameter(value = "v", defaultInt = 0) Object version,
+                             @Parameter("ruleTitleKey") Object r, @Parameter("evalKey") Object obj) throws Exception {
+        int hour = 24;
+        String rule = getRuleTitle(getString(r));
+        Object oo1 = argsNativeObjectAdjust(h);
+        if (oo1 instanceof Integer) {
+            hour = (Integer) oo1;
+        } else if (oo1 instanceof Double) {
+            hour = ((Double) oo1).intValue();
+        }
+        return (String) require0(c, hour, options, obj, false, rule, getRequireVersion(version));
+    }
+
+    /** 照搬 hiker：http 依赖带缓存下载（24h/版本号判定），hiker://files 与 hiker://page 直接读本地。 */
+    private Object require0(Object c, int hour, Object options, Object obj, boolean eval, String rule, int version) throws Exception {
+        String url = tryGetString(c);
+        if (StringUtil.isNotEmpty(url) && (url.startsWith("file://") || url.startsWith("hiker://"))) {
+            String cd;
+            if (url.startsWith("hiker://page/")) {
+                cd = pageRule(rule, url);
+                if (eval && StringUtil.isNotEmpty(cd) && cd.startsWith("js:")) cd = cd.substring(3);
+            } else {
+                Object fetched = fetchByHiker(url, null, false);
+                cd = fetched instanceof String ? (String) fetched : "";
+            }
+            if (eval) return evalWithEvalFunction(obj, cd);
+            return cd;
+        }
+        if (StringUtil.isEmpty(url) || !url.startsWith("http")) {
+            throw new Exception("require地址必须为http地址：" + url);
+        }
+        String md5 = StringUtil.md5(url);
+        String fileName = md5 + ".js";
+        String descName = md5 + ".json";
+        File dir = new File(HikerEnv.rulesRoot(), "libs");
+        if (!dir.exists() && !dir.mkdirs()) throw new Exception("建目录失败：" + dir);
+        String filePath = dir.getAbsolutePath() + File.separator + fileName;
+        String descPath = dir.getAbsolutePath() + File.separator + descName;
+        File file = new File(filePath);
+        String code;
+        int existVersion = RequireUtils.getRequireVersion(descPath, version);
+        if (file.exists()) {
+            req:
+            if (hour >= 0 || existVersion < version) {
+                long now = System.currentTimeMillis();
+                if (existVersion < version || hour == 0 || now - file.lastModified() > 3600L * 1000 * hour) {
+                    code = requestForCode(url, options);
+                    if (eval && !isJsCode(code)) {
+                        log("url: " + url + "获取的内容被判定为非JS代码", null);
+                        break req;
+                    }
+                    //fetchCache：道长仓库炸了
+                    if (!eval && url.contains("hiker.nokia.press")
+                            && (StringUtil.isEmpty(code) || code.length() < 3 || code.contains("非法猥亵"))) {
+                        break req;
+                    }
+                    //fetchCache：gitee炸了
+                    if (!eval && url.contains("gitee.com/")
+                            && (StringUtil.isEmpty(code) || code.length() < 3)) {
+                        break req;
+                    }
+                    if (StringUtil.isEmpty(code)) {
+                        throw new Exception("获取远程依赖失败：" + url);
+                    }
+                    FileUtil.stringToFile(code, filePath);
+                    RequireUtils.updateDescription(descPath, url, version);
+                    RequireUtils.generateRequireMap(rule, url, filePath);
+                    if (eval) return evalWithEvalFunction(obj, code);
+                    return code;
+                }
+            }
+            code = FileUtil.fileToString(filePath);
+        } else {
+            code = requestForCode(url, options);
+            if (StringUtil.isEmpty(code)) {
+                throw new Exception("获取远程依赖失败：" + url);
+            }
+            FileUtil.stringToFile(code, filePath);
+            RequireUtils.updateDescription(descPath, url, version);
+        }
+        RequireUtils.generateRequireMap(rule, url, filePath);
+        if (eval) return evalWithEvalFunction(obj, code);
+        return code;
+    }
+
+    private String requestForCode(String url, Object options) {
+        try {
+            options = generateHeadersOptions(options);
+            String response = request(url, options, null);
+            JSONObject jsonObject = JSON.parseObject(response);
+            if (jsonObject != null) {
+                String error = jsonObject.getString("error");
+                if (StringUtil.isNotEmpty(error) && !"null".equals(error)) return null;
+                String statusCode = String.valueOf(jsonObject.getIntValue("statusCode"));
+                if (!statusCode.startsWith("2")) return null;
+                return jsonObject.getString("body");
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+        return null;
+    }
+
+    // ---------------- 下载 / 动态加载 ----------------
+
+    @JSAnnotation(returnType = ReturnType.VOID)
+    public void requireDownload(@Parameter("u") String url, @Parameter("p") String path, @Parameter("headers") Object headers) throws Exception {
+        File file = new File(getFilePath(path));
+        if (file.exists()) return;
+        downloadFile(url, path, headers);
+    }
+
+    @JSAnnotation(returnType = ReturnType.VOID)
+    public void downloadFile(@Parameter("u") String url, @Parameter("p") String path, @Parameter("headers") Object headers) throws Exception {
+        path = getFilePath(path);
+        Map<String, String> op = headers == null || isUndefined(headers) ? null : (Map<String, String>) argsNativeObjectAdjust(headers);
+        try {
+            M3u8Utils.downloadSync(url, path, op);
+        } catch (Exception e) {
+            e.printStackTrace();
+            throw new Exception("下载文件失败：" + e.getMessage());
+        }
+    }
+
+    /**
+     * 动态加载规则自带的 dex。hiker 走 DexClassLoader + 用户授权弹窗；
+     * 这里保留 DexClassLoader（同一套语义），授权改由宿主 UI 桥询问，未注册桥时按「不加载」处理。
+     */
+    @JSAnnotation(returnType = ReturnType.OBJECT)
+    public Object loadJavaClass(@Parameter("p") String path, @Parameter("c") String className, @Parameter("so") String so,
+                                @Parameter("ruleTitleKey") Object r) throws Exception {
+        if (StringUtil.isEmpty(path) || path.startsWith("http")) return null;
+        try {
+            Class<?> cls1 = Class.forName(className);
+            return cls1.newInstance();
+        } catch (ClassNotFoundException ignored) {
+        }
+        if (!classloaders.isEmpty()) {
+            for (ClassLoader loader : classloaders) {
+                try {
+                    return Class.forName(className, true, loader).newInstance();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        File dexFile = new File(getFilePath(path));
+        if (!dexFile.exists()) {
+            HikerLog.w("loadJavaClass 文件不存在 %s", path);
+            return null;
+        }
+        String[] holder = new String[1];
+        CountDownLatch lock = new CountDownLatch(1);
+        HikerEnv.confirm("加载脚本", "该规则想动态加载外部 Java 代码（" + path + "），是否允许？", ok -> {
+            holder[0] = ok ? "yes" : "no";
+            lock.countDown();
+        });
+        lock.await(30, TimeUnit.SECONDS);
+        if (!"yes".equals(holder[0])) {
+            HikerLog.w("loadJavaClass 被拒绝或宿主未实现确认：%s", path);
+            return null;
+        }
+        File outDir = new File(HikerFiles.path("hiker://files/cache/java"));
+        if (!outDir.exists() && !outDir.mkdirs()) return null;
+        DexClassLoader classLoader = new DexClassLoader(dexFile.getAbsolutePath(), outDir.getAbsolutePath(), null, clazz.getClassLoader());
+        try {
+            Class<?> cls = classLoader.loadClass(className);
+            classloaders.add(classLoader);
+            return cls.newInstance();
+        } catch (Throwable e) {
+            HikerLog.e(e, "loadJavaClass 失败 %s", className);
+        }
+        return null;
+    }
+
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String getHome(@Parameter(value = "url") String url, @Parameter("urlKey") Object urlKey) {
+        if (StringUtil.isNotEmpty(url)) {
+            return StringUtil.getHome(url);
+        }
+        String myUrl = (String) argsNativeObjectAdjust(urlKey);
+        if (StringUtil.isNotEmpty(myUrl)) {
+            return StringUtil.getHome(myUrl);
+        }
+        return "";
+    }
+
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String getJsLazyPlugin() {
+        if (jsLazyPlugin == null) {
+            jsLazyPlugin = HikerEnv.assetString("plugin.js");
+        }
+        return jsLazyPlugin == null ? "" : jsLazyPlugin;
+    }
+
+    /** batchExecute 的回调抽象（hiker 用 lambda，这里用同名接口）。 */
+    private interface BatchCall {
+        String call(int index, String url, Object options, Object ruleKey);
+    }
+
+    private List<String> batchExecute(JSONArray tasks, Object ruleKey, BatchCall call) {
+        List<String> results = new ArrayList<>();
+        if (tasks == null) return results;
+        for (int i = 0; i < tasks.size(); i++) {
+            JSONObject json = tasks.getJSONObject(i);
+            if (json == null) continue;
+            String url = json.getString("url");
+            try {
+                results.add(call.call(i, url, json.getJSONObject("options"), ruleKey));
+            } catch (Exception e) {
+                HikerLog.e(e, "batch 第 %d 项失败 %s", i, url);
+                results.add("");
+            }
+        }
+        return results;
     }
 
     private boolean isJsCode(String code) {

@@ -49,6 +49,7 @@ public class HikerSpider extends Spider {
             if (message == null) return;
             SpiderDebug.log(TAG, "%s %s", level, message);
         });
+        HikerSiteStore.installHost(context);
     }
 
     @Override
@@ -120,7 +121,10 @@ public class HikerSpider extends Spider {
         JSONObject raw = HikerSiteStore.rule(siteId);
         if (raw == null || raw.length() == 0) return null;
         try {
-            return com.alibaba.fastjson.JSON.parseObject(raw.toString(), ArticleListRule.class);
+            ArticleListRule parsed = com.alibaba.fastjson.JSON.parseObject(raw.toString(), ArticleListRule.class);
+            // 记一次使用时间：$.getLastRules 靠它排序
+            HikerSiteStore.touch(siteId);
+            return parsed;
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "rule parse fail id=%s msg=%s", siteId, e.getMessage());
             return null;
