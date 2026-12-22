@@ -19,6 +19,7 @@ import com.fongmi.android.tv.bean.Parse;
 import com.fongmi.android.tv.bean.Rule;
 import com.fongmi.android.tv.bean.Service;
 import com.fongmi.android.tv.bean.Site;
+import com.fongmi.android.tv.plugin.hiker.HikerSiteStore;
 import com.fongmi.android.tv.plugin.idj.IdjPluginStore;
 import com.fongmi.android.tv.bean.TmdbConfig;
 import com.fongmi.android.tv.bean.Style;
@@ -888,6 +889,9 @@ public class VodConfig extends BaseConfig {
         }
         if (Setting.isSourceAllowed(Setting.SOURCE_SITES_PY)) {
             try { result.addAll(loadPySites(globalSpider)); } catch (Throwable e) { logFileSites("py", e); }
+        }
+        if (Setting.isHikerSitesEnabled()) {
+            try { result.addAll(HikerSiteStore.sites()); } catch (Throwable e) { logFileSites("hiker", e); }
         }
         if (Setting.isIdjSitesEnabled()) {
             try { result.addAll(IdjPluginStore.sites(globalSpider)); } catch (Throwable e) { logFileSites("idj", e); }

@@ -3421,7 +3421,8 @@
 <string name="source_sites_py">文件夹：/tvbox/sites-py/</string>
 <string name="source_sites_raw">文件夹：/tvbox/sites/ </string>
 <string name="source_lives_file">文件夹：/tvbox/lives/ </string>
-<string name="source_idj_sites">iDuanJu 插件站点</string>
+<string name="source_hiker_sites">海阔小程序</string>
+    <string name="source_idj_sites">iDuanJu 插件站点</string>
 <string name="source_idj_adult">iDuanJu 成人插件</string>
 <string name="setting_idj_sites_state">iDuanJu 插件：%1$s · 成人：%2$s</string>
 <string name="setting_default_launch">默认启动</string>

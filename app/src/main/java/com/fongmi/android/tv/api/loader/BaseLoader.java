@@ -7,6 +7,7 @@ import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.api.config.VodSiteCatalog;
 import com.fongmi.android.tv.bean.Live;
 import com.fongmi.android.tv.bean.Site;
+import com.fongmi.android.tv.plugin.hiker.HikerSpider;
 import com.fongmi.android.tv.utils.Task;
 import com.github.catvod.crawler.Spider;
 import com.github.catvod.crawler.SpiderDebug;
@@ -28,6 +29,7 @@ public class BaseLoader {
 
     private volatile OwnerSet owners;
     private final java.util.concurrent.ConcurrentHashMap<String, Spider> catSpiders;
+    private final java.util.Map<String, Spider> hikerSpiders = new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.List<java.util.Set<String>> retiringKeys;
     private final java.util.ArrayDeque<Runnable> pendingClears;
     private boolean clearRunning;
@@ -102,6 +104,7 @@ public class BaseLoader {
             }
         }
         catSpiders.clear();
+        hikerSpiders.clear();
         if (dispatchNow) Task.execute(future);
         return future;
     }
@@ -191,6 +194,8 @@ public class BaseLoader {
         String slot = slot(namespace, key);
         // 猫源站点 type 也是 3，但 api 指向本机 bundle 的 HTTP 路由，得走协议适配而非本地引擎
         if (CatSpider.matches(api)) return catSpiders.computeIfAbsent(slot, k -> new CatSpider(api));
+        // 海阔小程序站点：api 是 hiker://site/<id>，由 hiker-core 跑规则，沿用同一套缓存槽
+        if (HikerSpider.matches(api)) return hikerSpiders.computeIfAbsent(slot, k -> new HikerSpider(key, api));
         OwnerSet current = owners;
         if (isPy(api)) return current.py().getSpider(namespace, key, api, ext);
         else if (isJs(api)) return current.js().getSpider(namespace, key, api, ext, jar);

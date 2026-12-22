@@ -1,0 +1,349 @@
+package com.fongmi.hiker.service.parser;
+
+import com.alibaba.fastjson.JSON;
+import com.alibaba.fastjson.JSONObject;
+import com.fongmi.hiker.compat.HikerLog;
+import com.fongmi.hiker.utils.StringUtil;
+
+import java.io.IOException;
+import java.net.URLEncoder;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+
+import okhttp3.Headers;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
+
+/**
+ * hiker 的 JS fetch 后端。
+ *
+ * <p>原实现基于 okgo，这里换成 webhtv 已在用的 OkHttp，但**选项语义保持原样**：
+ * {@code headers/header}、{@code method}（GET/POST/PUT/HEAD）、{@code body}（String 原样 / 对象转 JSON，
+ * 非 PUT/GET/HEAD 时自动升级为 POST）、{@code charset}（从 content-type 的 charset= 或 charst= 取）、
+ * {@code redirect}、{@code timeout}、{@code toHex}、{@code withHeaders}、{@code onlyHeaders}、
+ * {@code withStatusCode}；hiker:// 等私有协议先交给 {@link RuleFetchDelegate}，由它返回内容或 false。
+ */
+public class HttpHelper {
+
+    public static final ThreadLocal<Map<String, Object>> threadMap = new ThreadLocal<>();
+
+    private static final long DEFAULT_TIMEOUT_SECONDS = 10;
+    private static volatile OkHttpClient redirectClient;
+    private static volatile OkHttpClient noRedirectClient;
+
+    public interface HeadersInterceptor {
+        /** 返回 false 表示已拦截：不再读 body。 */
+        boolean intercept(Map<String, List<String>> headers);
+    }
+
+    public interface RuleFetchDelegate {
+        Object fetch(String path, boolean toHex);
+    }
+
+    public static final class FetchResponse {
+        String realUrl;
+        Map<String, List<String>> headers;
+        int statusCode;
+        String error;
+        String fetchResult;
+    }
+
+    public static String get(String url, Map<String, String> headers) {
+        Map<String, Object> options = new HashMap<>();
+        options.put("headers", headers);
+        return fetch(url, options);
+    }
+
+    public static String post(String url, Map<String, String> headers) {
+        Map<String, Object> options = new HashMap<>();
+        options.put("headers", headers);
+        options.put("method", "POST");
+        return fetch(url, options);
+    }
+
+    public static String fetch(String url, Map<String, Object> op) {
+        return fetch(url, op, null, (path, toHex) -> false);
+    }
+
+    @SuppressWarnings("unchecked")
+    public static String fetch(String url, Map<String, Object> op, HeadersInterceptor headersInterceptor, RuleFetchDelegate ruleFetchDelegate) {
+        if (isEmpty(url)) return "";
+        long start = System.currentTimeMillis();
+        try {
+            Map<String, String> headerMap = null;
+            boolean withHeaders = false;
+            boolean withStatusCode = false;
+            boolean redirect = true;
+            boolean toHex = false;
+            boolean onlyHeaders = false;
+            boolean followRedirect = true;
+            int timeout = -1;
+            String charset = null;
+            String method = "GET";
+            String body = null;
+
+            if (op != null) {
+                headerMap = (Map<String, String>) op.get("headers");
+                if (headerMap == null) headerMap = (Map<String, String>) op.get("header");
+                withHeaders = readBool(op, "withHeaders", false);
+                onlyHeaders = readBool(op, "onlyHeaders", false);
+                withStatusCode = readBool(op, "withStatusCode", false);
+                redirect = readBool(op, "redirect", true);
+                toHex = readBool(op, "toHex", false);
+                if (op.containsKey("timeout")) {
+                    try {
+                        timeout = Integer.parseInt(JSON.toJSONString(op.get("timeout")));
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            if (onlyHeaders) withHeaders = true;
+
+            // hiker:// 等私有协议：交给调用方的委托，返回 String 即最终结果
+            Object hiker = ruleFetchDelegate == null ? false : ruleFetchDelegate.fetch(url, toHex);
+            if (hiker instanceof String) return (String) hiker;
+
+            if (op != null) {
+                if (headerMap != null) {
+                    String contentType = firstNotEmpty(headerMap.get("content-type"), headerMap.get("Content-Type"), headerMap.get("Content-type"));
+                    if (!isEmpty(contentType)) {
+                        String[] parts = contentType.split("charset=");
+                        if (parts.length > 1) charset = parts[1].trim();
+                        else {
+                            // hiker 历史拼写错误 charst= 也要认
+                            String[] legacy = contentType.split("charst=");
+                            if (legacy.length > 1) charset = legacy[1].trim();
+                        }
+                    }
+                    if (headerMap.containsKey("body")) body = headerMap.get("body");
+                }
+                Object m = op.get("method");
+                if (m instanceof String) method = (String) m;
+                Object b = op.get("body");
+                if (b instanceof String) {
+                    body = (String) b;
+                } else if (b != null) {
+                    if (!"PUT".equalsIgnoreCase(method) && !"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) method = "POST";
+                    body = JSON.toJSONString(b);
+                }
+            }
+
+            String contentType = headerMap == null ? null : firstNotEmpty(headerMap.get("content-type"), headerMap.get("Content-Type"), headerMap.get("Content-type"));
+            Request.Builder builder = new Request.Builder().url(fixUrl(url));
+            Headers.Builder hb = new Headers.Builder();
+            if (headerMap != null) {
+                for (Map.Entry<String, String> entry : headerMap.entrySet()) {
+                    if (entry.getKey() == null || entry.getValue() == null) continue;
+                    if ("body".equalsIgnoreCase(entry.getKey())) continue;
+                    try {
+                        hb.add(entry.getKey(), entry.getValue());
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            builder.headers(hb.build());
+
+            RequestBody requestBody = null;
+            if ("HEAD".equalsIgnoreCase(method)) {
+                withHeaders = true;
+            }
+            if ("POST".equalsIgnoreCase(method) || "PUT".equalsIgnoreCase(method)) {
+                requestBody = buildBody(body, contentType, charset);
+            }
+            builder.method(method == null ? "GET" : method.toUpperCase(), requestBody);
+
+            OkHttpClient client = client(followRedirect && redirect, timeout);
+            try (Response response = client.newCall(builder.build()).execute()) {
+                FetchResponse fetchResponse = new FetchResponse();
+                fetchResponse.realUrl = response.request().url().toString();
+                fetchResponse.statusCode = response.code();
+                fetchResponse.headers = response.headers().toMultimap();
+                boolean blocked = false;
+                if (headersInterceptor != null) blocked = !headersInterceptor.intercept(fetchResponse.headers);
+                if (!onlyHeaders && !blocked) {
+                    ResponseBody responseBody = response.body();
+                    if (responseBody != null) {
+                        byte[] bytes = responseBody.bytes();
+                        fetchResponse.fetchResult = toHex ? bytesToHex(bytes) : decode(bytes, charset);
+                    }
+                }
+                if (withHeaders || withStatusCode) {
+                    JSONObject json = new JSONObject();
+                    json.put("body", fetchResponse.fetchResult);
+                    json.put("headers", fetchResponse.headers);
+                    json.put("url", fetchResponse.realUrl);
+                    json.put("statusCode", fetchResponse.statusCode);
+                    json.put("error", fetchResponse.error);
+                    return json.toJSONString();
+                }
+                HikerLog.d("fetch 用时 %dms：%s", System.currentTimeMillis() - start, url);
+                return fetchResponse.fetchResult == null ? "" : fetchResponse.fetchResult;
+            }
+        } catch (Throwable e) {
+            HikerLog.e(e);
+            return "";
+        }
+    }
+
+    private static RequestBody buildBody(String body, String contentType, String charset) {
+        Charset cs = safeCharset(charset);
+        if (isEmpty(body)) return RequestBody.create(new byte[0], null);
+        if (contentType != null && contentType.contains("application/json")) {
+            MediaType type = MediaType.parse(contentType);
+            return RequestBody.create(body.getBytes(cs == null ? StandardCharsets.UTF_8 : cs), type);
+        }
+        if ((body.startsWith("{") && body.endsWith("}")) || (body.startsWith("[") && body.endsWith("]"))) {
+            return RequestBody.create(body.getBytes(cs == null ? StandardCharsets.UTF_8 : cs), MediaType.parse("application/json;charset=utf-8"));
+        }
+        // 表单：a=1&b=2
+        StringBuilder sb = new StringBuilder();
+        for (String form : body.split("&")) {
+            int split = form.indexOf('=');
+            if (split <= 0) continue;
+            if (sb.length() > 0) sb.append('&');
+            sb.append(URLEncoder.encode(form.substring(0, split), StandardCharsets.UTF_8));
+            sb.append('=');
+            sb.append(URLEncoder.encode(form.substring(split + 1), StandardCharsets.UTF_8));
+        }
+        return RequestBody.create(sb.toString().getBytes(StandardCharsets.UTF_8), MediaType.parse("application/x-www-form-urlencoded"));
+    }
+
+    private static String decode(byte[] bytes, String charset) {
+        Charset cs = safeCharset(charset);
+        if (cs == null) return new String(bytes, StandardCharsets.UTF_8);
+        return new String(bytes, cs);
+    }
+
+    private static Charset safeCharset(String charset) {
+        if (isEmpty(charset)) return null;
+        try {
+            return Charset.forName(charset.trim().replace("\"", ""));
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    private static String fixUrl(String url) {
+        return url.startsWith("//") ? "http:" + url : url;
+    }
+
+    private static boolean readBool(Map<String, Object> op, String key, boolean def) {
+        if (!op.containsKey(key)) return def;
+        try {
+            return (Boolean) op.get(key);
+        } catch (Exception e) {
+            return def;
+        }
+    }
+
+    private static String firstNotEmpty(String... values) {
+        for (String v : values) if (!isEmpty(v)) return v;
+        return null;
+    }
+
+    private static String bytesToHex(byte[] bytes) {
+        StringBuilder sb = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) sb.append(String.format("%02x", b));
+        return sb.toString();
+    }
+
+    private static OkHttpClient client(boolean followRedirect, int timeoutSeconds) {
+        long timeout = timeoutSeconds > 0 ? timeoutSeconds : DEFAULT_TIMEOUT_SECONDS;
+        if (followRedirect && timeoutSeconds <= 0 && redirectClient != null) return redirectClient;
+        OkHttpClient client = new OkHttpClient.Builder()
+                .followRedirects(followRedirect)
+                .followSslRedirects(followRedirect)
+                .connectTimeout(timeout, TimeUnit.SECONDS)
+                .readTimeout(timeout, TimeUnit.SECONDS)
+                .writeTimeout(timeout, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(false)
+                .build();
+        if (followRedirect && timeoutSeconds <= 0) redirectClient = client;
+        if (!followRedirect) noRedirectClient = client;
+        return client;
+    }
+
+    public static OkHttpClient getNoRedirectHttpClient() {
+        if (noRedirectClient == null) client(false, 0);
+        return noRedirectClient;
+    }
+
+    public static void addTagForThread(Object tag) {
+        Map<String, Object> map = threadMap.get();
+        if (map == null) {
+            map = new LinkedHashMap<>();
+            threadMap.set(map);
+        }
+        map.put("tag", tag);
+    }
+
+    public static Object getTagFromThread() {
+        Map<String, Object> map = threadMap.get();
+        return map == null ? null : map.get("tag");
+    }
+
+    public static void cancelByTag(Object tag) {
+        // OkHttp 侧按 call 取消，这里只清线程标记；JS 规则不依赖真正的取消语义
+        Map<String, Object> map = threadMap.get();
+        if (map != null) map.remove("tag");
+    }
+
+    public static Map<String, Object> generatePostOps(Map<String, Object> op) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        if (op != null) result.putAll(op);
+        result.put("method", "POST");
+        return result;
+    }
+
+    public static String buildParamStr(JSONObject jsonObject) {
+        StringBuilder sb = new StringBuilder();
+        for (String key : jsonObject.keySet()) {
+            if (sb.length() > 0) sb.append('&');
+            sb.append(key).append('=').append(jsonObject.getString(key));
+        }
+        return sb.toString();
+    }
+
+    public static String arrayToString(String[] list, int fromIndex, String cha) {
+        return arrayToString(list, fromIndex, list.length, cha);
+    }
+
+    public static String arrayToString(String[] list, int fromIndex, int endIndex, String cha) {
+        if (list == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = fromIndex; i < endIndex && i < list.length; i++) {
+            if (sb.length() > 0) sb.append(cha);
+            sb.append(list[i]);
+        }
+        return sb.toString();
+    }
+
+    public static boolean isEmpty(Collection<?> collection) {
+        return collection == null || collection.isEmpty();
+    }
+
+    public static boolean isNotEmpty(Collection<?> collection) {
+        return !isEmpty(collection);
+    }
+
+    public static boolean isEmpty(CharSequence str) {
+        return str == null || str.length() == 0;
+    }
+
+    public static List<String> newList(String... values) {
+        List<String> list = new ArrayList<>();
+        for (String v : values) list.add(v);
+        return list;
+    }
+}

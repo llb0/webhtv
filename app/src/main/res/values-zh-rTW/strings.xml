@@ -3321,6 +3321,7 @@
 <string name="source_sites_py">資料夾：/tvbox/sites-py/</string>
 <string name="source_sites_raw">資料夾：/tvbox/sites/ </string>
 <string name="source_lives_file">資料夾：/tvbox/lives/ </string>
+<string name="source_hiker_sites">海闊小程式</string>
 <string name="setting_default_launch">默認啟動</string>
 <string name="setting_title_lines">標題換行</string>
 <string name="setting_site_delete_title">刪除文件站點</string>

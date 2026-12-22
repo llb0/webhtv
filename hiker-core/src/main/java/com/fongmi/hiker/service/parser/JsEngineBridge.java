@@ -1,0 +1,65 @@
+package com.fongmi.hiker.service.parser;
+
+import android.os.Looper;
+import android.text.TextUtils;
+
+import com.alibaba.fastjson.JSON;
+import com.fongmi.hiker.constants.ArticleColTypeEnum;
+import com.fongmi.hiker.model.MovieRule;
+import com.fongmi.hiker.ui.base.BaseCallback;
+import com.fongmi.hiker.ui.home.enums.HomeActionEnum;
+import com.fongmi.hiker.ui.home.model.ArticleList;
+import com.fongmi.hiker.ui.home.model.ArticleListRule;
+
+import java.util.List;
+
+/**
+ * 引擎与解析器之间的线程桥（照搬 hiker 的 JsEngineBridge，去掉搜索/章节更新两段）。
+ *
+ * <p>原实现是在主线程就另起线程、在子线程就同步执行；这里保持同样的行为，
+ * 因为 hiker 的 JS 规则里存在依赖调用顺序的写法。
+ */
+public class JsEngineBridge {
+
+    public static void parseCallBack(String input, String js, MovieRule movieRule, JSEngine.OnFindCallBack<String> callBack) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            JSEngine.getInstance().parseStr(input, js, movieRule, callBack);
+        } else {
+            new Thread(() -> JSEngine.getInstance().parseStr(input, js, movieRule, callBack)).start();
+        }
+    }
+
+    public static void parseHomeCallBack(String url, String colType, ArticleListRule rule, String js, String s, boolean newLoad, BaseCallback<ArticleList> callback) {
+        JSEngine.OnFindCallBack<List<ArticleList>> findCallBack = new JSEngine.OnFindCallBack<List<ArticleList>>() {
+            @Override
+            public void onSuccess(List<ArticleList> data) {
+                for (int i = 0; i < data.size(); i++) {
+                    if ("*".equals(data.get(i).getPic())) {
+                        data.get(i).setType(ArticleColTypeEnum.TEXT_1.getCode());
+                    } else if (TextUtils.isEmpty(data.get(i).getType())) {
+                        data.get(i).setType(TextUtils.isEmpty(colType) ? ArticleColTypeEnum.MOVIE_3.getCode() : colType);
+                    }
+                }
+                callback.bindArrayToView(newLoad ? HomeActionEnum.ARTICLE_LIST_NEW : HomeActionEnum.ARTICLE_LIST, data);
+            }
+
+            @Override
+            public void onUpdate(String action, String data) {
+                ArticleList item = new ArticleList();
+                item.setTitle(data);
+                callback.bindObjectToView(action, item);
+            }
+
+            @Override
+            public void showErr(String msg) {
+                callback.error("JS解析失败", msg, "404", null);
+                JSEngine.getInstance().log(msg, JSON.toJSON(rule));
+            }
+        };
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            JSEngine.getInstance().parseHome(url, s, rule, js, findCallBack);
+        } else {
+            new Thread(() -> JSEngine.getInstance().parseHome(url, s, rule, js, findCallBack)).start();
+        }
+    }
+}
