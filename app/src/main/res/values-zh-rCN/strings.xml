@@ -3717,4 +3717,19 @@
     <string name="reader_shelf_type_local">本地</string>
     <string name="reader_shelf_type_legado">书源</string>
     <string name="reader_shelf_type_site">站源</string>
+<string name="hiker_import_entry">导入海阔小程序</string>
+<string name="hiker_import_title">海阔小程序</string>
+<string name="hiker_import_file">从文件导入（json / txt / 小程序包）</string>
+<string name="hiker_import_paste">粘贴口令或规则 JSON</string>
+<string name="hiker_import_clipboard">从剪贴板导入</string>
+<string name="hiker_import_manage">管理已导入规则</string>
+<string name="hiker_import_hint">粘贴 rule:// 口令，或直接粘贴规则 JSON</string>
+<string name="hiker_import_done">已导入 %1$d 条规则</string>
+<string name="hiker_import_failed">导入失败</string>
+<string name="hiker_import_none">还没有导入任何规则</string>
+<string name="hiker_import_clipboard_empty">剪贴板里没有可导入的内容</string>
+<string name="hiker_import_delete_title">删除规则</string>
+<string name="hiker_import_delete_message">确定删除「%1$s」？它的 JS 插件会一起删掉，此操作不可恢复。</string>
+<string name="hiker_import_deleted">已删除「%1$s」</string>
+<string name="hiker_import_count">已导入 %1$d 条</string>
 </resources>

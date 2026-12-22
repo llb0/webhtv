@@ -4,6 +4,7 @@ import android.text.TextUtils;
 
 import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.setting.Setting;
+import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.utils.Path;
 
 import org.json.JSONObject;
@@ -33,6 +34,7 @@ import java.util.List;
  */
 public final class HikerSiteStore {
 
+    private static final String TAG = "hiker";
     public static final String DIR = "hiker";
     private static final String HOME_RULE = "home_rule";
     private static final String HOME_RULE_V2 = "home_rule_v2";
@@ -53,6 +55,7 @@ public final class HikerSiteStore {
         File[] dirs = dir.listFiles(File::isDirectory);
         if (dirs == null) return result;
         Arrays.sort(dirs, Comparator.comparing(File::getName));
+        SpiderDebug.log(TAG, "sites scan dir=%s count=%d", dir.getAbsolutePath(), dirs.length);
         for (File item : dirs) {
             File rule = new File(item, "rule.json");
             if (!rule.exists()) continue;
@@ -64,6 +67,7 @@ public final class HikerSiteStore {
             site.setApi("hiker://site/" + item.getName());
             site.setSearchable(!TextUtils.isEmpty(json.optString("search_url")));
             site.setChangeable(true);
+            SpiderDebug.log(TAG, "site id=%s title=%s search=%s", site.getKey(), title, site.isSearchable());
             result.add(site);
         }
         return result;
@@ -84,6 +88,7 @@ public final class HikerSiteStore {
      * @return 新站点 id；失败抛异常由调用方提示
      */
     public static String importText(String text) throws Exception {
+        SpiderDebug.log(TAG, "importText len=%d prefix=%s", text == null ? 0 : text.length(), text == null ? "" : text.substring(0, Math.min(12, text.length())));
         String raw = unwrap(text);
         if (TextUtils.isEmpty(raw)) throw new IllegalArgumentException("内容为空");
         JSONObject json = new JSONObject(raw);
@@ -97,6 +102,7 @@ public final class HikerSiteStore {
     public static int importFile(File file) throws Exception {
         if (file == null || !file.exists()) throw new IllegalArgumentException("文件不存在");
         byte[] bytes = Path.read(file);
+        SpiderDebug.log(TAG, "importFile path=%s size=%d", file.getAbsolutePath(), bytes.length);
         if (isZip(bytes)) return importZip(file);
         String text = new String(bytes, StandardCharsets.UTF_8).trim();
         if (text.startsWith("{")) {
@@ -142,6 +148,8 @@ public final class HikerSiteStore {
         File dir = dirOf(id);
         if (!dir.exists() && !dir.mkdirs()) throw new IllegalArgumentException("无法创建目录");
         Path.write(new File(dir, "rule.json"), json.toString(2).getBytes(StandardCharsets.UTF_8));
+        SpiderDebug.log(TAG, "save id=%s title=%s class=%s url=%s dir=%s", id, title,
+                json.optString("class_name"), json.optString("url"), dir.getAbsolutePath());
         return id;
     }
 

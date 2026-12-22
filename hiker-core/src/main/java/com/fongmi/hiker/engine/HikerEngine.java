@@ -46,6 +46,7 @@ public final class HikerEngine {
         if (TextUtils.isEmpty(html)) return empty;
 
         String findRule = rule.getFind_rule();
+        HikerLog.d("home start id=%s jsRule=%s htmlLen=%d", rule.getTitle(), StringUtil.isEmpty(findRule) ? "" : findRule.substring(0, Math.min(24, findRule.length())), html.length());
         if (StringUtil.isNotEmpty(findRule) && findRule.startsWith("js:")) {
             final CountDownLatch latch = new CountDownLatch(1);
             final List<ArticleList> holder = new ArrayList<>();
@@ -102,14 +103,22 @@ public final class HikerEngine {
         return holder;
     }
 
-    /** 取页面源码；UA 由规则给（hiker 的 ua 字段是 pc/mobile 枚举，阶段1 原样当 UA 用）。 */
+    /**
+     * 取页面源码。hiker 的 ua 字段是枚举（pc / mobile / auto），不是真 UA 串，
+     * 这里按 {@link com.fongmi.hiker.constants.UAEnum} 换成正真的 UA，auto 不带头。
+     */
     public static String fetch(ArticleListRule rule, String url) {
         Map<String, Object> op = new HashMap<>();
-        if (StringUtil.isNotEmpty(rule.getUa())) {
+        String ua = com.fongmi.hiker.constants.UAEnum.getByCode(rule.getUa()).getContent();
+        if (StringUtil.isNotEmpty(ua)) {
             Map<String, String> headers = new HashMap<>();
-            headers.put("User-Agent", rule.getUa());
+            headers.put("User-Agent", ua);
             op.put("headers", headers);
         }
-        return HttpHelper.fetch(url, op, null, (path, toHex) -> false);
+        long start = System.currentTimeMillis();
+        HikerLog.d("fetch start url=%s ua=%s", url, StringUtil.isEmpty(ua) ? "auto" : rule.getUa());
+        String html = HttpHelper.fetch(url, op, null, (path, toHex) -> false);
+        HikerLog.d("fetch done url=%s len=%d cost=%dms", url, html == null ? 0 : html.length(), System.currentTimeMillis() - start);
+        return html;
     }
 }
