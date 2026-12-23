@@ -2640,7 +2640,7 @@ public class HikerSpider extends Spider {
      * 还原常见的 HTML 实体。只做「字符引用」这一层，不碰标签结构：
      * {@code &amp;} 必须最后还原，否则 {@code &amp;lt;} 会被解成 {@code <}。
      */
-    private String decodeEntities(String text) {
+    private static String decodeEntities(String text) {
         if (TextUtils.isEmpty(text)) return "";
         return text.replace("&nbsp;", " ").replace("&ensp;", " ").replace("&emsp;", " ")
                 .replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'")
