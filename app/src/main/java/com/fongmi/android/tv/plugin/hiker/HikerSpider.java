@@ -219,8 +219,18 @@ public class HikerSpider extends Spider {
                     if (!TextUtils.isEmpty(detailCol)) next.setCol_type(detailCol);
                     String pageUrl = firstPageUrl(next);
                     long start = System.currentTimeMillis();
-                    List<ArticleList> items = run(next, pageUrl);
-                    lines.addAll(detailLines(next, pageUrl, items));
+                    // 详情页的剧集往往是同一张页面里取的：枚举换线路时要拿同一个地址重跑脚本，
+                    // 这里开「源码复用」，同一次请求只真抓一次，别把一张详情页反复请求。
+                    com.fongmi.hiker.service.parser.JSEngine engine =
+                            com.fongmi.hiker.service.parser.JSEngine.getInstance();
+                    List<ArticleList> items;
+                    engine.beginSourceReuse();
+                    try {
+                        items = run(next, pageUrl);
+                        lines.addAll(detailLines(next, pageUrl, items));
+                    } finally {
+                        engine.endSourceReuse();
+                    }
                     SpiderDebug.log(TAG, "detail sub id=%s url=%s items=%d lines=%d cost=%dms", siteId, pageUrl,
                             items == null ? 0 : items.size(), lines.size(), System.currentTimeMillis() - start);
                 }

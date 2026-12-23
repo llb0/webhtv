@@ -107,6 +107,9 @@ public class JSEngine {
     private String allFunctions = "";
     private volatile static JSEngine engine;
     private Map<String, String> varMap = new HashMap<>();
+    /** 「源码复用」作用域内的请求缓存（方法+地址+body+头 → 响应正文）；null 表示没开。 */
+    private Map<String, String> sourceReuse;
+    private int sourceReuseHits;
     private Map<String, OnFindCallBack<?>> callbackMap = new ConcurrentHashMap<>();
     private Map<String, String> resCodeMap = new ConcurrentHashMap<>();
     /** 规则标题 -> 规则 JSON：require('hiker://page/xx') 要按当前规则查它的 pages 表。 */
@@ -617,6 +620,45 @@ public class JSEngine {
         return new HashMap<>(varMap);
     }
 
+    /**
+     * 开启「源码复用」：同一次请求（方法+地址+body+头）只真正抓一次。
+     * 详情页枚举线路时会拿同一张详情页反复跑脚本，规则通常每次都 getResCode 同一地址，
+     * 不开复用就会对同一个页面重复请求 N 次。用完必须 {@link #endSourceReuse()} 关掉。
+     */
+    public void beginSourceReuse() {
+        if (sourceReuse == null) {
+            sourceReuse = new HashMap<>();
+            sourceReuseHits = 0;
+        }
+    }
+
+    public void endSourceReuse() {
+        if (sourceReuse == null) return;
+        HikerLog.d("源码复用结束：命中 %d 次，缓存 %d 条", sourceReuseHits, sourceReuse.size());
+        sourceReuse = null;
+        sourceReuseHits = 0;
+    }
+
+    /** 请求指纹：方法 + 地址 + body + 头都参与，不同请求不会互相顶掉。 */
+    private String sourceKey(String url, Map<String, Object> op) {
+        if (op == null) return url;
+        String method = op.get("method") == null ? "GET" : String.valueOf(op.get("method")).toUpperCase();
+        Object body = op.get("body");
+        String bodyText = body == null ? "" : String.valueOf(argsNativeObjectAdjust(body));
+        Object headers = op.get("headers");
+        String headerText = "";
+        if (headers instanceof Map) {
+            java.util.TreeMap<String, String> sorted = new java.util.TreeMap<>();
+            for (Object entryObj : ((Map<?, ?>) headers).entrySet()) {
+                Map.Entry<?, ?> entry = (Map.Entry<?, ?>) entryObj;
+                if (entry.getKey() == null) continue;
+                sorted.put(String.valueOf(entry.getKey()).toLowerCase(), String.valueOf(entry.getValue()));
+            }
+            headerText = sorted.toString();
+        }
+        return method + "\n" + url + "\n" + bodyText + "\n" + headerText;
+    }
+
     public void restoreVars(Map<String, String> snapshot) {
         if (snapshot == null) return;
         varMap.clear();
@@ -1072,13 +1114,29 @@ public class JSEngine {
             }
             Map<String, Object> op = options == null || isUndefined(options) ? new HashMap<>() : (Map<String, Object>) argsNativeObjectAdjust(options);
             applyCookie(url, op);
-            return HttpHelper.fetch(url, op, headers -> {
+            // 详情页枚举线路时会用同一个地址重跑多次脚本：同一次请求（方法+地址+body+头）只抓一次。
+            String reuseKey = null;
+            if (sourceReuse != null) {
+                reuseKey = sourceKey(url, op);
+                if (reuseKey != null) {
+                    String cached = sourceReuse.get(reuseKey);
+                    if (cached != null) {
+                        sourceReuseHits++;
+                        HikerLog.d("源码复用命中：%s", url);
+                        return cached;
+                    }
+                }
+            }
+            String result = HttpHelper.fetch(url, op, headers -> {
                 storeCookie(url, headers);
                 return headersInterceptor == null || headersInterceptor.intercept(headers);
             }, (path, toHex) -> {
                 Object rule = argsNativeObjectAdjust(ruleKey);
                 return fetchByHiker(path, rule, toHex);
             });
+            // 失败（空串）不缓存：让规则自己的兜底请求有机会真去抓一次。
+            if (reuseKey != null && !StringUtil.isEmpty(result)) sourceReuse.put(reuseKey, result);
+            return result;
         } catch (Throwable e) {
             HikerLog.e(e);
             return "";
