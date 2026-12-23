@@ -154,6 +154,14 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     private boolean toolbarRequestedVisible = true;
     private boolean loadingHomeCategory;
     /**
+     * 上一次自动推进海阔视图的源 key。
+     *
+     * <p>电视端与手机端同一套语义：进这个源自动推一次海阔页面；用户按返回退出后停在这里
+     * 的入口上，不再自动弹回去。所以要记「已经为哪个源推过」，不用布尔位——换到别的源再
+     * 回来，仍然应该自动进。
+     */
+    private String hikerLaunchedKey;
+    /**
      * 配置重载期间的首页刷新防抖，与定制布局同一套判据：首启、手动刷新、刚加载完 1 秒内
      * 到来的 VOD 事件都不要再发一次 HOME，否则首页会取两遍、闪一下（失败回滚也是这条路径）。
      */
@@ -1056,6 +1064,13 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
             }
             return;
         }
+        // 海阔视图：这个源整站由规则自己渲染，首页这一层的分类/网格没有意义。
+        // 判据与手机端同一份（HikerViewEntry），且不看 forceNative——「回退到原生列表」
+        // 的那几条路径也不能把一个配了海阔视图的源拉回网格。
+        if (com.fongmi.android.tv.plugin.hiker.HikerViewEntry.enabled(getHome().getKey())) {
+            showHikerEntry(getHome());
+            return;
+        }
         if (!forceNative && WebHomeTarget.canLoad(getHome())) {
             ensureWebView();
         }
@@ -1084,6 +1099,45 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
             mAdapter.add("progress");
         }
         mViewModel.homeContent();
+    }
+
+    /**
+     * 海阔视图源在电视首页的落点。
+     *
+     * <p>不留一片空白：收起分类行与网格，换成「标题 + 说明 + 进入海阔视图」的空态，
+     * 并按源 key 记一次自动进入，退出后停在这个入口上、不再自动弹回（与手机端
+     * {@code VodFragment.showHikerEntry} 同一套语义）。
+     *
+     * <p>焦点必须交给空态里的主动作：电视上此时网格与分类行都被收起，若焦点无处可落，
+     * 遥控器的确认键就没有对象，用户只能按返回。
+     */
+    private void showHikerEntry(Site home) {
+        if (mWeb != null) mWeb.hide();
+        hideWebOverlay();
+        applyTvChrome(TV_NORMAL);
+        mBinding.recycler.setVisibility(View.VISIBLE);
+        mBinding.typeRecycler.setVisibility(View.GONE);
+        mResult = Result.empty();
+        mHomeResult = Result.empty();
+        loadingHomeCategory = false;
+        // 不清 mAdapter：顶部功能行与历史行是 setFunc()/getHistory() 建的，切回非海阔源时
+        // getVideo() 不会再重建它们，清掉会让首页少一块。空态本身会把整个内容区盖住，
+        // 背后的列表看不到。
+        mBinding.progressLayout.setEmptyContent(R.string.hiker_view_title,
+                R.string.hiker_view_entry_desc, R.string.hiker_view_entry_action,
+                view -> com.fongmi.android.tv.plugin.hiker.HikerViewEntry.open(this, home.getKey()));
+        mBinding.progressLayout.showEmpty();
+        mBinding.progressLayout.post(() -> {
+            View action = mBinding.progressLayout.findViewById(R.id.action);
+            if (action != null && action.getVisibility() == View.VISIBLE) action.requestFocus();
+        });
+        String key = home.getKey();
+        SpiderDebug.log("hiker", "hikerView 电视首页入口 key=%s auto=%s", key,
+                String.valueOf(!TextUtils.equals(hikerLaunchedKey, key)));
+        if (!TextUtils.equals(hikerLaunchedKey, key)) {
+            hikerLaunchedKey = key;
+            com.fongmi.android.tv.plugin.hiker.HikerViewEntry.open(this, key);
+        }
     }
 
     @Subscribe(threadMode = ThreadMode.MAIN)

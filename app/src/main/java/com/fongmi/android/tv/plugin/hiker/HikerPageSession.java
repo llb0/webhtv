@@ -50,6 +50,8 @@ public class HikerPageSession {
         String url;
         int page = 1;
         boolean canPage;
+        /** 这一层是搜索结果页：取数走 search 通道（MY_TYPE=search、关键词进 MY_KEYWORD）。 */
+        boolean search;
         /** 这一层「这一部片」在宿主里的 vod_id：进详情时按原生列表同一算法算好，播放/历史都用它。 */
         String vodId;
         final List<ArticleList> raw = new ArrayList<>();
@@ -58,6 +60,8 @@ public class HikerPageSession {
 
     private final String siteKey;
     private final String siteId;
+    /** 建会话时的源配置：源被改过（api 变了）就不能复用旧会话，得按新配置重建。 */
+    private String api;
     private final Deque<Page> stack = new ArrayDeque<>();
 
     public HikerPageSession(String siteKey, String api) {
@@ -70,6 +74,42 @@ public class HikerPageSession {
     }
 
     // ---------------------------------------------------------------- 打开与翻页
+
+    /**
+     * 同一个源的会话按 siteKey 常驻：海阔视图是 WebView，占内存大，播放 1080p 时
+     * 系统很容易把这个后台 Activity 回收掉。Activity 重建时如果会话重新 new 一个，
+     * 页面栈就只剩首页，「详情 → 返回」直接变成「退出海阔视图」。
+     *
+     * <p>所以会话跟着源走、不跟着 Activity 实例走：Activity 重建时拿回同一个会话
+     * （栈和已抓到的条目都还在），只有用户真的离开（finish）时才释放。
+     */
+    private static final java.util.Map<String, HikerPageSession> POOL = new java.util.HashMap<>();
+
+    public static synchronized HikerPageSession attach(String siteKey, String api) {
+        String key = siteKey == null ? "" : siteKey;
+        HikerPageSession cached = POOL.get(key);
+        if (cached != null && TextUtils.equals(cached.api, api)) return cached;
+        HikerPageSession created = new HikerPageSession(key, api);
+        created.api = api;
+        POOL.put(key, created);
+        return created;
+    }
+
+    /** 用户真的离开海阔视图（Activity finish）时释放，下次进来重新从首页开始。 */
+    public static synchronized void release(String siteKey) {
+        POOL.remove(siteKey == null ? "" : siteKey);
+    }
+
+    /**
+     * 页面加载完要的入口状态：会话里还有栈（说明是 Activity 重建）就回到栈顶那一页，
+     * 否则从首页开始。重建后直接给 state，页面不用重新跑一遍规则，返回也能逐级退回去。
+     */
+    public JSONObject resume() {
+        if (stack.isEmpty()) return open();
+        SpiderDebug.log(TAG, "hikerView 恢复会话 site=%s 栈深=%d 当前页=%s kind=%s 条数=%d",
+                siteId, stack.size(), brief(stack.peek().title), stack.peek().kind, stack.peek().raw.size());
+        return state();
+    }
 
     /** 打开这个源的首页。返回可直接交给页面的状态。 */
     public JSONObject open() {
@@ -163,6 +203,8 @@ public class HikerPageSession {
         again.rule = page.rule;
         again.url = page.url;
         again.page = page.page;
+        // 搜索结果页重算还是搜索结果：漏掉这个标记就会按首页脚本重跑，把结果页换成首页。
+        again.search = page.search;
         if (!load(again, false)) return error("规则脚本没有给出页面内容");
         stack.pop();
         stack.push(again);
@@ -256,6 +298,8 @@ public class HikerPageSession {
             return json("noop", true);
         }
         if (url.startsWith("toast://")) return json("toast", url.substring("toast://".length()).trim());
+        if (url.startsWith("hiker://home")) return open();
+        if (url.startsWith("hiker://search")) return openSearch(url);
         if (url.startsWith("x5://") || url.startsWith("webview://") || url.startsWith("x5WebView://") || url.startsWith("x5Rule://")) {
             String target = url.replaceFirst("^[a-zA-Z0-9]+://", "");
             if (target.startsWith("http")) return json("external", target);
@@ -292,17 +336,22 @@ public class HikerPageSession {
             }
             SpiderDebug.log(TAG, "hikerView 点击 hiker://empty 带 @rule=，按详情路由 index=%d url=%s", index, brief(url));
         }
-        boolean playable = isPlayableAddress(url);
-        if (playable) return play(url, item.getTitle(), index);
-        // 带 @rule= 的条目（海报卡最常见的 `hiker://empty?vod_id=…#@rule=js:…detail()`）也是详情入口：
-        // 它靠地址里的 @rule= 当详情脚本，规则级的 detail_find_rule 可能压根没写。
-        boolean itemRule = url.contains("@rule=");
-        if ((itemRule || !TextUtils.isEmpty(page.rule.getDetail_find_rule())) && "list".equals(page.kind)) {
+        // 详情页上的每一条就是这一集：地址本身已经是末层（@lazyRule 已在上文跑过，播放列表文本、
+        // `url;header` 这种写法都由 playerContent 统一处理），直接交给播放器。
+        if ("detail".equals(page.kind)) return play(url, item.getTitle(), index);
+        // 列表页反过来永远不是「播这一条」：海阔的列表点击只会进下一层（目录 / 详情），
+        // 只有图集 pics://、磁力 magnet: 和本身就是视频直链的条目才当场打开。
+        // 之前这里用「地址里同时有 $ 和 http 就当播放列表」的粗判据，把
+        // `hiker://empty?vod_id=…&p=https%3A%2F%2F…@rule=js:$.require(…).detail()` 这种海报卡
+        // （p= 带 http、脚本里带 $）判成了播放，表现就是「大部分海报点不进详情、只弹一句没有可播地址」。
+        if (isDirectMedia(url)) return play(url, item.getTitle(), index);
+        // 自带详情脚本 / 规则配了详情层 / 普通网页地址：进详情。
+        if (url.contains("@rule=") || !TextUtils.isEmpty(page.rule.getDetail_find_rule()) || url.startsWith("http")) {
             return openDetail(url, item.getTitle(), item.getExtra(), item);
         }
-        // 详情页上的条目、或规则没有详情层：条目地址本身就是末层播放地址。
-        if ("detail".equals(page.kind)) return play(url, item.getTitle(), index);
-        if (url.startsWith("http")) return openDetail(url, item.getTitle(), item.getExtra(), item);
+        // 没有详情层可用、地址又是播放列表文本（`第1集$http…`）：这份列表本身就是这一页的内容，
+        // 只能当场交给播放器。
+        if (url.contains("$") && url.contains("http")) return play(url, item.getTitle(), index);
         return error("这条地址无法识别");
     }
 
@@ -317,6 +366,61 @@ public class HikerPageSession {
         if (!load(page, false)) return error("这一页没有内容");
         stack.push(page);
         return state();
+    }
+
+    /**
+     * 搜索结果页：{@code hiker://search?rule=…&s=关键词} 是海阔的搜索入口地址
+     * （规则的输入框条目就是这么拼出来的），它是一层**列表页**，不是详情页。
+     *
+     * <p>之前它落到 openDetail：detail 脚本拿搜索地址当 vod 去解析，必然「解析ID失败」→
+     * 页面为空 → 弹「详情页没有内容」，搜索根本进不去。
+     *
+     * <p>取数走 {@link HikerEngine#search}：与首页同一套页面脚本，差别只有 MY_TYPE=search、
+     * MY_KEYWORD=关键词，解析规则用 searchFind（写 * 时复用首页 find_rule）。
+     * 规则名参数忽略 —— 海阔视图只跑当前这一条规则。
+     */
+    private JSONObject openSearch(String url) {
+        // 搜索用「源自己的那条规则」：详情页可能是条目 @rule 派生的子规则，未必带 search_url。
+        ArticleListRule rule = rule();
+        if (rule == null || TextUtils.isEmpty(rule.getSearch_url())) {
+            Page root = stack.peekLast();
+            if (root != null && root.rule != null && !TextUtils.isEmpty(root.rule.getSearch_url())) rule = root.rule;
+        }
+        if (rule == null) return error("规则不存在或无法解析");
+        String key = queryParam(url, "s");
+        if (TextUtils.isEmpty(key)) return error("搜索关键词为空");
+        if (TextUtils.isEmpty(rule.getSearch_url())) return error("这个源没有配置搜索");
+        Page page = new Page();
+        page.kind = "list";
+        page.search = true;
+        page.title = key;
+        page.rule = rule;
+        page.url = HikerSpider.searchUrl(rule.getSearch_url(), key);
+        if (!load(page, false)) return error("没有搜到内容");
+        stack.push(page);
+        SpiderDebug.log(TAG, "hikerView 搜索 site=%s key=%s url=%s 条数=%d",
+                siteId, key, brief(page.url), page.raw.size());
+        return state();
+    }
+
+    /** 取地址里 {@code ?a=1&b=2} 的某个参数（已 URL 解码），顺手忽略 # 片段。 */
+    private static String queryParam(String url, String name) {
+        if (TextUtils.isEmpty(url)) return "";
+        int hash = url.indexOf('#');
+        if (hash >= 0) url = url.substring(0, hash);
+        int q = url.indexOf('?');
+        if (q < 0) return "";
+        for (String part : url.substring(q + 1).split("&")) {
+            int eq = part.indexOf('=');
+            if (eq <= 0 || !name.equals(part.substring(0, eq))) continue;
+            String value = part.substring(eq + 1);
+            try {
+                return java.net.URLDecoder.decode(value, "UTF-8");
+            } catch (Throwable e) {
+                return value;
+            }
+        }
+        return "";
     }
 
     private JSONObject openDetail(String url, String title, String extra, ArticleList item) {
@@ -349,7 +453,22 @@ public class HikerPageSession {
     private boolean load(Page page, boolean detail) {
         page.raw.clear();
         try {
-            List<ArticleList> items = HikerEngine.home(page.rule, page.url);
+            List<ArticleList> items;
+            if (page.search) {
+                // 搜索通道：与首页同一套页面脚本，差别只有 MY_TYPE=search / MY_KEYWORD=关键词，
+                // 解析规则用 searchFind，写 * 时复用首页 find_rule（hiker 的手册语义）。
+                ArticleListRule rule = page.rule;
+                String js = rule.getSearchFind();
+                if (TextUtils.isEmpty(js) || "*".equals(js.trim())) js = rule.getFind_rule();
+                rule.setEnv("MY_KEYWORD", page.title == null ? "" : page.title);
+                HikerEngine.preRule(rule);
+                items = HikerEngine.search(rule, page.url, js);
+            } else {
+                // 会话里的规则对象是常驻的，MY_KEYWORD 会跟着它留下来：不主动清空的话，
+                // 搜索完再回首页/目录，脚本读到的还是上一次的关键词。海阔里这不是同一个页面，不该串。
+                page.rule.setEnv("MY_KEYWORD", "");
+                items = HikerEngine.home(page.rule, page.url);
+            }
             if (items != null) page.raw.addAll(items);
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "hikerView 页面装载失败 site=%s kind=%s url=%s err=%s", siteId, page.kind, brief(page.url), describe(e));
@@ -358,7 +477,7 @@ public class HikerPageSession {
             SpiderDebug.log(TAG, "hikerView 页面为空 site=%s kind=%s url=%s", siteId, page.kind, brief(page.url));
             return false;
         }
-        page.canPage = !detail && page.rule.getUrl() != null && page.rule.getUrl().contains("fypage");
+        page.canPage = !detail && !page.search && page.rule.getUrl() != null && page.rule.getUrl().contains("fypage");
         page.signatures.add(signatureOf(page.raw));
         SpiderDebug.log(TAG, "hikerView 装载 site=%s kind=%s 条数=%d canPage=%s url=%s",
                 siteId, page.kind, page.raw.size(), String.valueOf(page.canPage), brief(page.url));
@@ -370,6 +489,13 @@ public class HikerPageSession {
         if (raw == null || raw.length() == 0) return null;
         try {
             ArticleListRule parsed = com.alibaba.fastjson.JSON.parseObject(raw.toString(), ArticleListRule.class);
+            // 规则文件的骨架字段全空（典型是只剩 lastUseTime）：文件要么被写坏、要么内容不是规则。
+            // 这种要明确报「规则为空」，别让页面只显示一张空白、让人以为站点本身坏了。
+            if (parsed != null && TextUtils.isEmpty(parsed.getUrl()) && TextUtils.isEmpty(parsed.getFind_rule())
+                    && TextUtils.isEmpty(parsed.getClass_name()) && TextUtils.isEmpty(parsed.getClass_url())) {
+                SpiderDebug.log(TAG, "hikerView 规则内容为空 id=%s keys=%d", siteId, raw.length());
+                return null;
+            }
             HikerSiteStore.touch(siteId);
             return parsed;
         } catch (Throwable e) {
@@ -541,14 +667,18 @@ public class HikerPageSession {
         return o;
     }
 
-    private static boolean isPlayableAddress(String url) {
+    /**
+     * 列表页里「点开就是多媒体内容」的地址：图集与磁力。
+     *
+     * <p>其余判据（`$` + `http` 拼成的播放列表文本、`@lazyRule=`）都是**详情页剧集**的形态，
+     * 在列表页上它们只会出现在详情入口的地址里（海报卡的 p= 参数、detail() 脚本），
+     * 拿它们判「这条可播」等于把详情入口吃成播放。海阔列表页也从不在这类地址上直接起播。
+     */
+    private static boolean isDirectMedia(String url) {
         if (TextUtils.isEmpty(url)) return false;
         String lower = url.toLowerCase();
         if (lower.startsWith("pics://") || lower.startsWith("magnet:")) return true;
-        if (lower.contains("@lazyrule=")) return true;
-        if (lower.startsWith("http") && com.fongmi.android.tv.utils.Sniffer.isVideoFormat(lower)) return true;
-        // 播放列表文本：`第1集$http://…` 这种，hiker 点它就是播第一集。
-        return url.contains("$") && url.contains("http");
+        return lower.startsWith("http") && com.fongmi.android.tv.utils.Sniffer.isVideoFormat(lower);
     }
 
     private static String signatureOf(List<ArticleList> items) {

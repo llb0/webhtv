@@ -93,7 +93,7 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
         String name = getIntent().getStringExtra(EXTRA_NAME);
         setTitle(TextUtils.isEmpty(name) ? getString(com.fongmi.android.tv.R.string.hiker_view_title) : name);
         applyWindowTheme();
-        session = new HikerPageSession(siteKey, api);
+        session = HikerPageSession.attach(siteKey, api);
         ruleUa = ruleUa();
         setContentView(build());
         setupWeb();
@@ -219,6 +219,22 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
                         + ",ua:" + JSONObject.quote(ruleUa)
                         + ",theme:" + JSONObject.quote(isNightMode() ? "dark" : "light") + "})";
                 view.evaluateJavascript(script, null);
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, android.webkit.WebResourceError error) {
+                if (request == null || !request.isForMainFrame()) return;
+                // 电视上 WebView 是系统自带的旧内核（Android 8 常见 Chromium 60 左右），
+                // 页面资源加载失败时表现为「整屏空白、一条数据都没有」，不记日志就无从判断。
+                SpiderDebug.log(TAG, "hikerView 页面加载失败 code=%d desc=%s url=%s",
+                        String.valueOf(error == null ? -1 : error.getErrorCode()),
+                        error == null ? "" : String.valueOf(error.getDescription()),
+                        request.getUrl() == null ? "" : request.getUrl().toString());
+            }
+
+            @Override
+            public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
+                SpiderDebug.log(TAG, "hikerView 页面加载失败(旧回调) code=%d desc=%s url=%s", errorCode, description, failingUrl);
             }
 
             @Override
@@ -451,6 +467,9 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
             web.stopLoading();
             web.destroy();
         }
+        // 只有用户真的离开（finish）才丢会话：播放器把 Activity 顶到后台时被系统回收的情况，
+        // isFinishing() 是 false，会话要留着，重建后靠它恢复页面栈（返回才能逐级退回）。
+        if (isFinishing()) HikerPageSession.release(siteKey);
         bridge = null;
         worker.shutdownNow();
         super.onDestroy();

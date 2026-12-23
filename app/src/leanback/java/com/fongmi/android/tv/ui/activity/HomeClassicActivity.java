@@ -121,6 +121,8 @@ public class HomeClassicActivity extends BaseActivity implements CustomTitleView
     private String webDefaultChromeMode = TV_FULL;
     private boolean webToolbarVisible = true;
     private boolean loadingHomeCategory;
+    /** 上一次自动推进海阔视图的源 key；换源才重新自动进，退出后停在入口上不弹回。 */
+    private String hikerLaunchedKey;
     private boolean configInitStarted;
     // 手动刷新期间置真：这一轮配置重载由 refreshHome() 收口（居中转圈 + 回调 showContent()->getVideo()），
     // 不让 ConfigEvent.VOD 再发一次 HOME，否则首页会 getVideo 两遍，表现为闪一下。
@@ -568,6 +570,12 @@ public class HomeClassicActivity extends BaseActivity implements CustomTitleView
     }
 
     private void getVideo(boolean forceNative) {
+        // 海阔视图：整站由规则自己渲染，经典首页这一层的分类/推荐没有意义。
+        // 判据与手机端、新版首页同一份，不看 forceNative。
+        if (com.fongmi.android.tv.plugin.hiker.HikerViewEntry.enabled(getHome().getKey())) {
+            showHikerEntry(getHome());
+            return;
+        }
         if (!forceNative && getHome().hasHomePage()) {
             ensureWebView();
         }
@@ -587,6 +595,37 @@ public class HomeClassicActivity extends BaseActivity implements CustomTitleView
         loadingHomeCategory = false;
         clearRecommendRows();
         mViewModel.homeContent();
+    }
+
+    /**
+     * 海阔视图源在经典首页的落点：收起分类行与推荐行，换成可聚焦的入口，
+     * 首次进这个源自动推一次海阔页面，退出后停在这里不再弹回。
+     */
+    private void showHikerEntry(Site home) {
+        if (mWeb != null) mWeb.hide();
+        hideWebOverlay();
+        applyTvChrome(TV_NORMAL);
+        mBinding.recycler.setVisibility(View.VISIBLE);
+        mBinding.typeRecycler.setVisibility(View.GONE);
+        mResult = Result.empty();
+        mHomeResult = Result.empty();
+        loadingHomeCategory = false;
+        clearRecommendRows();
+        mBinding.progressLayout.setEmptyContent(R.string.hiker_view_title,
+                R.string.hiker_view_entry_desc, R.string.hiker_view_entry_action,
+                view -> com.fongmi.android.tv.plugin.hiker.HikerViewEntry.open(this, home.getKey()));
+        mBinding.progressLayout.showEmpty();
+        mBinding.progressLayout.post(() -> {
+            View action = mBinding.progressLayout.findViewById(R.id.action);
+            if (action != null && action.getVisibility() == View.VISIBLE) action.requestFocus();
+        });
+        String key = home.getKey();
+        SpiderDebug.log("hiker", "hikerView 电视经典首页入口 key=%s auto=%s", key,
+                String.valueOf(!TextUtils.equals(hikerLaunchedKey, key)));
+        if (!TextUtils.equals(hikerLaunchedKey, key)) {
+            hikerLaunchedKey = key;
+            com.fongmi.android.tv.plugin.hiker.HikerViewEntry.open(this, key);
+        }
     }
 
     private void showWebOverlay() {

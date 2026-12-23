@@ -165,7 +165,9 @@ public class HikerViewBridge {
         if (session == null) return error("源已失效，请返回重进");
         switch (method == null ? "" : method) {
             case "open":
-                return session.open();
+                // 页面加载完成时的入口：会话里还有栈就恢复那一页（Activity 被回收重建），
+                // 没有才跑首页。不能一律 open()，否则重建后栈被清空，返回直接退出海阔视图。
+                return session.resume();
             case "more":
                 return session.more();
             case "back":

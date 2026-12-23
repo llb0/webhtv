@@ -3766,6 +3766,14 @@
 <string name="hiker_import_delete_message">Delete \"%1$s\"? Its JS plugins go with it, and this cannot be undone.</string>
 <string name="hiker_import_deleted">Deleted \"%1$s\"</string>
 <string name="hiker_import_count">%1$d imported</string>
+    <string name="hiker_export">Export mini-program</string>
+    <string name="hiker_export_title">Export mini-program</string>
+    <string name="hiker_export_copy">Copy share command (paste into Hiker)</string>
+    <string name="hiker_export_file">Save package (.zip)</string>
+    <string name="hiker_export_share_file">Save share file (.txt)</string>
+    <string name="hiker_export_copied">Share command copied</string>
+    <string name="hiker_export_done">Exported to %1$s</string>
+    <string name="hiker_export_failed">Export failed</string>
     <string name="hiker_import_jump_title">Switch to this site</string>
     <string name="hiker_import_jump_message">\"%1$s\" is ready. Jump to this site now?</string>
     <string name="hiker_import_jump_positive">Switch</string>

@@ -77,9 +77,10 @@ public final class HikerSiteStore {
         Arrays.sort(dirs, Comparator.comparing(File::getName));
         SpiderDebug.log(TAG, "sites scan dir=%s count=%d", dir.getAbsolutePath(), dirs.length);
         for (File item : dirs) {
-            File rule = new File(item, "rule.json");
-            if (!rule.exists()) continue;
-            JSONObject json = readJson(rule);
+            File file = new File(item, "rule.json");
+            if (!file.exists()) continue;
+            JSONObject json = rule(item.getName());
+            if (json == null) json = new JSONObject();
             String title = json.optString("title");
             if (TextUtils.isEmpty(title)) title = item.getName();
             Site site = Site.get("HIKER_" + item.getName(), title + " | Hiker");
@@ -93,15 +94,29 @@ public final class HikerSiteStore {
         return result;
     }
 
+    /** 同一个源 30 秒内只落一次 lastUseTime：这条记录每次进页面都会刷新，没必要每次都重写规则文件。 */
+    private static final java.util.Map<String, Long> TOUCHED = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final long TOUCH_INTERVAL_MS = 30000L;
+
     /** 记一次「用过这条规则」，$.getLastRules 按它排序。 */
     public static void touch(String id) {
         JSONObject json = rule(id);
-        if (json == null) return;
-        try {
-            json.put("lastUseTime", System.currentTimeMillis());
-            Path.write(new File(dirOf(id), "rule.json"), json.toString(2).getBytes(StandardCharsets.UTF_8));
-        } catch (Throwable e) {
-            SpiderDebug.log(TAG, "touch fail id=%s msg=%s", id, e.getMessage());
+        if (json == null || json.length() == 0) {
+            // 读不到就别写：拿"空规则"回写等于把这条规则删了
+            SpiderDebug.log(TAG, "touch skip id=%s reason=rule-unreadable", id);
+            return;
+        }
+        if (TextUtils.isEmpty(json.optString("title"))) {
+            SpiderDebug.log(TAG, "touch skip id=%s reason=no-title", id);
+            return;
+        }
+        long now = System.currentTimeMillis();
+        Long last = TOUCHED.get(id);
+        if (last != null && now - last < TOUCH_INTERVAL_MS) return;
+        TOUCHED.put(id, now);
+        json.put("lastUseTime", now);
+        if (!writeRule(new File(dirOf(id), "rule.json"), json)) {
+            SpiderDebug.log(TAG, "touch fail id=%s", id);
         }
     }
 
@@ -109,9 +124,20 @@ public final class HikerSiteStore {
         return new File(root(), id);
     }
 
-    /** 规则原文（未做任何改写）。 */
+    /** 规则原文（未做任何改写）。读坏时用 .bak 顶上并恢复主文件。 */
     public static JSONObject rule(String id) {
-        return readJson(new File(dirOf(id), "rule.json"));
+        String key = id == null ? "" : id;
+        File file = new File(dirOf(key), "rule.json");
+        JSONObject json = readJson(file);
+        if (json != null) return json;
+        JSONObject backup = readJson(new File(dirOf(key), "rule.json.bak"));
+        if (backup == null || backup.length() == 0) {
+            SpiderDebug.log(TAG, "rule 无法恢复 id=%s（主文件与备份都读不出来）", key);
+            return null;
+        }
+        SpiderDebug.log(TAG, "rule 主文件损坏，用备份恢复 id=%s title=%s", key, backup.optString("title"));
+        writeRule(file, backup);
+        return backup;
     }
 
     /**
@@ -292,7 +318,7 @@ public final class HikerSiteStore {
             // 先按原文粗筛标题，避免每条规则都完整解析（站点多时 onResume 会被拖慢）
             if (TextUtils.isEmpty(raw) || !raw.contains(title)) continue;
             JSONObject saved = readJson(file);
-            if (saved == null) continue;
+            if (saved == null || saved.length() == 0) continue;
             if (!title.equals(saved.optString("title").trim())) continue;
             if (same(json.optString("url"), saved.optString("url"))
                     && same(json.optString("find_rule"), saved.optString("find_rule"))
@@ -318,8 +344,8 @@ public final class HikerSiteStore {
         File[] dirs = root().listFiles(File::isDirectory);
         if (dirs == null) return null;
         for (File dir : dirs) {
-            JSONObject saved = readJson(new File(dir, "rule.json"));
-            if (saved == null) continue;
+            JSONObject saved = rule(dir.getName());
+            if (saved == null || saved.length() == 0) continue;
             if (title.equals(saved.optString("title").trim())) return saved;
         }
         return null;
@@ -433,21 +459,123 @@ public final class HikerSiteStore {
         String id = safeId(TextUtils.isEmpty(title) ? com.github.catvod.utils.Util.md5(json.toString()) : title);
         File dir = dirOf(id);
         if (!dir.exists() && !dir.mkdirs()) throw new IllegalArgumentException("无法创建目录");
-        Path.write(new File(dir, "rule.json"), json.toString(2).getBytes(StandardCharsets.UTF_8));
+        if (!writeRule(new File(dir, "rule.json"), json)) throw new IllegalArgumentException("规则写入失败（磁盘空间或权限问题）");
         SpiderDebug.log(TAG, "save id=%s title=%s class=%s url=%s dir=%s", id, title,
                 json.optString("class_name"), json.optString("url"), dir.getAbsolutePath());
         return id;
     }
 
     /**
-     * 口令的反向生成，照搬 hiker {@code AutoImportHelper.getCommand} + 复制处的前缀：
-     * {@code rule://海阔视界规则分享，当前分享的是：小程序￥home_rule￥<JSON>}。
-     * 原文不加密、末尾不带 ￥——hiker 就是这么贴的，别的海阔用户拿到能直接用。
+     * 已导入的规则清单（{@code [id, 标题]}），给「导出」选择用。
+     * 标题取规则自己的 title，缺失时退回目录名 —— 和站点列表里的兜底一致。
+     */
+    public static List<String[]> list() {
+        List<String[]> result = new ArrayList<>();
+        File dir = root();
+        File[] dirs = dir.exists() ? dir.listFiles(File::isDirectory) : null;
+        if (dirs == null) return result;
+        Arrays.sort(dirs, Comparator.comparing(File::getName));
+        for (File item : dirs) {
+            if (!new File(item, "rule.json").exists()) continue;
+            JSONObject json = rule(item.getName());
+            String title = json == null ? "" : json.optString("title").trim();
+            if (TextUtils.isEmpty(title)) title = item.getName();
+            result.add(new String[]{item.getName(), title});
+        }
+        return result;
+    }
+
+    /** 导出成海阔的分享口令（{@code rule://…￥home_rule￥<JSON>}）：海阔本体粘进导入即可用。 */
+    public static String exportCommand(String id) {
+        return toCommand(id);
+    }
+
+    /**
+     * 导出成小程序包：rule.json + 同目录下的插件（js/mjs 等），存到 tvbox/hiker-export/&lt;标题&gt;.zip。
+     *
+     * <p>为什么还要单独导一份文件：分享口令只带规则 JSON，带不走插件脚本；
+     * 规则引用了 {@code hiker://files/xxx.js} 时，只靠口令迁移到别的设备会缺文件。
+     * 这里把整个小程序目录打成一个包，和导入侧的 zip 解析一一对应，可以原样再导入。
+     *
+     * @return 生成的文件
+     */
+    public static File exportPackage(String id) throws Exception {
+        JSONObject json = rule(id);
+        if (json == null || json.length() == 0) throw new IllegalArgumentException("规则读不出来，无法导出");
+        String title = json.optString("title").trim();
+        if (TextUtils.isEmpty(title)) title = id;
+        File dir = exportDir();
+        File out = new File(dir, safeId(title) + ".zip");
+        if (out.exists() && !out.delete()) throw new IllegalArgumentException("旧的导出文件删不掉");
+        File source = dirOf(id);
+        try (java.util.zip.ZipOutputStream zip = new java.util.zip.ZipOutputStream(new java.io.FileOutputStream(out))) {
+            writeEntry(zip, "rule.json", json.toString(2).getBytes(StandardCharsets.UTF_8));
+            File[] files = source.listFiles();
+            if (files != null) {
+                Arrays.sort(files, Comparator.comparing(File::getName));
+                for (File file : files) {
+                    if (!file.isFile()) continue;
+                    String name = file.getName();
+                    // 写坏的中间产物不进包；rule.json 已按当前内容单独写入
+                    if ("rule.json".equals(name) || name.endsWith(".bak") || name.endsWith(".tmp")) continue;
+                    writeEntry(zip, name, java.nio.file.Files.readAllBytes(file.toPath()));
+                }
+            }
+        }
+        SpiderDebug.log(TAG, "exportPackage id=%s title=%s path=%s size=%d", id, title, out.getAbsolutePath(), out.length());
+        return out;
+    }
+
+    private static void writeEntry(java.util.zip.ZipOutputStream zip, String name, byte[] data) throws Exception {
+        zip.putNextEntry(new java.util.zip.ZipEntry(name));
+        zip.write(data);
+        zip.closeEntry();
+    }
+
+    /**
+     * 口令的反向生成，格式与海阔 8.83 实际分享出来的一致：
+     * {@code 海阔视界规则分享，当前分享的是：小程序￥home_rule_v2￥base64://@标题@<规则 JSON 的 base64>}。
+     *
+     * <p>海阔新版的分享走 {@code home_rule_v2} + base64（规则 JSON 里带 {@code ￥} 也不会把口令拆坏），
+     * 早期 {@code home_rule￥<明文 JSON>} 的老格式仍然能读，反向生成时不再用老格式。
      */
     public static String toCommand(String id) {
         JSONObject json = rule(id);
-        if (json == null) return "";
-        return "rule://海阔视界规则分享，当前分享的是：小程序" + MARK + T_HOME + MARK + json;
+        if (json == null || json.length() == 0) return "";
+        String title = json.optString("title").trim();
+        if (TextUtils.isEmpty(title)) title = id == null ? "" : id;
+        String body = Base64.getEncoder().encodeToString(json.toString().getBytes(StandardCharsets.UTF_8));
+        return "海阔视界规则分享，当前分享的是：小程序" + MARK + T_HOME_V2 + MARK
+                + "base64://@" + title + "@" + body;
+    }
+
+    /**
+     * 导出成「分享文件」（.txt）：内容就是海阔分享出来的那段文本。
+     *
+     * <p>这是最不容易丢东西的搬运方式——一段纯文本，既能直接发给别人，也能当文件导回本机，
+     * 还能原样粘进海阔本体的导入框。落到 tvbox/hiker-export/&lt;标题&gt;.txt。
+     */
+    public static File exportShareFile(String id) throws Exception {
+        String text = toCommand(id);
+        if (TextUtils.isEmpty(text)) throw new IllegalArgumentException("规则读不出来，无法导出");
+        JSONObject json = rule(id);
+        String title = json == null ? "" : json.optString("title").trim();
+        if (TextUtils.isEmpty(title)) title = id == null ? "" : id;
+        File dir = exportDir();
+        File out = new File(dir, safeId(title) + ".txt");
+        byte[] data = text.getBytes(StandardCharsets.UTF_8);
+        Path.write(out, data);
+        if (!out.exists() || out.length() != data.length) {
+            throw new IllegalArgumentException("写入失败（磁盘空间或权限问题）");
+        }
+        SpiderDebug.log(TAG, "exportShareFile id=%s title=%s path=%s size=%d", id, title, out.getAbsolutePath(), out.length());
+        return out;
+    }
+
+    private static File exportDir() {
+        File dir = new File(Path.root(), "tvbox/hiker-export");
+        if (!dir.exists() && !dir.mkdirs()) throw new IllegalStateException("无法创建导出目录");
+        return dir;
     }
 
     /** 宿主桥只需装一次：重复装会反复 new 桥对象，且 HikerProxy.install 每次都会重登记路由。 */
@@ -570,9 +698,9 @@ public final class HikerSiteStore {
         if (!dir.exists() && !dir.mkdirs()) return false;
         try {
             json.put("storage", storage);
-            Path.write(new File(dir, "rule.json"), json.toString(2).getBytes(StandardCharsets.UTF_8));
-            SpiderDebug.log(TAG, "saveStorage title=%s len=%d", title, storage == null ? 0 : storage.length());
-            return true;
+            boolean ok = writeRule(new File(dir, "rule.json"), json);
+            SpiderDebug.log(TAG, "saveStorage title=%s len=%d ok=%s", title, storage == null ? 0 : storage.length(), String.valueOf(ok));
+            return ok;
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "saveStorage fail title=%s msg=%s", title, e.getMessage());
             return false;
@@ -580,7 +708,7 @@ public final class HikerSiteStore {
     }
 
     private static JSONObject jsonOfTitle(String title) {
-        JSONObject json = readJson(new File(dirOf(safeId(title)), "rule.json"));
+        JSONObject json = rule(safeId(title));
         if (json != null && title.equals(json.optString("title"))) return json;
         for (String item : allRuleJson()) {
             JSONObject object = null;
@@ -625,12 +753,72 @@ public final class HikerSiteStore {
         }
     }
 
+    /**
+     * 读一个 JSON 文件，三种结果必须分开：
+     * <ul>
+     *   <li>文件不在 / 内容为空 → 空对象，表示"还没有"；</li>
+     *   <li>内容在但解析不了 → {@code null}，表示"读坏了"；</li>
+     *   <li>正常 → 解析结果。</li>
+     * </ul>
+     *
+     * <p>以前把后两种都返回空对象：调用方拿到"空规则"再回写，就把一条完好的规则抹成空壳
+     * （站点还在列表里、点进去 0 条），而且再也回不来了。损坏必须能被识别出来。
+     */
     private static JSONObject readJson(File file) {
+        if (file == null || !file.exists()) return new JSONObject();
         try {
             String text = Path.read(file);
-            return TextUtils.isEmpty(text) ? new JSONObject() : new JSONObject(text);
+            if (text == null) return new JSONObject();
+            String body = text.trim();
+            if (body.startsWith("\ufeff")) body = body.substring(1);
+            if (body.isEmpty()) return new JSONObject();
+            return new JSONObject(body);
         } catch (Throwable e) {
-            return new JSONObject();
+            SpiderDebug.log(TAG, "readJson 解析失败 file=%s msg=%s", file.getAbsolutePath(), e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * 写规则文件：先落 {@code .tmp}，校验能原样解析回来，再把旧文件挪成 {@code .bak}、把 tmp 顶上。
+     *
+     * <p>{@code new FileOutputStream(file)} 直接覆盖是这条链路最危险的地方：写到一半被杀（切后台、
+     * 进程回收、断电），文件就成了半截 JSON；下一次读到"空规则"再回写，整条规则永久变空壳。
+     * 现在任何一次坏写都只影响 .tmp，正式文件要么是旧内容、要么是校验过的新内容，且始终留一份 .bak。
+     */
+    private static boolean writeRule(File file, JSONObject json) {
+        if (file == null || json == null || json.length() == 0) return false;
+        File dir = file.getParentFile();
+        if (dir != null && !dir.exists() && !dir.mkdirs()) return false;
+        byte[] data = json.toString(2).getBytes(StandardCharsets.UTF_8);
+        File tmp = new File(dir, file.getName() + ".tmp");
+        File bak = new File(dir, file.getName() + ".bak");
+        Path.write(tmp, data);
+        if (!tmp.exists() || tmp.length() != data.length) {
+            SpiderDebug.log(TAG, "writeRule 落盘不完整 file=%s want=%d got=%d", file.getAbsolutePath(), data.length, tmp.length());
+            tmp.delete();
+            return false;
+        }
+        JSONObject check = readJson(tmp);
+        if (check == null || !TextUtils.equals(check.optString("title"), json.optString("title"))) {
+            SpiderDebug.log(TAG, "writeRule 回读校验失败，放弃写入 file=%s", file.getAbsolutePath());
+            tmp.delete();
+            return false;
+        }
+        try {
+            if (file.exists()) {
+                bak.delete();
+                if (!file.renameTo(bak)) Path.copy(file, bak);
+            }
+            if (tmp.renameTo(file)) return true;
+            // tmp 顶不上：把备份还原成正式文件，别让站点直接消失
+            if (bak.exists()) bak.renameTo(file);
+            SpiderDebug.log(TAG, "writeRule 替换失败 file=%s", file.getAbsolutePath());
+            tmp.delete();
+            return false;
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "writeRule 异常 file=%s msg=%s", file.getAbsolutePath(), e.getMessage());
+            return false;
         }
     }
 }

@@ -1110,7 +1110,7 @@ public class HikerSpider extends Spider {
      * {@code ;POST;gbk}）决定关键词用什么编码。GET 时用该编码百分号转义（GBK 站点按 UTF-8 编码会搜不到东西）；
      * POST 时关键词进 body，由请求层按同一编码做表单编码，这里保持原样。
      */
-    private String searchUrl(String template, String key) {
+    static String searchUrl(String template, String key) {
         String text = template == null ? "" : template;
         com.fongmi.hiker.utils.LinkOptions options = com.fongmi.hiker.utils.LinkOptions.parse(text);
         String charset = options.charset;
@@ -1605,6 +1605,13 @@ public class HikerSpider extends Spider {
         if (raw == null || raw.length() == 0) return null;
         try {
             ArticleListRule parsed = com.alibaba.fastjson.JSON.parseObject(raw.toString(), ArticleListRule.class);
+            // 骨架字段全空 = 规则文件已经不可用（典型是只剩 lastUseTime 的空壳），
+            // 这时按「没有规则」处理并留一条能看懂的日志，别让它表现成「站点正常但 0 条」。
+            if (parsed != null && TextUtils.isEmpty(parsed.getUrl()) && TextUtils.isEmpty(parsed.getFind_rule())
+                    && TextUtils.isEmpty(parsed.getClass_name()) && TextUtils.isEmpty(parsed.getClass_url())) {
+                SpiderDebug.log(TAG, "rule 内容为空 id=%s keys=%d，需要重新导入这条规则", siteId, raw.length());
+                return null;
+            }
             // 记一次使用时间：$.getLastRules 靠它排序
             HikerSiteStore.touch(siteId);
             return parsed;

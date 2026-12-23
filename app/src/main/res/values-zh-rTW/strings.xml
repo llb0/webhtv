@@ -3582,6 +3582,14 @@
 <string name="hiker_import_delete_message">確定刪除「%1$s」？它的 JS 外掛會一起刪掉，此操作不可恢復。</string>
 <string name="hiker_import_deleted">已刪除「%1$s」</string>
 <string name="hiker_import_count">已匯入 %1$d 條</string>
+    <string name="hiker_export">匯出海闊小程式</string>
+    <string name="hiker_export_title">匯出小程式</string>
+    <string name="hiker_export_copy">複製分享口令（貼到海闊即用）</string>
+    <string name="hiker_export_file">儲存小程式包（.zip）</string>
+    <string name="hiker_export_share_file">儲存分享檔案（.txt）</string>
+    <string name="hiker_export_copied">分享口令已複製</string>
+    <string name="hiker_export_done">已匯出到 %1$s</string>
+    <string name="hiker_export_failed">匯出失敗</string>
     <string name="hiker_import_jump_title">切換到該站點</string>
     <string name="hiker_import_jump_message">「%1$s」已匯入，是否跳轉到該站點？</string>
     <string name="hiker_import_jump_positive">跳轉</string>

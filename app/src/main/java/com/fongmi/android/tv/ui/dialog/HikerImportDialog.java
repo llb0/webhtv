@@ -44,7 +44,8 @@ public final class HikerImportDialog {
         String[] entries = {
                 activity.getString(R.string.hiker_import_file),
                 activity.getString(R.string.hiker_import_paste),
-                activity.getString(R.string.hiker_import_clipboard)
+                activity.getString(R.string.hiker_import_clipboard),
+                activity.getString(R.string.hiker_export)
         };
         new WebHtvAlertDialogBuilder(activity)
                 .setTitle(R.string.hiker_import_title)
@@ -56,8 +57,11 @@ public final class HikerImportDialog {
                         case 1:
                             pasteText(activity, callback);
                             break;
-                        default:
+                        case 2:
                             fromClipboard(activity, callback);
+                            break;
+                        default:
+                            exportMenu(activity);
                     }
                 })
                 .setNegativeButton(R.string.dialog_negative, null)
@@ -134,6 +138,112 @@ public final class HikerImportDialog {
         } catch (Throwable e) {
             return "";
         }
+    }
+
+    // ---------------------------------------------------------------- 导出
+
+    /**
+     * 导出已导入的小程序：先选一条规则，再选「复制分享口令 / 保存小程序包」。
+     *
+     * <p>口令是海阔自己的分享格式（{@code rule://…￥home_rule￥<规则 JSON>}），海阔本体
+     * 粘进导入就能用，跨设备迁移也走它；小程序包是 zip（rule.json + 插件 js），
+     * 规则引用 {@code hiker://files/xxx.js} 时只有包才搬得动。
+     */
+    private static void exportMenu(Activity activity) {
+        java.util.List<String[]> rules = HikerSiteStore.list();
+        if (rules.isEmpty()) {
+            Notify.show(R.string.hiker_import_none);
+            return;
+        }
+        String[] titles = new String[rules.size()];
+        for (int i = 0; i < rules.size(); i++) titles[i] = rules.get(i)[1];
+        SpiderDebug.log(TAG, "export menu count=%d", titles.length);
+        new WebHtvAlertDialogBuilder(activity)
+                .setTitle(R.string.hiker_export_title)
+                .setItems(titles, (dialog, which) -> {
+                    if (which < 0 || which >= rules.size()) return;
+                    showExportActions(activity, rules.get(which)[0], titles[which]);
+                })
+                .setNegativeButton(R.string.dialog_negative, null)
+                .show();
+    }
+
+    private static void showExportActions(Activity activity, String id, String title) {
+        String[] actions = {
+                activity.getString(R.string.hiker_export_copy),
+                activity.getString(R.string.hiker_export_share_file),
+                activity.getString(R.string.hiker_export_file)
+        };
+        new WebHtvAlertDialogBuilder(activity)
+                .setTitle(title)
+                .setItems(actions, (dialog, which) -> {
+                    if (which == 0) copyCommand(activity, id, title);
+                    else if (which == 1) saveShareFile(activity, id, title);
+                    else savePackage(activity, id, title);
+                })
+                .setNegativeButton(R.string.dialog_negative, null)
+                .show();
+    }
+
+    private static void copyCommand(Activity activity, String id, String title) {
+        final String command;
+        try {
+            command = HikerSiteStore.exportCommand(id);
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "export command fail id=%s msg=%s", id, e.getMessage());
+            Notify.show(R.string.hiker_export_failed);
+            return;
+        }
+        if (TextUtils.isEmpty(command)) {
+            SpiderDebug.log(TAG, "export command empty id=%s", id);
+            Notify.show(R.string.hiker_export_failed);
+            return;
+        }
+        try {
+            ClipboardManager manager = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (manager == null) throw new IllegalStateException("no clipboard");
+            manager.setPrimaryClip(ClipData.newPlainText("hiker", command));
+            SpiderDebug.log(TAG, "export command ok id=%s title=%s len=%d", id, title, command.length());
+            Notify.show(R.string.hiker_export_copied);
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "export command clipboard fail id=%s msg=%s", id, e.getMessage());
+            Notify.show(R.string.hiker_export_failed);
+        }
+    }
+
+    /**
+     * 保存成分享文件（.txt）：内容就是海阔分享出来的那段文本（home_rule_v2 + base64），
+     * 跟用户之间互相传的那种文件完全一样，能直接发人、也能被导入侧原样吃下。
+     */
+    private static void saveShareFile(Activity activity, String id, String title) {
+        new Thread(() -> {
+            String message;
+            try {
+                File out = HikerSiteStore.exportShareFile(id);
+                message = String.format(activity.getString(R.string.hiker_export_done), out.getAbsolutePath());
+            } catch (Throwable e) {
+                SpiderDebug.log(TAG, "export share file fail id=%s msg=%s", id, e.getMessage());
+                message = activity.getString(R.string.hiker_export_failed) + "：" + e.getMessage();
+            }
+            final String text = message;
+            activity.runOnUiThread(() -> Notify.show(text));
+        }, "hiker-export").start();
+    }
+
+    /** 打包要读整个小程序目录、写 zip，放后台线程；结果回主线程提示。 */
+    private static void savePackage(Activity activity, String id, String title) {
+        new Thread(() -> {
+            String message;
+            try {
+                File out = HikerSiteStore.exportPackage(id);
+                message = String.format(activity.getString(R.string.hiker_export_done), out.getAbsolutePath());
+            } catch (Throwable e) {
+                SpiderDebug.log(TAG, "export package fail id=%s msg=%s", id, e.getMessage());
+                message = activity.getString(R.string.hiker_export_failed) + "：" + e.getMessage();
+            }
+            final String text = message;
+            activity.runOnUiThread(() -> Notify.show(text));
+        }, "hiker-export").start();
     }
 
     /**

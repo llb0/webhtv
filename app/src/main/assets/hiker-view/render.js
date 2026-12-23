@@ -167,9 +167,42 @@
         }
     }
 
-    /** 海阔的文本着色约定：“红色” ‘橙色’，同时按白名单解析内嵌的排版标签。 */
+    /**
+     * 海阔的文本标记：`““ … ””` 与 `‘‘ … ’’` 是**成对的区间标记**，本身不是要显示的字。
+     *
+     * <p>真值在 APK 的 {@code TextViewUtils.setSpanText}：以 `““` 把整串切段，第一段是普通文字，
+     * 其后每一段再按 `””` 切成「标记内的内容 / 标记外的内容」，标记内包 {@code <font color=#FF0000>}；
+     * `‘‘…’’` 同理，颜色换成 {@code #f0983c}。切完再交给 Html.fromHtml。
+     *
+     * <p>典型例子就是 {@code UI.chip} 的选中态：title = `““` + `””` + `<b><font color="#00CED1">剧集</font></b>`
+     * —— 切开后红色段为空，正文照常输出，四个引号一个都不显示。
+     * 之前只剥「首尾成对」的引号，中间那对 `””` 就原样露在界面上（用户看到的 `”` 就是这么来的）。
+     */
+    var MARK_OPEN = '\u201c\u201c', MARK_CLOSE = '\u201d\u201d';
+    var MARK_OPEN2 = '\u2018\u2018', MARK_CLOSE2 = '\u2019\u2019';
+
+    function spanText(text) {
+        var s = String(text == null ? '' : text);
+        if (!s) return '';
+        if (s.indexOf(MARK_OPEN) >= 0) return marked(s, MARK_OPEN, MARK_CLOSE, '#FF0000');
+        if (s.indexOf(MARK_OPEN2) >= 0) return marked(s, MARK_OPEN2, MARK_CLOSE2, '#f0983c');
+        return s;
+    }
+
+    function marked(text, open, close, color) {
+        var parts = String(text).split(open);
+        var out = parts[0];
+        for (var i = 1; i < parts.length; i++) {
+            var seg = parts[i].split(close);
+            if (seg[0]) out += '<font color="' + color + '">' + seg[0] + '</font>';
+            for (var j = 1; j < seg.length; j++) out += seg[j];
+        }
+        return out;
+    }
+
+    /** 海阔的文本约定：标记区间着色 + 按白名单解析内嵌的排版标签。 */
     function colorize(text) {
-        var raw = stripCap(text);
+        var raw = spanText(text);
         if (!raw) return '';
         if (raw.indexOf('<') < 0) {
             // 没有标签就按纯文本走，省掉建 DOM 的开销（列表里绝大多数条目都是这种）。
@@ -187,21 +220,9 @@
         return box.innerHTML;
     }
 
-    /** 去掉标签后的可见文字（判断空 chip / 空标题用）。 */
-    /**
-     * 海阔给「纯文字胶囊」打的标记：title 前后包一对 ““ ”” 双引号。
-     * 它只是告诉客户端「这段按纯文字排、不要当按钮」，标记本身不能显示出来。
-     */
-    function stripCap(text) {
-        var s = String(text || '');
-        if (s.charCodeAt(0) === 8220 && s.charCodeAt(1) === 8220) s = s.slice(2);
-        var n = s.length;
-        if (n >= 2 && s.charCodeAt(n - 1) === 8221 && s.charCodeAt(n - 2) === 8221) s = s.slice(0, n - 2);
-        return s;
-    }
-
+    /** 去掉标签与标记后的可见文字（判断空 chip / 空标题用）。 */
     function plainText(html) {
-        return String(html == null ? '' : html).replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+        return spanText(html).replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
     }
 
     function extraOf(item) {
@@ -273,21 +294,21 @@
                 return wrap('<div class="card">' +
                     '<div class="poswrap">' + pic(img, 'poster round') +
                     (desc ? '<div class="badge">' + colorize(desc) + '</div>' : '') + '</div>' +
-                    '<div class="name">' + colorize(stripCap(title)) + '</div></div>',
+                    '<div class="name">' + colorize(title) + '</div></div>',
                     'movie poster-card', off, index);
 
             case 'movie_2':
                 return wrap('<div class="card">' +
                     '<div class="poswrap">' + pic(img, 'poster round') +
                     (desc ? '<div class="badge">' + colorize(desc) + '</div>' : '') + '</div>' +
-                    '<div class="name">' + colorize(stripCap(title)) + '</div></div>',
+                    '<div class="name">' + colorize(title) + '</div></div>',
                     'movie poster-card poster-2', off, index);
 
             case 'movie_3_marquee':
                 return wrap('<div class="card marquee">' +
                     '<div class="poswrap">' + pic(img, 'poster round') +
                     (desc ? '<div class="badge">' + colorize(desc) + '</div>' : '') + '</div>' +
-                    '<div class="name"><span>' + colorize(stripCap(title)) + '</span></div></div>',
+                    '<div class="name"><span>' + colorize(title) + '</span></div></div>',
                     'movie poster-card', off, index);
 
             case 'movie_1':
@@ -448,7 +469,7 @@
 
             case 'icon_1_search':
                 return wrap('<div class="searchbar"><div class="lens"></div><div>' +
-                    esc(title || '搜索') + '</div></div>', 'searchitem', off, index);
+                    colorize(title || '搜索') + '</div></div>', 'searchitem', off, index);
 
             default:
                 // 未知 col_type：按一行一列的文本兜底，绝不丢条目——丢了就是用户眼里的「内容没了」。
@@ -499,7 +520,7 @@
     function inputBox(item, index, extra, title, tv) {
         var type = extra.type || 'text';
         var value = esc(extra.defaultValue || '');
-        var goText = extra.titleVisible === false ? '' : esc(title || '确定');
+        var goText = extra.titleVisible === false ? '' : colorize(title || '确定');
         var go = goText ? '<div class="go focusable" tabindex="0" role="button">' + goText + '</div>' : '';
         // 电视上方向键不该掉进输入框：先 readonly，按确定才进入编辑（webhome 的成熟做法）。
         var lock = tv ? ' readonly' : '';
@@ -535,7 +556,7 @@
             var blank = plainText(item.title) === '' && !imageOf(item);
             return '<div class="chip focusable' + (blank ? ' blank' : '') + '"' + style +
                 ' tabindex="0" role="button" data-i="' + item.__i + '">' +
-                (blank ? '' : colorize(stripCap(item.title || ''))) + '</div>';
+                (blank ? '' : colorize(item.title || '')) + '</div>';
         }).join('');
         // 一行放不下时右侧浮一个圆形箭头，点开是「请选择」（跟海阔本体一致）。
         var off = offsets(kind);
@@ -636,7 +657,7 @@
         typeOf: typeOf,
         esc: esc,
         colorize: colorize,
-        stripCap: stripCap,
+        spanText: spanText,
         overflowOf: overflowOf,
         extraOf: extraOf
     };
