@@ -34,6 +34,10 @@ public class HikerSpider extends Spider {
     private static final String DIR_ID = "hiker://dir?";
     /** 末层条目（可播放/进详情）的 vod_id 前缀，解码后是 {n:标题,u:地址}。 */
     private static final String VOD_ID = "hiker://vod?";
+    /** 脚本生成的分类（动态分类）条目：解码后是 {n:标题,u:点击脚本}，点它=跑脚本再重算首页。 */
+    private static final String CATE_ID = "hiker://cate?";
+    /** 动态筛选的 extend key 前缀（后面接脚本里的 json.type）。 */
+    private static final String FILTER_KEY = "dyn:";
 
     private final String siteId;
 
@@ -78,25 +82,49 @@ public class HikerSpider extends Spider {
             }
             // 手册「JS 预处理」：首页解析前先跑 preRule（规则通常用它取 cookie）
             HikerEngine.preRule(rule);
-            JSONArray classes = classes(rule);
-            JSONObject root = new JSONObject();
-            root.put("class", classes);
-            JSONObject filters = filters(rule);
-            if (filters.length() > 0) root.put("filters", filters);
-            // 只有「本身就是推荐页」的规则（没配 class_name/class_url）才抓首页视频列表；
-            // 分了类的规则首页不硬抓第一个分类第一页——那样既浪费一次请求，也会把分类首页当推荐页展示。
+            JSONArray classes;
+            JSONArray list = new JSONArray();
+            JSONObject filters = new JSONObject();
             if (TextUtils.isEmpty(rule.getClass_name())) {
                 applyEnv(rule, 0);
                 String url = firstPageUrl(rule);
                 long start = System.currentTimeMillis();
                 List<ArticleList> items = run(rule, url);
-                SpiderDebug.log(TAG, "homeContent id=%s url=%s classes=%d items=%d cost=%dms",
-                        siteId, url, classes.length(), items.size(), System.currentTimeMillis() - start);
-                root.put("list", toVodList(rule, items, true));
+                // 规则没配 class_name 时，分类/筛选往往是页面脚本自己 push 进来的控件条目：
+                // col_type=scroll_button、url 是 @lazyRule= 的点击脚本，点一下写 MY_VAR 再 refreshPage，
+                // 列表数据在同一张页面里重算（海阔的「动态分类」就是这个模型）。
+                // 这类控件以前跟正片一起塞进列表，页面上就成了「分类名 / 筛选词当视频」。
+                List<ArticleList> controls = controls(items);
+                List<ArticleList> contents = contents(items);
+                JSONArray cateClasses = cateClasses(controls);
+                if (cateClasses.length() > 0) {
+                    classes = cateClasses;
+                    filters = dynFilters(controls, cateClasses);
+                    list = toVodList(rule, contents, true);
+                    SpiderDebug.log(TAG, "homeContent id=%s url=%s mode=dyn-classes classes=%d filters=%d items=%d cost=%dms",
+                            siteId, url, classes.length(), filters.length(), list.length(), System.currentTimeMillis() - start);
+                } else {
+                    JSONArray dirClasses = dirClasses(rule, contents);
+                    if (dirClasses != null) {
+                        classes = dirClasses;
+                        SpiderDebug.log(TAG, "homeContent id=%s url=%s mode=dir-classes classes=%d items=%d cost=%dms",
+                                siteId, url, classes.length(), items.size(), System.currentTimeMillis() - start);
+                    } else {
+                        classes = singleClass(rule);
+                        list = toVodList(rule, contents, true);
+                        SpiderDebug.log(TAG, "homeContent id=%s url=%s mode=list classes=%d items=%d cost=%dms",
+                                siteId, url, classes.length(), list.length(), System.currentTimeMillis() - start);
+                    }
+                }
             } else {
+                classes = classes(rule);
+                filters = filters(rule);
                 SpiderDebug.log(TAG, "homeContent id=%s recommend=none classes=%d（规则分了类，首页列表留空）", siteId, classes.length());
-                root.put("list", new JSONArray());
             }
+            JSONObject root = new JSONObject();
+            root.put("class", classes);
+            if (filters.length() > 0) root.put("filters", filters);
+            root.put("list", list);
             return root.toString();
     
         } catch (Throwable e) {
@@ -114,6 +142,9 @@ public class HikerSpider extends Spider {
             if (rule == null) return "";
             if (tid != null && tid.startsWith(DIR_ID)) {
                 return dirContent(rule, tid.substring(DIR_ID.length()), parsePage(pg));
+            }
+            if (tid != null && tid.startsWith(CATE_ID)) {
+                return dynContent(rule, tid.substring(CATE_ID.length()), parsePage(pg), extend);
             }
             int page = parsePage(pg);
             int index = parseIndex(tid);
@@ -220,11 +251,23 @@ public class HikerSpider extends Spider {
     private PlayListParser.Line toLine(String lineName, List<ArticleList> items) {
         if (items == null || items.isEmpty()) return null;
         List<PlayListParser.Episode> episodes = new ArrayList<>();
+        int skipped = 0;
         for (ArticleList item : items) {
             if (item == null) continue;
             String title = stripHtml(item.getTitle());
             String itemUrl = item.getUrl() == null ? "" : item.getUrl().trim();
-            if (TextUtils.isEmpty(itemUrl)) continue;
+            if (isNonContentItem(title, itemUrl)) {
+                // 详情页常把「—— 换线路 ——」「🔁 金鹰(1)」这类按钮和剧集混在一个列表里，
+                // 它们不是可播的一集，进播放列表会变成截图里那种假剧集。
+                if (!TextUtils.isEmpty(title)) skipped++;
+                continue;
+            }
+            if (isActionUrl(itemUrl)) {
+                // toast:// / copy:// / share:// / x5:// 这些是动作，点一下只提示或开网页，
+                // 列表里走动作卡没问题，但绝不能当成一集塞进播放列表。
+                if (!TextUtils.isEmpty(title)) skipped++;
+                continue;
+            }
             if (itemUrl.contains("$") || itemUrl.contains("\n") || itemUrl.contains("$$$")
                     || itemUrl.trim().startsWith("{")) {
                 List<PlayListParser.Episode> parsed = PlayListParser.episodesOf(itemUrl);
@@ -235,7 +278,11 @@ public class HikerSpider extends Spider {
             }
             episodes.add(PlayListParser.newEpisode(title, itemUrl));
         }
-        if (episodes.isEmpty()) return null;
+        if (episodes.isEmpty()) {
+            if (skipped > 0) SpiderDebug.log(TAG, "toLine 线路「%s」全是按钮/文本，丢弃 %d 条", lineName, skipped);
+            return null;
+        }
+        if (skipped > 0) SpiderDebug.log(TAG, "toLine 线路「%s」丢弃按钮/文本 %d 条，留剧集 %d 条", lineName, skipped, episodes.size());
         return PlayListParser.newLine(TextUtils.isEmpty(lineName) ? "hiker" : lineName, episodes);
     }
 
@@ -319,15 +366,25 @@ public class HikerSpider extends Spider {
         try {
             String url = id == null ? "" : id.trim();
             if (url.contains("@lazyRule=")) {
-                String[] parts = url.split("@lazyRule=");
-                String base = parts[0];
-                String resolved = com.fongmi.hiker.engine.HikerEngine.lazyRule(parts.length > 1 ? parts[1] : "", base);
+                // 用 indexOf 切，不用 split：脚本正文里也可能出现 "@lazyRule="（拼二次解析地址），
+                // split 会把它拆断，只有第一段是地址、其余全部是脚本。
+                int at = url.indexOf("@lazyRule=");
+                String base = url.substring(0, at);
+                String resolved = com.fongmi.hiker.engine.HikerEngine.lazyRule(
+                        url.substring(at + "@lazyRule=".length()), base);
                 if (TextUtils.isEmpty(resolved)) {
                     // 动态解析没给出结果（规则报错/返回 undefined）时不放弃：拿 @lazyRule= 前面的地址走嗅探兜底
                     SpiderDebug.log(TAG, "player lazyRule empty, fallback to sniff base=%s", base);
                     url = base;
+                } else if (resolved.startsWith("toast://")) {
+                    // 规则自己判定这一集解析不出来（例如站点换了接口），它给的是给人看的提示，
+                    // 不是可播地址：记下来再退回嗅探，别把 toast:// 丢给播放器。
+                    SpiderDebug.log(TAG, "player lazyRule 返回提示「%s」，仍按原地址嗅探 base=%s",
+                            resolved.substring("toast://".length()), base);
+                    url = base;
                 } else {
-                    url = resolved;
+                    url = stripMarks(resolved);
+                    SpiderDebug.log(TAG, "player lazyRule 解析出地址 url=%s", url);
                 }
             }
             // 海阔末层也可能是一整段播放列表文本（剧集名$地址 / 多行 / $$$ 线路 / {"names":[],"urls":[]}）。
@@ -341,6 +398,9 @@ public class HikerSpider extends Spider {
                 }
             }
             if (TextUtils.isEmpty(url)) return "";
+            // 海阔用 #xxx=true# 这种后缀标记地址属性（isVideo=true 直链、noLoading 不显示加载等），
+            // 它们是给海阔自己的 UI 看的，不能带进播放器地址，否则播放器会把 #后面整段当 fragment。
+            url = stripMarks(url);
             // 海阔对末层有三种处理：直链直接播、网页嗅探、调解析。webhtv 里对应 parse=0 / parse=1，
             // 所以这里不再把认不出的地址（含 hiker:// 私有协议）直接丢掉，统一交给播放器去嗅探，
             // 能嗅到就直接进播放，嗅不到至少日志和播放器会给明确失败，而不是静默无响应。
@@ -403,19 +463,246 @@ public class HikerSpider extends Spider {
     private JSONArray classes(ArticleListRule rule) throws Exception {
         JSONArray result = new JSONArray();
         String names = rule.getClass_name();
-        if (TextUtils.isEmpty(names)) {
-            JSONObject home = new JSONObject();
-            home.put("type_id", "0");
-            home.put("type_name", TextUtils.isEmpty(rule.getTitle()) ? "首页" : rule.getTitle());
-            result.put(home);
-            return result;
-        }
+        if (TextUtils.isEmpty(names)) return singleClass(rule);
         String[] split = names.split("&");
         for (int i = 0; i < split.length; i++) {
             JSONObject item = new JSONObject();
             item.put("type_id", String.valueOf(i));
             item.put("type_name", split[i]);
             result.put(item);
+        }
+        return result;
+    }
+
+    /** 规则没分分类时的唯一分类：用规则名，首页/推荐内容都挂它下面。 */
+    private JSONArray singleClass(ArticleListRule rule) throws Exception {
+        JSONArray result = new JSONArray();
+        JSONObject home = new JSONObject();
+        home.put("type_id", "0");
+        home.put("type_name", TextUtils.isEmpty(rule.getTitle()) ? "首页" : rule.getTitle());
+        result.put(home);
+        return result;
+    }
+
+    /**
+     * 控件条目：{@code col_type=scroll_button} 且 url 是 {@code @lazyRule=} 点击脚本的条目。
+     *
+     * <p>海阔的「动态分类」就是在页面脚本里 push 这种按钮（一二级分类、折叠、筛选都在里面），
+     * 点击时执行脚本写 MY_VAR 再 refreshPage，列表数据在同一张页面里重算。宿主没有「一页多渲染」，
+     * 所以要把它们拆出来分别接到分类栏 / 筛选条上。
+     */
+    private List<ArticleList> controls(List<ArticleList> items) {
+        List<ArticleList> out = new ArrayList<>();
+        if (items == null) return out;
+        for (ArticleList item : items) {
+            if (item == null || TextUtils.isEmpty(item.getUrl())) continue;
+            if (!"scroll_button".equals(item.getType())) continue;
+            if (!item.getUrl().contains("@lazyRule=")) continue;
+            out.add(item);
+        }
+        return out;
+    }
+
+    /** 内容条目：去掉控件和排版占位（分隔块/分隔线/加载中/分页提示/搜索框），剩下的才可能是正片或目录。 */
+    private List<ArticleList> contents(List<ArticleList> items) {
+        List<ArticleList> out = new ArrayList<>();
+        if (items == null) return out;
+        int skipped = 0;
+        for (ArticleList item : items) {
+            if (item == null) continue;
+            String col = item.getType() == null ? "" : item.getType();
+            if ("scroll_button".equals(col) || "input".equals(col) || "blank_block".equals(col)
+                    || "line".equals(col) || col.startsWith("text_center_")
+                    || col.startsWith("text_left_") || col.startsWith("text_right_")) {
+                skipped++;
+                continue;
+            }
+            if (isNonContentItem(item.getTitle(), item.getUrl())) {
+                skipped++;
+                continue;
+            }
+            out.add(item);
+        }
+        if (skipped > 0) SpiderDebug.log(TAG, "contents 过滤控件/占位/纯文本 %d 条，保留 %d 条", skipped, out.size());
+        return out;
+    }
+
+    /** 动作型地址（提示/复制/分享/开网页），不能当剧集或播放地址。 */
+    private boolean isActionUrl(String url) {
+        String u = url == null ? "" : url.trim();
+        if (TextUtils.isEmpty(u)) return false;
+        String[] prefixes = {"toast://", "copy://", "share://", "func://", "x5://", "x5Rule://"};
+        for (String prefix : prefixes) {
+            if (u.startsWith(prefix)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * 不是「片子/目录」的条目：没地址的纯文本行、站内导航、以及「点了只是写变量重刷本页」的按钮。
+     *
+     * <p>这些在海阔里由 {@code col_type} 和后缀标记区分（{@code scroll_button} / {@code input} /
+     * {@code #noLoading#} 等），但规则作者经常一律写成 {@code text_1}，只能按语义认：
+     * <ul>
+     *   <li>无地址：标题行、分隔行、说明行；</li>
+     *   <li>{@code hiker://home…} / {@code hiker://search…}：返回首页、搜索入口；</li>
+     *   <li>脚本里带 {@code refreshPage(} 的 {@code @lazyRule=}：换线路、换分类、翻页这类控件，
+     *       点了只重算当前页面，不是可以直接播的一集；</li>
+     *   <li>{@code javascript:} 伪协议：网页端脚本。</li>
+     * </ul>
+     */
+    private boolean isNonContentItem(String title, String url) {
+        String u = url == null ? "" : url.trim();
+        if (TextUtils.isEmpty(u)) return true;
+        if (u.startsWith("hiker://home") || u.startsWith("hiker://search")) return true;
+        // hiker://empty 是「什么都不打开」的占位（封面、说明行）；带 @lazyRule= 的例外，
+        // 那是拿空地址当壳去跑脚本，脚本返回值才是真地址。
+        if (u.startsWith("hiker://empty") && !u.contains("@lazyRule=")) return true;
+        if (u.startsWith("javascript:")) return true;
+        // 换线路 / 换分类 / 翻页这类按钮：脚本里会重刷当前页。写成 refreshPage( 或 refreshPage ( 都要认。
+        if (u.contains("@lazyRule=")
+                && (u.matches("(?s).*refreshPage\\s*\\(.*") || u.contains("refreshX5WebView"))) return true;
+        return false;
+    }
+
+    /** 分类控件 → 宿主分类栏；折叠/展开按钮和筛选按钮不占分类位。 */
+    private JSONArray cateClasses(List<ArticleList> controls) throws Exception {
+        JSONArray result = new JSONArray();
+        for (ArticleList item : controls) {
+            String url = item.getUrl();
+            if (isFoldClick(url) || isFilterClick(url)) continue;
+            String title = cleanTitle(item.getTitle());
+            if (TextUtils.isEmpty(title)) continue;
+            JSONObject c = new JSONObject();
+            c.put("type_id", CATE_ID + encode("", title, url, null, null, null));
+            c.put("type_name", title);
+            result.put(c);
+        }
+        return result;
+    }
+
+    /**
+     * 筛选控件 → 宿主筛选条。
+     *
+     * <p>脚本里筛选项的点击参数是 {@code json:{type,value}}（分类项是 {@code json:"分类地址"}），
+     * 点击效果是 {@code putMyVar("dt_"+type, value)} 后重算当前页。所以这里按 {@code type} 分组，
+     * 每个选项的值就是它自己的点击脚本：选中后先跑脚本、再重抓首页，等价于海阔里点这一下。
+     */
+    private JSONObject dynFilters(List<ArticleList> controls, JSONArray cateClasses) throws Exception {
+        JSONObject root = new JSONObject();
+        java.util.LinkedHashMap<String, JSONArray> groups = new java.util.LinkedHashMap<>();
+        for (ArticleList item : controls) {
+            String url = item.getUrl();
+            if (!isFilterClick(url)) continue;
+            String type = filterTypeOf(url);
+            String title = cleanTitle(item.getTitle());
+            if (TextUtils.isEmpty(type) || TextUtils.isEmpty(title)) continue;
+            JSONArray values = groups.get(type);
+            if (values == null) {
+                values = new JSONArray();
+                groups.put(type, values);
+            }
+            JSONObject value = new JSONObject();
+            value.put("n", title);
+            value.put("v", url);
+            values.put(value);
+        }
+        if (groups.isEmpty()) return root;
+        JSONArray filters = new JSONArray();
+        for (java.util.Map.Entry<String, JSONArray> entry : groups.entrySet()) {
+            JSONArray values = new JSONArray();
+            JSONObject all = new JSONObject();
+            all.put("n", "全部");
+            all.put("v", "");
+            values.put(all);
+            JSONArray options = entry.getValue();
+            for (int i = 0; i < options.length(); i++) values.put(options.getJSONObject(i));
+            JSONObject group = new JSONObject();
+            group.put("key", FILTER_KEY + entry.getKey());
+            group.put("name", entry.getKey());
+            group.put("value", values);
+            filters.put(group);
+        }
+        for (int i = 0; i < cateClasses.length(); i++) {
+            root.put(cateClasses.getJSONObject(i).optString("type_id"), new JSONArray(filters.toString()));
+        }
+        SpiderDebug.log(TAG, "dyn filters groups=%d classes=%d", filters.length(), cateClasses.length());
+        return root;
+    }
+
+    /** 点击脚本里 {@code "json":} 后面是对象的是筛选，是字符串（分类地址）的是分类。 */
+    private boolean isFilterClick(String url) {
+        if (TextUtils.isEmpty(url)) return false;
+        int i = url.indexOf("\"json\":");
+        if (i < 0) return false;
+        return url.substring(i + "\"json\":".length()).trim().startsWith("{");
+    }
+
+    /** 折叠/展开按钮：脚本里操作的是 {@code MY_RULE.group}，与分类无关。 */
+    private boolean isFoldClick(String url) {
+        return !TextUtils.isEmpty(url) && url.contains("MY_RULE.group");
+    }
+
+    private String filterTypeOf(String url) {
+        if (TextUtils.isEmpty(url)) return "";
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"type\"\\s*:\\s*\"([^\"]*)\"").matcher(url);
+        return m.find() ? m.group(1) : "";
+    }
+
+    /** 执行可点条目（分类/筛选/折叠按钮）的点击脚本：写 MY_VAR，页面下次重算时生效。 */
+    private void clickRule(String url) {
+        if (TextUtils.isEmpty(url)) return;
+        int at = url.indexOf("@lazyRule=");
+        if (at < 0) return;
+        String base = url.substring(0, at);
+        String js = url.substring(at + "@lazyRule=".length());
+        if (js.startsWith(".js:")) js = js.substring(4);
+        else if (js.startsWith("js:")) js = js.substring(3);
+        String ret = com.fongmi.hiker.engine.HikerEngine.lazyRule(js, base);
+        SpiderDebug.log(TAG, "click rule base=%s ret=%s", base, ret);
+    }
+
+    /** 标题去掉 hiker 的颜色标记（{@code ““””} 表示不着色）与 html 标签。 */
+    private String cleanTitle(String text) {
+        if (TextUtils.isEmpty(text)) return "";
+        String s = text.replace("““””", "").replace("‘‘’’", "");
+        s = s.replaceAll("<[^>]+>", "");
+        return s.trim();
+    }
+
+    /**
+     * 规则没写 class_name 时，判断首页那一层是不是「目录」（hiker 里就是二级列表入口）。
+     *
+     * <p>判据取保守的一侧：至少 2 条、每条都有标题、每条 url 都是目录地址（{@code hiker://page/…}
+     * 或带 {@code @rule=}）、且不是动作卡。只要有一条是正片地址就返回 null，仍按推荐列表输出——
+     * 宁可把混合内容留在列表里，也不要把正片错当分类藏起来。
+     *
+     * <p>分类 id 复用目录条目的 payload，点开时 categoryContent 会按 {@link #DIR_ID} 前缀走
+     * {@link #dirContent}，也就是海阔里点一下站点卡片进二级列表的那一步。
+     */
+    private JSONArray dirClasses(ArticleListRule rule, List<ArticleList> items) throws Exception {
+        if (items == null) return null;
+        // 只拿「有标题也有地址」的条目判断：纯图占位（banner、分隔图）既不是分类也不是正片。
+        List<ArticleList> usable = new ArrayList<>();
+        for (ArticleList item : items) {
+            if (item == null || TextUtils.isEmpty(item.getTitle())) continue;
+            if (TextUtils.isEmpty(item.getUrl()) || TextUtils.isEmpty(item.getUrl().trim())) continue;
+            usable.add(item);
+        }
+        if (usable.size() < 2) return null;
+        for (ArticleList item : usable) {
+            String url = item.getUrl().trim();
+            if (!com.fongmi.hiker.engine.HikerEngine.isDirUrl(url)) return null;
+            if (actionCardOf(rule, stripHtml(item.getTitle()), url, item.getExtra()) != null) return null;
+        }
+        JSONArray result = new JSONArray();
+        for (ArticleList item : usable) {
+            String title = stripHtml(item.getTitle());
+            String url = item.getUrl().trim();
+            JSONObject c = new JSONObject();
+            c.put("type_id", encode(DIR_ID, title, url, item.getExtra(), null, null));
+            c.put("type_name", title);
+            result.put(c);
         }
         return result;
     }
@@ -788,6 +1075,44 @@ public class HikerSpider extends Spider {
     }
 
     /**
+     * 动态分类：脚本生成的分类/筛选没有独立地址，点一下只写 MY_VAR，靠同一张页面重算来换内容。
+     * 所以这里按海阔点击的顺序来——先跑分类脚本（换当前分类地址），再跑筛选脚本（写 dt_ 变量），
+     * 然后把首页脚本重跑一遍，取其中的内容条目当这一分类的列表。
+     */
+    private String dynContent(ArticleListRule rule, String payload, int page, HashMap<String, String> extend) throws Exception {
+        JSONObject data = decode(payload);
+        String clickUrl = data == null ? "" : data.optString("u");
+        // 先切分类、再落筛选：分类点击可能会清掉规则自己声明的状态变量（clears），
+        // 顺序反过来会把刚设好的筛选一起清掉。
+        clickRule(clickUrl);
+        if (extend != null) {
+            for (java.util.Map.Entry<String, String> entry : extend.entrySet()) {
+                String key = entry.getKey();
+                if (key == null || !key.startsWith(FILTER_KEY)) continue;
+                clickRule(entry.getValue());
+                SpiderDebug.log(TAG, "dynContent filter key=%s", key);
+            }
+        }
+        rule.setPage(page);
+        applyEnv(rule, 0);
+        String url = firstPageUrl(rule);
+        long start = System.currentTimeMillis();
+        List<ArticleList> items = run(rule, url);
+        JSONArray list = toVodList(rule, contents(items), true);
+        SpiderDebug.log(TAG, "dynContent id=%s page=%d click=%s items=%d cost=%dms", siteId, page,
+                TextUtils.isEmpty(clickUrl) ? "none" : "yes", list.length(), System.currentTimeMillis() - start);
+        if (list.length() == 0) return "";
+        list = applyReverse(rule.getTitle(), list);
+        JSONObject root = new JSONObject();
+        root.put("page", page);
+        root.put("pagecount", page + 1);
+        root.put("limit", list.length());
+        root.put("total", list.length());
+        root.put("list", list);
+        return root.toString();
+    }
+
+    /**
      * 播放请求头：hiker 的 ua 是枚举（pc/mobile/auto），换算成真 UA 带给播放器。
      * 这类源（如 api.hclyz.com）对 UA 敏感，缺了容易 403 或直接断开。
      * 目前只带 User-Agent，Referer 是否要按规则 host 补，等实测有需要再加。
@@ -810,6 +1135,17 @@ public class HikerSpider extends Spider {
      * {@code hiker://empty##http://…}）：把 http(s) 那一段挑出来再交给播放器。
      * 挑不出来就原样返回，走嗅探分支。
      */
+    /** 去掉海阔的 {@code #isVideo=true#} / {@code #noLoading#} 这类地址标记（只认已知标记，别动正常 fragment）。 */
+    private String stripMarks(String url) {
+        if (TextUtils.isEmpty(url)) return url;
+        String out = url;
+        String[] marks = {"#isVideo=true#", "#noLoading#", "#ignoreMusic=true#", "#isLive=true#"};
+        for (String mark : marks) {
+            if (out.contains(mark)) out = out.replace(mark, "");
+        }
+        return out.trim();
+    }
+
     private String unwrapHikerUrl(String url) {
         if (TextUtils.isEmpty(url)) return url;
         // webview:// 在宿主里已经是「网页频道/网页播放」的既有协议（WebViewResolver / WebPageLiveResolver）。

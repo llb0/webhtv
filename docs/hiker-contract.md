@@ -25,6 +25,11 @@
 | 工具 | `$.fn.image` / `$.fn.input` / `$.fn.confirm` | ❌ | 手册只描述用途、未给链接格式；上游 `Hikerurl.js` 只有 v2（缺这三项），无参考实现可照搬，不自造协议 |
 | JS 域内变量 | `MY_URL/MY_PAGE/MY_NAME/MY_RULE/MY_PARAMS/MY_CALLBACK_KEY/...` | ✅ | `MY_CLASS_NAME/MY_CLASS_URL` 按手册仅首页且规则写了替换词时可用；`MY_KEYWORD` 由搜索链路注入 |
 | JS 域内变量 | `MY_SORT_*` / `MY_AREA_*` / `MY_YEAR_*` | ✅ | 规则的 `area_name/area_url`、`year_name/year_url`、`sort_name/sort_url` 转成宿主筛选条，选中值回写成 `MY_*_NAME/MY_*_URL` 并替换 `fyarea/fyyear/fysort/fyAll` |
+| 分类/筛选 | 页面脚本 push 的控件条目（`col_type=scroll_button` + `@lazyRule=`） | ✅ | 动态分类：`json` 是字符串（分类地址）的当分类、是对象（`{type,value}`）的当筛选（按 `type` 分组）；点击=执行该脚本写 MY_VAR，再重跑首页脚本取内容条目。`blank_block`/`line`/`text_center_*`/`input`/折叠按钮（`MY_RULE.group`）不占列表位 |
+| 分类/筛选 | 规则未配 `class_name` 且首页一层全是目录条目 | ✅ | 该层映射成宿主分类栏（顺丰、玉米这类「一进来就是二级目录」的规则），下一层才是列表 |
+| 条目类型 | 规则把按钮/纯文本写成普通条目（`col_type=text_1`） | ✅ | 按语义剔出：无地址的文本行、`hiker://home*`/`hiker://search*` 导航、`hiker://empty` 占位（无 `@lazyRule=`）、`javascript:`、脚本里带 `refreshPage(` 的换线路/换分类按钮；它们既不进首页列表也不进剧集列表 |
+| 动态解析 | `@lazyRule=` 的脚本前缀 | ✅ | 手册固定写 `.js:`，兼容 `js:`：两种前缀都先剥再 eval；地址先按 `indexOf` 切分，不用 `split`（脚本正文里也可能出现 `@lazyRule=`） |
+| 播放地址标记 | `#isVideo=true#` / `#noLoading#` / `#ignoreMusic=true#` / `#isLive=true#` | ✅ | 这些标记只给海阔自己的 UI 用，交给播放器前剥掉；`@lazyRule=` 返回 `toast://…` 表示规则自认解析失败，记日志后仍按原地址走嗅探 |
 
 ## 2. 网络
 

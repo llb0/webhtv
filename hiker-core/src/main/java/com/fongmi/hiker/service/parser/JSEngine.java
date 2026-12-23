@@ -1788,8 +1788,15 @@ public class JSEngine {
     @JSAnnotation(returnType = ReturnType.STRING)
     public String getCryptoJS() {
         try {
-            return HikerEnv.assetString("aes.js");
+            String js = HikerEnv.assetString("aes.js");
+            if (StringUtil.isEmpty(js)) {
+                HikerLog.e("getCryptoJS 取到空串：aes.js 没读到，规则里 eval(getCryptoJS()) 之后 CryptoJS 仍未定义");
+            } else {
+                HikerLog.i("getCryptoJS len=" + js.length());
+            }
+            return js;
         } catch (Exception e) {
+            HikerLog.e("getCryptoJS 失败 err=" + e);
             return "";
         }
     }

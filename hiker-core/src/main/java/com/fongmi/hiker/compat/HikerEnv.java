@@ -95,9 +95,13 @@ public final class HikerEnv {
         return new File(rulesRoot(), "files");
     }
 
-    /** 读模块自带 asset（Hikerurl.js 等 JS 胶水）。 */
+    /** 读模块自带 asset（Hikerurl.js、aes.js 等 JS 胶水）。 */
     public static String assetString(String name) {
-        if (app == null || TextUtils.isEmpty(name)) return "";
+        if (app == null) {
+            HikerLog.e("assetString app 未初始化，读取失败 name=" + name);
+            return "";
+        }
+        if (TextUtils.isEmpty(name)) return "";
         // assets 不保证 available() 给出完整长度（压缩/流式 asset 会返回 0），
         // 之前按 available() 一次分配再读，读成空串会让 $ 插件失效，这里改成按块读到 EOF。
         try (InputStream is = app.getAssets().open(name)) {
@@ -105,9 +109,37 @@ public final class HikerEnv {
             byte[] buf = new byte[4096];
             int r;
             while ((r = is.read(buf)) > 0) out.write(buf, 0, r);
-            return out.toString("UTF-8");
+            String text = out.toString("UTF-8");
+            if (text.length() > 0) return text;
+            HikerLog.e("asset 读成空串，尝试从 APK 包内读取 name=" + name);
         } catch (Throwable e) {
-            HikerLog.e(e);
+            HikerLog.e("asset 读取失败 name=" + name + " err=" + e);
+        }
+        // 兜底：直接按 zip entry 从 APK 里取同一份 asset（分包/资源优化把 assets 隐藏掉时这条路仍可用）。
+        String viaApk = assetFromApk(name);
+        if (viaApk.length() > 0) HikerLog.i("asset 从 APK 兜底读到 name=" + name + " len=" + viaApk.length());
+        return viaApk;
+    }
+
+    private static String assetFromApk(String name) {
+        if (app == null) return "";
+        String apk = app.getPackageCodePath();
+        if (TextUtils.isEmpty(apk)) return "";
+        try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(apk)) {
+            java.util.zip.ZipEntry entry = zip.getEntry("assets/" + name);
+            if (entry == null) {
+                HikerLog.e("APK 里没有 assets/" + name);
+                return "";
+            }
+            try (InputStream is = zip.getInputStream(entry)) {
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int r;
+                while ((r = is.read(buf)) > 0) out.write(buf, 0, r);
+                return out.toString("UTF-8");
+            }
+        } catch (Throwable e) {
+            HikerLog.e("asset 从 APK 读取失败 name=" + name + " err=" + e);
             return "";
         }
     }

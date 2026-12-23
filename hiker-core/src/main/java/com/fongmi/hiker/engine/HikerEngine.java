@@ -431,7 +431,15 @@ public final class HikerEngine {
     /** hiker 的 {@code @lazyRule=}：把规则跑一次，返回的字符串就是真实播放地址。 */
     public static String lazyRule(String js, String url) {
         if (TextUtils.isEmpty(js)) return "";
-        String code = js.startsWith("js:") ? js.substring(3) : js;
+        // 海阔的 $.lazyRule / URL 里的 @lazyRule= 生成的写法固定是 ".js:" + IIFE，
+        // 手册里的 LazyRuleParser 也是先判 ".js:" 再判 "js:"，两处都要剥；
+        // 只剥 "js:" 会把前面的点留下，变成 ".js:(function(){…})()" → 语法错误（落到嗅探）。
+        String code = js;
+        if (code.startsWith(".js:")) {
+            code = code.substring(4);
+        } else if (code.startsWith("js:")) {
+            code = code.substring(3);
+        }
         try {
             String result = JSEngine.getInstance().evalJS(code, url == null ? "" : url);
             if (TextUtils.isEmpty(result) || "undefined".equalsIgnoreCase(result)) return "";
