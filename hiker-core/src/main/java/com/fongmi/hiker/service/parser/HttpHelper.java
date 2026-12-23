@@ -247,6 +247,9 @@ public class HttpHelper {
                     return fetchResponse.fetchResult == null ? "" : fetchResponse.fetchResult;
                 } catch (IOException e) {
                     lastError = e;
+                    // 页面超时后引擎会中断本线程（runPageJs 计时到了就收手）：这时再重试没有意义，
+                    // 只会在中断状态上立刻抛 interrupted，把一次超时变成两条失败噪音。
+                    if (Thread.currentThread().isInterrupted()) break;
                     if (attempt < attempts) {
                         HikerLog.w("fetch 连接失败，重试 1 次：%s %s", url, String.valueOf(e.getMessage()));
                         try {
@@ -332,6 +335,12 @@ public class HttpHelper {
         long timeout = timeoutSeconds > 0 ? timeoutSeconds : DEFAULT_TIMEOUT_SECONDS;
         if (followRedirect && timeoutSeconds <= 0 && redirectClient != null) return redirectClient;
         OkHttpClient client = new OkHttpClient.Builder()
+                // 只用 HTTP/1.1：这类片站大多挂在 Cloudflare 后面，ALPN 协商到 h2 后
+                // 服务端常不吐数据帧，客户端只能干等到读超时（实测同一地址
+                // --http1.1 约 2.9s 拿到 26431 字节，走 h2 则 30 秒零字节、
+                // 报 InterruptedIOException: Http2Stream.waitForIo）。禁用 h2 后
+                // 抓取耗时和「海阔视界里 1~2 秒」对齐。
+                .protocols(java.util.Collections.singletonList(okhttp3.Protocol.HTTP_1_1))
                 .followRedirects(followRedirect)
                 .followSslRedirects(followRedirect)
                 .connectTimeout(timeout, TimeUnit.SECONDS)

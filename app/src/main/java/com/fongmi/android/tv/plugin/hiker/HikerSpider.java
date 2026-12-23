@@ -621,6 +621,18 @@ public class HikerSpider extends Spider {
                     }
                 }
             }
+            // 站点常把自己的取流代理包在外层：…/api/index.m3u8?m3u8=<真实直链>。
+            // 代理端点挂着但没内容时，它照样回 200、content-length: 0，播放器只会报
+            // 「Input does not start with the #EXTM3U header」——看起来像我们解析错了，其实是空响应体。
+            // 所以先探一次：确认外层拿不到播放列表，才退到参数里的直链（不做无条件替换）。
+            if (direct && sniffUrl.toLowerCase().contains("m3u8")) {
+                String inner = innerMediaOf(sniffUrl);
+                if (!TextUtils.isEmpty(inner) && !inner.equals(sniffUrl) && !isPlaylistAlive(sniffUrl, header)) {
+                    SpiderDebug.log(TAG, "取流代理返回空内容，改用内层直链 inner=%s", inner);
+                    sniffUrl = inner;
+                    direct = com.fongmi.android.tv.utils.Sniffer.isVideoFormat(inner);
+                }
+            }
             SpiderDebug.log(TAG, "player flag=%s direct=%s headerCount=%d ua=%s url=%s", flag, String.valueOf(direct),
                     header.length(), header.optString("User-Agent"), sniffUrl);
             JSONObject root = new JSONObject();
@@ -634,6 +646,63 @@ public class HikerSpider extends Spider {
                     android.util.Log.getStackTraceString(e));
             if (e instanceof Exception) throw (Exception) e;
             throw new RuntimeException(e);
+        }
+    }
+
+    /**
+     * 取出「取流代理」地址里包着的真实直链：{@code ?m3u8=<地址>} / {@code ?url=<地址>} / {@code ?vid=<地址>}，
+     * 且值本身看起来就是媒体地址。取不到返回空串。
+     */
+    private String innerMediaOf(String url) {
+        if (TextUtils.isEmpty(url)) return "";
+        int q = url.indexOf('?');
+        if (q < 0) return "";
+        for (String pair : url.substring(q + 1).split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq <= 0) continue;
+            String key = pair.substring(0, eq).trim().toLowerCase();
+            if (!("m3u8".equals(key) || "url".equals(key) || "vid".equals(key) || "play".equals(key))) continue;
+            String value = pair.substring(eq + 1).trim();
+            try {
+                value = java.net.URLDecoder.decode(value, "UTF-8");
+            } catch (Throwable ignored) {
+            }
+            String lower = value.toLowerCase();
+            if ((lower.startsWith("http://") || lower.startsWith("https://"))
+                    && (lower.contains(".m3u8") || lower.contains(".mp4") || lower.contains(".flv"))) {
+                return value;
+            }
+        }
+        return "";
+    }
+
+    /**
+     * 探一下播放列表地址是不是真给了内容：只读前 1KB，能读到 {@code #EXTM3U}/{@code #EXTINF} 才算活着。
+     * 探测本身失败（超时、断网）时返回 true —— 探不出来就别擅自改地址，按原样交给播放器。
+     */
+    private boolean isPlaylistAlive(String url, JSONObject header) {
+        try {
+            java.util.Map<String, String> h = new java.util.HashMap<>();
+            if (header != null) {
+                java.util.Iterator<String> it = header.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    String v = header.optString(k);
+                    if (!TextUtils.isEmpty(v)) h.put(k, v);
+                }
+            }
+            h.put("Range", "bytes=0-1023");
+            java.util.Map<String, Object> op = new java.util.HashMap<>();
+            op.put("headers", h);
+            op.put("timeout", 8);
+            String body = com.fongmi.hiker.service.parser.HttpHelper.fetch(url, op, null, (path, toHex) -> false);
+            String text = body == null ? "" : body.trim();
+            boolean alive = text.startsWith("#EXTM3U") || text.startsWith("#EXT-X") || text.contains("#EXTINF");
+            SpiderDebug.log(TAG, "播放列表探测 len=%d alive=%s url=%s", text.length(), String.valueOf(alive), url);
+            return alive;
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "播放列表探测失败，按原样播放 url=%s err=%s", url, e.toString());
+            return true;
         }
     }
 

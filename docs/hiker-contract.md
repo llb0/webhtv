@@ -156,6 +156,7 @@
 | 纯文本行当分区标题 | `text_*` + `refreshPage` | ✅ | 规则用文本行做「电影·热门 ↦」这类分区标题，宿主列表没有文本行形态，按标签略过，分类走分类栏 |
 | 详情层其实是列表 | `detail_find_rule` + `detail_col_type` | ✅ | `detail_col_type` 是 movie_/icon_/pic_ 这类海报形态时，条目 url 指向的是「分类影片列表」，首页这一层要映射成分类（YTB视频 25 个分类页）；是 text_* 时才是剧集行 |
 | 条目本身就是播放地址 | `@lazyRule=Text.js:<表达式>` | ✅ | 取 url 页面正文当 `input` 执行表达式得到播放地址（DOM 规则的 Text 分支）；不是伪页面，详情层按单集交付，解析留到播放 |
+| 取流代理包直链 | `?m3u8=<直链>` | ✅ | 站点常把直链包进自己的代理地址；代理返回空（200 + content-length 0）时播放器只会报“不以 #EXTM3U 开头”，这时探测确认后改用内层直链，不做无条件替换 |
 | 动作型条目 | `toast://` / `copy://` / `share://` / `refreshPage` / `refreshX5WebView` / `javascript:` | ◐ | 生成动作卡、点击走宿主动作分发；`toast`/`copy`/`share`/`refresh*` 可用，`javascript:` 需要网页上下文只记日志 |
 | 图片解密 | `@js=` / `@headers=` 图片后缀 | ✅ | `HikerImageModel` + `HikerImageLoader`（Glide 注册）：按规则头取字节 → 跑脚本 → 解码；失败回落原图并记日志 |
 | 播放地址请求头 | `@headers=` | ✅ | 解析后并入播放头，地址本体剥掉后缀再交给播放器 |

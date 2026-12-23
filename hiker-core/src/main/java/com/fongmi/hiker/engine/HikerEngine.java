@@ -219,14 +219,20 @@ public final class HikerEngine {
      * 抓一段页面正文给 {@code Text.js:} 这类 DOM 规则用：地址可以带 {@code ;get;UTF-8;{头表}} 后缀，
      * 后缀里的请求头要真的带上（这些站点常靠 UA/Referer 放行），取回来的是纯文本。
      */
-    private static String fetchText(String url) {
+    private static String fetchText(String url, ArticleListRule rule) {
         if (TextUtils.isEmpty(url)) return "";
         String target = url;
         Map<String, Object> op = new HashMap<>();
         try {
-            Map<String, String> headers = com.fongmi.hiker.utils.HttpParser.getHeaders(url);
+            Map<String, String> headers = new HashMap<>();
+            if (rule != null) {
+                String ua = com.fongmi.hiker.constants.UAEnum.getByCode(rule.getUa()).getContent();
+                if (!TextUtils.isEmpty(ua)) headers.put("User-Agent", ua);
+            }
+            Map<String, String> suffix = com.fongmi.hiker.utils.HttpParser.getHeaders(url);
+            if (suffix != null && !suffix.isEmpty()) headers.putAll(suffix);
             target = com.fongmi.hiker.utils.HttpParser.getRealUrlFilterHeaders(url);
-            if (headers != null && !headers.isEmpty()) op.put("headers", headers);
+            if (!headers.isEmpty()) op.put("headers", headers);
         } catch (Throwable e) {
             HikerLog.e("fetchText 解析头表失败：%s", e.getMessage());
         }
@@ -536,7 +542,7 @@ public final class HikerEngine {
             // …/videoplay/123@lazyRule=Text.js:"http://x/index.m3u8?m3u8="+JSON.parse(input).rescont.videopath
             // 只认 js:/.js: 的话这类地址一律解析成空 → 落到嗅探 → 播不了。
             String expr = js.substring("Text.js:".length());
-            String text = fetchText(url);
+            String text = fetchText(url, rule);
             if (TextUtils.isEmpty(text)) {
                 HikerLog.e("lazyRule Text.js 取不到页面正文：%s", url);
                 return "";
