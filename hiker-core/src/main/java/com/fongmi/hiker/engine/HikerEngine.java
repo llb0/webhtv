@@ -215,6 +215,32 @@ public final class HikerEngine {
         return html;
     }
 
+    /**
+     * 抓一段页面正文给 {@code Text.js:} 这类 DOM 规则用：地址可以带 {@code ;get;UTF-8;{头表}} 后缀，
+     * 后缀里的请求头要真的带上（这些站点常靠 UA/Referer 放行），取回来的是纯文本。
+     */
+    private static String fetchText(String url) {
+        if (TextUtils.isEmpty(url)) return "";
+        String target = url;
+        Map<String, Object> op = new HashMap<>();
+        try {
+            Map<String, String> headers = com.fongmi.hiker.utils.HttpParser.getHeaders(url);
+            target = com.fongmi.hiker.utils.HttpParser.getRealUrlFilterHeaders(url);
+            if (headers != null && !headers.isEmpty()) op.put("headers", headers);
+        } catch (Throwable e) {
+            HikerLog.e("fetchText 解析头表失败：%s", e.getMessage());
+        }
+        long start = System.currentTimeMillis();
+        try {
+            String text = HttpHelper.fetch(target, op, null, (path, toHex) -> false);
+            HikerLog.d("fetchText url=%s len=%d cost=%dms", target, text == null ? 0 : text.length(), System.currentTimeMillis() - start);
+            return text == null ? "" : text;
+        } catch (Throwable e) {
+            HikerLog.e("fetchText 失败 url=%s err=%s", target, e.getMessage());
+            return "";
+        }
+    }
+
     private static String fetchOnce(ArticleListRule rule, String url, String ua) {
         // 手册「使用WebView获取源码」：链接前面加 webview:// 即表示这个地址不走 HTTP，
         // 改用 WebView 载入后取最终源码，后缀（;get;UTF-8;{}）与普通链接格式一致。
@@ -485,6 +511,15 @@ public final class HikerEngine {
 
     /** hiker 的 {@code @lazyRule=}：把规则跑一次，返回的字符串就是真实播放地址。 */
     public static String lazyRule(String js, String url) {
+        return lazyRule(js, url, null);
+    }
+
+    /**
+     * 带规则上下文的 {@code @lazyRule=}：手册里点击脚本是在「当前规则」的变量域里跑的
+     * （LazyRuleParser 会拼上 {@code JSEngine.getMyRule(rule)}），脚本里 putMyVar 写的状态
+     * 后续页面重算才读得到。{@code rule} 传 null 时退回旧行为（无规则变量域）。
+     */
+    public static String lazyRule(String js, String url, ArticleListRule rule) {
         if (TextUtils.isEmpty(js)) return "";
         // 海阔的 $.lazyRule / URL 里的 @lazyRule= 生成的写法固定是 ".js:" + IIFE，
         // 手册里的 LazyRuleParser 也是先判 ".js:" 再判 "js:"，两处都要剥；
@@ -494,9 +529,39 @@ public final class HikerEngine {
             code = code.substring(4);
         } else if (code.startsWith("js:")) {
             code = code.substring(3);
+        } else if (code.startsWith("Text.js:")) {
+            // 手册里的 DOM 规则前缀：{@code Text.js:<表达式>} = 取 base 页面的正文当输入，
+            // 再把 <表达式> 当 JS 跑一遍（CommonParser.getUrl 的 Text 分支）。
+            // 站点用它把详情页 JSON 拼成播放地址，例如
+            // …/videoplay/123@lazyRule=Text.js:"http://x/index.m3u8?m3u8="+JSON.parse(input).rescont.videopath
+            // 只认 js:/.js: 的话这类地址一律解析成空 → 落到嗅探 → 播不了。
+            String expr = js.substring("Text.js:".length());
+            String text = fetchText(url);
+            if (TextUtils.isEmpty(text)) {
+                HikerLog.e("lazyRule Text.js 取不到页面正文：%s", url);
+                return "";
+            }
+            try {
+                String result = JSEngine.getInstance().evalJS(expr, text, rule);
+                if (TextUtils.isEmpty(result) || "undefined".equalsIgnoreCase(result)) return "";
+                String out = result.trim();
+                // 规则里的写法常是 @lazyRule=Text.js:"…"+JSON.parse(input).x+";get;UTF-8;{…}"
+                // 末尾那个引号属于 JS 字符串的结尾，会跟着结果一起出来，不剥掉的话
+                // 地址末尾的 ;{头表} 解析不出来（getHeaders 要求以 } 结尾），播放器也认不出直链。
+                while (out.endsWith("\"") || out.endsWith("'")) out = out.substring(0, out.length() - 1).trim();
+                return out;
+            } catch (Throwable e) {
+                HikerLog.e("lazyRule Text.js 表达式执行失败：%s", e.getMessage());
+                return "";
+            }
+        } else if (code.startsWith("Text.") || code.startsWith("Html.") || code.contains(".js:")) {
+            // Text.xxx / Attr… 是 DOM 选择器规则，作用在网页节点上；宿主这里没有节点树，
+            // 只能记日志说明不支持，不要静默返回空让人以为站点坏了。
+            HikerLog.e("lazyRule 暂不支持这种规则前缀，已忽略：%s", js.length() > 60 ? js.substring(0, 60) : js);
+            return "";
         }
         try {
-            String result = JSEngine.getInstance().evalJS(code, url == null ? "" : url);
+            String result = JSEngine.getInstance().evalJS(code, url == null ? "" : url, rule);
             if (TextUtils.isEmpty(result) || "undefined".equalsIgnoreCase(result)) return "";
             return result.trim();
         } catch (Throwable e) {

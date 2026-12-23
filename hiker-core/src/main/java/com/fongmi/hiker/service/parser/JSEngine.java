@@ -290,8 +290,24 @@ public class JSEngine {
     }
 
     public String evalJS(String jsStr, String input, boolean decodeConflict) {
+        return evalJS(jsStr, input, decodeConflict, null);
+    }
+
+    /**
+     * 带规则上下文执行一段 JS。{@code @lazyRule=} 这类「点击脚本」必须走这个入口：
+     * 手册里的 LazyRuleParser 是把 {@code JSEngine.getMyRule(rule)} 拼在脚本前面跑的，
+     * 脚本里的 {@code putMyVar('cls', …)} 才会落在「当前这条规则」的变量域里。
+     * 宿主若按无规则跑，MY_TICKET 是空串，变量落到 {@code "@cls"} 这种无主 key 上，
+     * 紧接着按规则重跑页面时读的是 {@code "规则名@cls"}，永远读不到——
+     * 现象就是点了分类没反应、点换线路不出新线路（4K影视、FoFo 都是这个症状）。
+     */
+    public String evalJS(String jsStr, String input, ArticleListRule rule) {
+        return evalJS(jsStr, input, true, rule);
+    }
+
+    public String evalJS(String jsStr, String input, boolean decodeConflict, Object rule) {
         //运行js = allFunctions + js
-        String ru = jsStr.contains("const my_rule = '") ? "" : getMyRule(null);
+        String ru = jsStr.contains("const my_rule = '") ? "" : getMyRule(rule);
         String js = getMyInput(input) + ru + getMyType("eval") + getMyPage(1) + getMyEnv(null) + getMyCallbackKey(HikerEnv.uuid());
         if (decodeConflict) {
             js = js + StringUtil.decodeConflictStr(jsStr);

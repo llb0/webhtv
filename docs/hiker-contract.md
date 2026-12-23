@@ -151,6 +151,11 @@
 | 下拉选择 | `showSelectOptions` | ✅ | 列表对话框，选中项作为 `input` 传给回调 js |
 | 条目增删改 | `findItem` / `findItemsByCls` / `addItem` / `deleteItem` | ✅ | 引擎内页缓冲：id 取 `extra.id`、cls 取 `extra.cls`（空格分词），改动后整表回推；锚点缺失时追加并 WARN |
 | 搜索回调 | `setSearchResult` | ✅ | 与 `setResult` 同语义（此前直接报「阶段2未接入」） |
+| `@lazyRule=` 变量域 | `putMyVar` / `getMyVar` | ✅ | 点击脚本按手册 LazyRuleParser 带 `JSEngine.getMyRule(rule)` 执行，变量的 key 是「规则名@key」；不带规则跑会落到无主 key，表现为点分类/换线路没反应 |
+| 条目地址 `hiker://empty?…@rule=` | 正片条目 | ✅ | 空地址当壳承载详情规则是手册里的正经写法；只有光秃秃的 `hiker://empty` 才是占位行，不能一起丢 |
+| 纯文本行当分区标题 | `text_*` + `refreshPage` | ✅ | 规则用文本行做「电影·热门 ↦」这类分区标题，宿主列表没有文本行形态，按标签略过，分类走分类栏 |
+| 详情层其实是列表 | `detail_find_rule` + `detail_col_type` | ✅ | `detail_col_type` 是 movie_/icon_/pic_ 这类海报形态时，条目 url 指向的是「分类影片列表」，首页这一层要映射成分类（YTB视频 25 个分类页）；是 text_* 时才是剧集行 |
+| 条目本身就是播放地址 | `@lazyRule=Text.js:<表达式>` | ✅ | 取 url 页面正文当 `input` 执行表达式得到播放地址（DOM 规则的 Text 分支）；不是伪页面，详情层按单集交付，解析留到播放 |
 | 动作型条目 | `toast://` / `copy://` / `share://` / `refreshPage` / `refreshX5WebView` / `javascript:` | ◐ | 生成动作卡、点击走宿主动作分发；`toast`/`copy`/`share`/`refresh*` 可用，`javascript:` 需要网页上下文只记日志 |
 | 图片解密 | `@js=` / `@headers=` 图片后缀 | ✅ | `HikerImageModel` + `HikerImageLoader`（Glide 注册）：按规则头取字节 → 跑脚本 → 解码；失败回落原图并记日志 |
 | 播放地址请求头 | `@headers=` | ✅ | 解析后并入播放头，地址本体剥掉后缀再交给播放器 |

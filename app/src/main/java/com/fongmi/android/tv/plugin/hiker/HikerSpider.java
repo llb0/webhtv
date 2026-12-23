@@ -213,9 +213,15 @@ public class HikerSpider extends Spider {
             // （常是 putVar 写状态变量），返回值多数只是 toast 提示，真正的详情页由详情规则按状态变量
             // 自己决定（FoFo 这类规则就是 if(tgt)path=tgt）。宿主若不先执行，脚本状态是空的，
             // 详情规则拿到的是那个伪地址本身，抓回来的是站点首页残页 → 0 线路、0 剧集。
-            if (url != null && url.contains("@lazyRule=")) {
+            // 「条目本身就是播放地址」：地址里带 @lazyRule 动态解析，且不是伪页面（域名根）——
+            // 例如 YTB视频 的 /api/videoplay/123@lazyRule=Text.js:… ，一条就是一部片的唯一一集。
+            // 这种不能当伪页面先执行脚本（会白抓一次，还把地址换成 m3u8 让详情无从下手），
+            // 也不能退化成「网页播放」，直接按单集交给播放链路，解析交给 playerContent。
+            boolean directPlay = url != null && url.contains("@lazyRule=")
+                    && !com.fongmi.hiker.engine.HikerEngine.isPseudoPageUrl(url);
+            if (url != null && url.contains("@lazyRule=") && !directPlay) {
                 String js = url.substring(url.indexOf("@lazyRule=") + "@lazyRule=".length());
-                String ret = HikerEngine.lazyRule(js, url);
+                String ret = HikerEngine.lazyRule(js, url, rule());
                 if (ret.startsWith("http://") || ret.startsWith("https://") || ret.startsWith("hiker://")) {
                     SpiderDebug.log(TAG, "详情入口伪地址解析出真实地址 name=%s ret=%s", name, ret);
                     url = ret;
@@ -260,6 +266,14 @@ public class HikerSpider extends Spider {
                 }
             }
             if (lines.isEmpty()) lines.addAll(PlayListParser.parse(url));
+            if (lines.isEmpty() && directPlay) {
+                PlayListParser.Line line = PlayListParser.newLine(DEFAULT_LINE,
+                        java.util.Collections.singletonList(PlayListParser.newEpisode(name, url)));
+                if (line != null) {
+                    lines.add(line);
+                    SpiderDebug.log(TAG, "detail 条目本身就是播放地址，按单集交付 name=%s", name);
+                }
+            }
             if (lines.isEmpty() && isOpenablePage(url)) {
                 // 详情解析不出剧集（页面被拦、规则改版、风控返回残页）时，别再拉倒：
                 // 给一条「网页播放」入口，就是这张详情页本身，交给宿主嗅探/网页播放。
@@ -329,7 +343,7 @@ public class HikerSpider extends Spider {
                 String name = lineDisplayName(item.getTitle());
                 if (TextUtils.isEmpty(name)) continue;
                 try {
-                    clickRule(item.getUrl());
+                    clickRule(item.getUrl(), rule);
                 } catch (Throwable e) {
                     SpiderDebug.log(TAG, "detailLines 线路「%s」点击脚本失败 err=%s", name, e.toString());
                     if (++consecutiveEmpty >= MAX_CONSECUTIVE_EMPTY) break;
@@ -549,7 +563,7 @@ public class HikerSpider extends Spider {
                 int at = url.indexOf("@lazyRule=");
                 String base = url.substring(0, at);
                 String resolved = com.fongmi.hiker.engine.HikerEngine.lazyRule(
-                        url.substring(at + "@lazyRule=".length()), base);
+                        url.substring(at + "@lazyRule=".length()), base, rule());
                 if (TextUtils.isEmpty(resolved)) {
                     // 动态解析没给出结果（规则报错/返回 undefined）时不放弃：拿 @lazyRule= 前面的地址走嗅探兜底
                     SpiderDebug.log(TAG, "player lazyRule empty, fallback to sniff base=%s", base);
@@ -699,6 +713,15 @@ public class HikerSpider extends Spider {
                 skipped++;
                 continue;
             }
+            // 纯文本行（text_1/text_icon…）本来就不是海报位：规则常用它做「分区标题」，
+            // 形如 “电影·热门 ➜”，点它是换分类/展开首页（@lazyRule= 里带 refreshPage）。
+            // 宿主列表没有文本行这种形态，硬塞进去就成了「把标签当视频」的大卡片，
+            // 分区标题下面的正片反而被挤掉。这类条目当标签略过，分类走分类栏。
+            if (col.startsWith("text") && item.getUrl() != null
+                    && item.getUrl().contains("@lazyRule=") && item.getUrl().contains("refreshPage")) {
+                skipped++;
+                continue;
+            }
             out.add(item);
         }
         if (skipped > 0) SpiderDebug.log(TAG, "contents 过滤控件/占位/纯文本 %d 条，保留 %d 条", skipped, out.size());
@@ -717,7 +740,11 @@ public class HikerSpider extends Spider {
         String u = url == null ? "" : url.trim();
         if (TextUtils.isEmpty(u)) return true;
         if (u.startsWith("hiker://home") || u.startsWith("hiker://search")) return true;
-        if (u.startsWith("hiker://empty") && !u.contains("@lazyRule=")) return true;
+        // hiker://empty 有两种用法，要分开：
+        // ① 光秃秃的 hiker://empty（可能带 #noLoading# 之类标记）= 占位行，不是内容；
+        // ② hiker://empty?vod_id=…#@rule=js:… = 拿空地址当壳承载详情规则，这是正片条目的正经写法
+        //    （4K影视 首页海报全用这个形态，误判会把整页正片当占位丢光，只剩 4 个分区标题）。
+        if (u.startsWith("hiker://empty") && !u.contains("@lazyRule=") && !u.contains("@rule=")) return true;
         if (u.startsWith("javascript:") || u.startsWith("js:")) return true;
         // url 不是地址而是一段脚本（搜索框常见写法：url 写成 (function(){…})() 提交时才求值），
         // 它不是可点的片子，点是提交输入框，不该进列表。
@@ -861,7 +888,7 @@ public class HikerSpider extends Spider {
     }
 
     /** 执行可点条目（分类/筛选/折叠按钮）的点击脚本：写 MY_VAR，页面下次重算时生效。 */
-    private void clickRule(String url) {
+    private void clickRule(String url, ArticleListRule rule) {
         if (TextUtils.isEmpty(url)) return;
         int at = url.indexOf("@lazyRule=");
         if (at < 0) return;
@@ -869,7 +896,9 @@ public class HikerSpider extends Spider {
         String js = url.substring(at + "@lazyRule=".length());
         if (js.startsWith(".js:")) js = js.substring(4);
         else if (js.startsWith("js:")) js = js.substring(3);
-        String ret = com.fongmi.hiker.engine.HikerEngine.lazyRule(js, base);
+        // 必须带上规则上下文：脚本里的 putMyVar 要写进「这条规则」的变量域，
+        // 否则后续按规则重算页面时读不到它写的分类/线路状态（点了没反应）。
+        String ret = com.fongmi.hiker.engine.HikerEngine.lazyRule(js, base, rule);
         SpiderDebug.log(TAG, "click rule base=%s ret=%s", base, ret);
     }
 
@@ -903,7 +932,7 @@ public class HikerSpider extends Spider {
         if (usable.size() < 2) return null;
         for (ArticleList item : usable) {
             String url = item.getUrl().trim();
-            if (!com.fongmi.hiker.engine.HikerEngine.isDirUrl(url)) return null;
+            if (!isDirEntry(rule, url)) return null;
             if (actionCardOf(rule, stripHtml(item.getTitle()), url, item.getExtra()) != null) return null;
         }
         JSONArray result = new JSONArray();
@@ -916,6 +945,38 @@ public class HikerSpider extends Spider {
             result.put(c);
         }
         return result;
+    }
+
+    /**
+     * 这一条是不是「下一层列表的入口」。
+     *
+     * <p>两种形态都算：
+     * <ol>
+     *   <li>{@code hiker://page/…} / 带 {@code @rule=} 的复合地址（常规目录）；</li>
+     *   <li>普通 http 页面，但规则的 {@code detail_find_rule} 把它解析成<b>海报墙</b>
+     *       （{@code detail_col_type} 是 movie_/icon_/pic_ 这类）——这在海阔里点一下就是
+     *       「进这个分类的影片列表」，YTB视频 就是这种：首页 25 条全是
+     *       {@code /api/videosort/58?page=fypage} 这样的分类页地址。</li>
+     * </ol>
+     * 反过来，{@code detail_col_type} 是 {@code text_*} 时这一层是剧集行（正片），不能当分类。
+     */
+    private boolean isDirEntry(ArticleListRule rule, String url) {
+        if (com.fongmi.hiker.engine.HikerEngine.isDirUrl(url)) return true;
+        if (rule == null) return false;
+        String detailRule = rule.getDetail_find_rule();
+        if (TextUtils.isEmpty(detailRule)) return false;
+        if (!(url.startsWith("http://") || url.startsWith("https://"))) return false;
+        String path = url.toLowerCase().replaceAll("[?#].*$", "");
+        if (path.endsWith(".m3u8") || path.endsWith(".mp4") || path.endsWith(".flv") || path.endsWith(".mkv")) return false;
+        return isGridColType(rule.getDetail_col_type());
+    }
+
+    /** 详情/下级列表的形态是不是「海报墙」：movie_3 / icon_5 / pic_2 / banner … */
+    private boolean isGridColType(String colType) {
+        if (TextUtils.isEmpty(colType)) return false;
+        String c = colType.trim().toLowerCase();
+        return c.startsWith("movie") || c.startsWith("icon") || c.startsWith("pic")
+                || c.startsWith("banner") || c.startsWith("img") || c.startsWith("card");
     }
 
     /**
@@ -1247,6 +1308,13 @@ public class HikerSpider extends Spider {
         long start = System.currentTimeMillis();
         String detailRule = data.optString("r");
         String detailCol = data.optString("c");
+        if (TextUtils.isEmpty(detailRule) && parent != null && !TextUtils.isEmpty(parent.getDetail_find_rule())
+                && !url.startsWith("hiker://") && isGridColType(parent.getDetail_col_type())) {
+            // 分类条目自己没带解析脚本时，用站点规则的 detail_find_rule：这类站点（YTB视频）
+            // 的「详情页」其实是影片列表，规则把解析脚本写在 detail_find_rule 里。
+            detailRule = parent.getDetail_find_rule();
+            if (TextUtils.isEmpty(detailCol)) detailCol = parent.getDetail_col_type();
+        }
         ArticleListRule next = null;
         if (!TextUtils.isEmpty(detailRule)) {
             // 直播盒子这类：本条就是 detail_find_rule 那一层
@@ -1295,12 +1363,12 @@ public class HikerSpider extends Spider {
         String clickUrl = data == null ? "" : data.optString("u");
         // 先切分类、再落筛选：分类点击可能会清掉规则自己声明的状态变量（clears），
         // 顺序反过来会把刚设好的筛选一起清掉。
-        clickRule(clickUrl);
+        clickRule(clickUrl, rule);
         if (extend != null) {
             for (java.util.Map.Entry<String, String> entry : extend.entrySet()) {
                 String key = entry.getKey();
                 if (key == null || !key.startsWith(FILTER_KEY)) continue;
-                clickRule(entry.getValue());
+                clickRule(entry.getValue(), rule);
                 SpiderDebug.log(TAG, "dynContent filter key=%s", key);
             }
         }
