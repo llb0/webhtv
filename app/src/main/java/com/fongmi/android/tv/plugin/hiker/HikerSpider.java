@@ -42,6 +42,14 @@ public class HikerSpider extends Spider {
      * 所以条目里只带页面地址与 extra，等真正「播放」时再跑一次取正文（见 {@link #readText}）。
      */
     private static final String TEXT_ID = "hiker://text?";
+    /**
+     * 「原样地址」壳：剧集地址里常带 {@code $} / {@code #}（海阔的标记段、内嵌脚本都这么写），
+     * 而宿主播放列表的格式是 {@code 名$地址#名$地址}——不包一层，一条地址会被切成七八条假剧集。
+     * 播放时解回原地址再走 @lazyRule/window 标记那套处理。
+     */
+    private static final String RAW_ID = "hiker://raw?";
+    /** 「这一页和上一页一模一样」的判据：hiker 自己也是拿 dataStr 与首页/上一页比较后不再追加。 */
+    private static final java.util.Map<String, String> PAGE_SIG = new java.util.HashMap<>();
     /** 阅读线路名：一篇文章就是这一条线，不叫「线路1」这种技术名。 */
     private static final String READ_LINE = "阅读";
     /**
@@ -64,6 +72,12 @@ public class HikerSpider extends Spider {
     public static final String WEB_FALLBACK_LINE = "网页播放";
     /** 换线路枚举里连续几条取不到剧集就收手（站点被拦时别继续灌请求）。 */
     private static final int MAX_CONSECUTIVE_EMPTY = 2;
+    /** 首页预热筛选时最多摸几个分类（每类要重跑一次首页脚本）。 */
+    private static final int MAX_FILTER_WARMUP = 3;
+    /** 首页预热筛选的总耗时上限：到点就带着已经摸到的分组返回，别把首页拖住。 */
+    private static final long FILTER_WARMUP_BUDGET_MS = 4000L;
+    /** 预热摸到的筛选（站点 → {分类 type_id: 分组}）：规则更新后 type_id 会变，旧键自然失效。 */
+    private static final java.util.Map<String, JSONObject> FILTER_WARM_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
 
     private final String siteId;
 
@@ -125,8 +139,16 @@ public class HikerSpider extends Spider {
                 JSONArray cateClasses = cateClasses(controls);
                 if (cateClasses.length() > 0) {
                     classes = cateClasses;
-                    filters = dynFilters(controls, cateClasses);
+                    filters = dynFilters(items, cateClasses);
                     list = toVodList(rule, contents, true);
+                    if (filters.length() == 0 && cateClasses.length() > 1) {
+                        // 首页这一层没有筛选控件（河豚这类：筛选只在分类页渲染时 push），
+                        // 又确实有多个分类 → 逐类预热一次，筛选条才有东西可显示。
+                        // 摸到的结果按站点缓存：同一个站点再进来不重复付这份时间。
+                        JSONObject cached = FILTER_WARM_CACHE.get(siteId);
+                        filters = cached != null ? new JSONObject(cached.toString()) : warmClassFilters(rule, cateClasses);
+                        if (cached == null && filters.length() > 0) FILTER_WARM_CACHE.put(siteId, new JSONObject(filters.toString()));
+                    }
                     SpiderDebug.log(TAG, "homeContent id=%s url=%s mode=dyn-classes classes=%d filters=%d items=%d cost=%dms",
                             siteId, url, classes.length(), filters.length(), list.length(), System.currentTimeMillis() - start);
                 } else {
@@ -174,6 +196,12 @@ public class HikerSpider extends Spider {
             }
             int page = parsePage(pg);
             int index = parseIndex(tid);
+            if (page > 1 && !canPage(rule.getUrl())) {
+                // 对齐 hiker ArticleListFragment.onLoadMore：规则地址里没有 fypage 就没有第二页，
+                // 直接回「到底」，别拿同一页再请求一遍（页面上会变成第一页内容重复出现）。
+                SpiderDebug.log(TAG, "category 规则地址里没有 fypage，没有下一页 tid=%s page=%d", tid, page);
+                return "";
+            }
             String url = classPageUrl(rule, index, page);
             // hiker 的 MY_PAGE：规则里写 `if (MY_PAGE === 1)` 决定首屏要不要出筛选条，页码必须带下去
             rule.setPage(page);
@@ -187,6 +215,10 @@ public class HikerSpider extends Spider {
             SpiderDebug.log(TAG, "category id=%s tid=%s page=%d url=%s items=%d cost=%dms",
                     siteId, tid, page, url, list.length(), System.currentTimeMillis() - start);
             if (list.length() == 0) return "";
+            if (page > 1 && sameAsLastPage(siteId + "|cat|" + tid + "|" + index, list)) {
+                SpiderDebug.log(TAG, "category 第 %d 页与上一页内容相同，按到底处理 tid=%s", page, tid);
+                return "";
+            }
             list = applyReverse(rule.getTitle(), list);
             JSONObject root = new JSONObject();
             root.put("page", page);
@@ -264,6 +296,9 @@ public class HikerSpider extends Spider {
                 }
             }
             List<PlayListParser.Line> lines = new ArrayList<>();
+            // 详情页的「年份 / 地区 / 备注 / 导演 / 主演 / 简介」在规则里全是排版文字（封面卡的 desc、
+            // 简介 rich_text），不捞出来宿主详情页就只剩片名和一排数字选集。
+            JSONObject meta = new JSONObject();
             if (id.startsWith(TEXT_ID)) {
                 // 阅读条目：正文要等「播放」时再跑那一页脚本取（这里只给一条「阅读」线路、一集）。
                 PlayListParser.Line readLine = PlayListParser.newLine(READ_LINE,
@@ -296,6 +331,7 @@ public class HikerSpider extends Spider {
                     engine.beginSourceReuse();
                     try {
                         items = run(next, pageUrl);
+                        harvestDetailMeta(meta, items);
                         // 阅读类：详情层直接就是正文（小说这种一页到底）时，别再去找剧集/网页兜底，
                         // 给一条「阅读」线路，点它就是这篇正文。
                         String article = isReadRule(next) ? articleText(items) : "";
@@ -339,12 +375,20 @@ public class HikerSpider extends Spider {
             SpiderDebug.log(TAG, "detail id=%s name=%s url=%s lines=%s episodes=%s", siteId, name,
                     url == null ? "" : url.substring(0, Math.min(96, url.length())), lines.size(), totalEpisodes(lines));
             if (lines.isEmpty()) return "";
+            if (TextUtils.isEmpty(name)) name = meta.optString("vod_name");
+            String poster = payload == null ? "" : payload.optString("pic");
+            if (TextUtils.isEmpty(poster)) poster = meta.optString("vod_pic");
             JSONObject vod = new JSONObject();
             vod.put("vod_id", id);
             vod.put("vod_name", name);
-            vod.put("vod_remarks", "");
-            vod.put("vod_pic", payload == null ? "" : payload.optString("pic"));
-            vod.put("vod_content", "");
+            vod.put("vod_remarks", meta.optString("vod_remarks"));
+            vod.put("vod_pic", poster);
+            vod.put("vod_content", meta.optString("vod_content"));
+            vod.put("vod_year", meta.optString("vod_year"));
+            vod.put("vod_area", meta.optString("vod_area"));
+            vod.put("vod_director", meta.optString("vod_director"));
+            vod.put("vod_actor", meta.optString("vod_actor"));
+            if (!TextUtils.isEmpty(meta.optString("type_name"))) vod.put("type_name", meta.optString("type_name"));
             vod.put("vod_play_from", TextUtils.join("$$$", lineNames(lines)));
             vod.put("vod_play_url", playUrl(lines));
             JSONObject root = new JSONObject();
@@ -440,9 +484,20 @@ public class HikerSpider extends Spider {
             String title = stripHtml(item.getTitle());
             // 「⚡ 回到最快线路」也是换线路，但它说的线路已经有入口，跳过免得重复一条。
             if (title.startsWith("⚡") || title.startsWith("⬅") || title.startsWith("🏠")) continue;
+            // 同一排按钮里还混着「正序/倒序」「1-20 / 21-35」这类排序、分集页码控件：
+            // 它们也是「写状态变量 + refreshPage」，但不是一条线路，进线路表就成了假线路。
+            if (isOrderOrPager(title)) continue;
             out.add(item);
         }
         return out;
+    }
+
+    /** 排序/分集页码这类按钮：点它只换排序或换一批集数，不是一条线路。 */
+    private boolean isOrderOrPager(String title) {
+        if (TextUtils.isEmpty(title)) return false;
+        String t = title.trim();
+        if (t.matches("^(正序|倒序|顺序|默认|升序|降序|最新|最热|评分|排序|更多)$")) return true;
+        return t.matches("^\\d{1,4}\\s*[-–~至]\\s*\\d{1,4}$");
     }
 
     /** 规则写在列表里的「当前线路」名：最快线路：X（点即播） / ▶ X（N 集）。 */
@@ -498,6 +553,12 @@ public class HikerSpider extends Spider {
             if (item == null) continue;
             String title = stripHtml(item.getTitle());
             String itemUrl = item.getUrl() == null ? "" : item.getUrl().trim();
+            if (isDetailChrome(item.getType(), itemUrl)) {
+                // 封面卡、说明富文本、收藏/线路/排序这类按钮：海阔详情页的排版件，不是一集。
+                // 它们和剧集挤在同一个 items 里，只按「地址像不像播放地址」筛不掉（收藏就是 hiker://empty + 脚本）。
+                if (!TextUtils.isEmpty(title)) skipped++;
+                continue;
+            }
             if (isNonContentItem(title, itemUrl)) {
                 // 详情页常把「—— 换线路 ——」「🔁 金鹰(1)」这类按钮和剧集混在一个列表里，
                 // 它们不是可播的一集，进播放列表会变成截图里那种假剧集。
@@ -510,8 +571,11 @@ public class HikerSpider extends Spider {
                 if (!TextUtils.isEmpty(title)) skipped++;
                 continue;
             }
-            if (itemUrl.contains("$") || itemUrl.contains("\n") || itemUrl.contains("$$$")
-                    || itemUrl.trim().startsWith("{")) {
+            // 带 @lazyRule= / @rule= 的地址是「一条地址 + 一段脚本」，脚本正文里本来就满是 $
+            // （$.require(...)），绝不能拿去按播放列表拆——4K影视 的一集就是这么被切成 7 条的。
+            boolean singleScriptUrl = itemUrl.contains("@lazyRule=") || itemUrl.contains("@rule=");
+            if (!singleScriptUrl && (itemUrl.contains("$") || itemUrl.contains("\n") || itemUrl.contains("$$$")
+                    || itemUrl.trim().startsWith("{"))) {
                 List<PlayListParser.Episode> parsed = PlayListParser.episodesOf(itemUrl);
                 if (!parsed.isEmpty()) {
                     episodes.addAll(parsed);
@@ -538,10 +602,259 @@ public class HikerSpider extends Spider {
         List<String> blocks = new ArrayList<>();
         for (PlayListParser.Line line : lines) {
             List<String> rows = new ArrayList<>();
-            for (PlayListParser.Episode episode : line.episodes) rows.add(episode.name + "$" + episode.url);
+            for (PlayListParser.Episode episode : line.episodes) {
+                rows.add(playListName(episode.name) + "$" + playListUrl(episode.url));
+            }
             blocks.add(TextUtils.join("#", rows));
         }
         return TextUtils.join("$$$", blocks);
+    }
+
+    /**
+     * 剧集地址进 {@code vod_play_url} 前先裹一层：地址里带 {@code $} 或 {@code #} 就换成
+     * {@code hiker://raw?<base64>}。宿主按 {@code $}/{@code #} 切播放列表，裸地址会被切碎
+     * （4K影视 的集地址是 {@code #noLoading#@lazyRule=.js:(...)}，一条被切成 7 条）。
+     * 不带这两个字符的地址原样保留，别让普通地址也变成一串 base64。
+     */
+    private String playListUrl(String url) {
+        String u = url == null ? "" : url;
+        if (TextUtils.isEmpty(u)) return "";
+        if (u.indexOf('$') < 0 && u.indexOf('#') < 0) return u;
+        return RAW_ID + android.util.Base64.encodeToString(u.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                android.util.Base64.NO_WRAP | android.util.Base64.URL_SAFE | android.util.Base64.NO_PADDING);
+    }
+
+    /** 解回 {@link #playListUrl} 裹过的原地址；解不开就当空串（宁可报错，也不把一坨 base64 丢给播放器）。 */
+    private String rawUrlOf(String url) {
+        try {
+            String body = url.substring(RAW_ID.length());
+            return new String(android.util.Base64.decode(body,
+                    android.util.Base64.NO_WRAP | android.util.Base64.URL_SAFE | android.util.Base64.NO_PADDING),
+                    java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "原地址解码失败 len=%d", url.length());
+            return "";
+        }
+    }
+
+    /** 剧集名同样不能带分隔符：播放列表里名和地址是同一个字符串里的两段。 */
+    private String playListName(String name) {
+        String n = name == null ? "" : name.replace('$', ' ').replace('#', ' ').trim();
+        return TextUtils.isEmpty(n) ? "正片" : n;
+    }
+
+    /**
+     * 从详情页条目里捞元信息。
+     *
+     * <p>规则没有结构化的字段可读：海阔详情页是「把 vod_year / vod_area / vod_remarks / 导演 / 主演
+     * 拼成一行字塞进封面卡的 desc」，简介则是一块 {@code rich_text}（截断后挂「展开:」链接）。
+     * 宿主详情页要的是 {@code vod_year / vod_area / vod_remarks / vod_director / vod_actor / vod_content}，
+     * 所以这里按规则自己写出来的「键：值」和「年份 · 地区 · 备注」两种形态还原：
+     * <ul>
+     *   <li>封面卡：{@code url}/{@code pic} 是图片地址那条，标题即片名，desc 里带资料行；</li>
+     *   <li>资料行：{@code 导演：孙傲谦}、{@code 主演：宋佳·文淇}、{@code 类型：剧情}、{@code 地区：内地}；</li>
+     *   <li>简介：{@code rich_text} / {@code javascript:;} 那条，长度最长的一条当正文，截断文本能从
+     *       「展开:」链接的参数里还原就还原。</li>
+     * </ul>
+     * 只填还没填的字段：真规则里同一个 key 可能出现在多处（封面卡 desc、meta 行），先到先得。
+     */
+    private void harvestDetailMeta(JSONObject meta, List<ArticleList> items) {
+        if (items == null || items.isEmpty()) return;
+        String bestIntro = "";
+        for (ArticleList item : items) {
+            if (item == null) continue;
+            String rawTitle = item.getTitle() == null ? "" : item.getTitle();
+            String title = stripHtml(rawTitle);
+            String desc = stripHtml(item.getDesc() == null ? "" : item.getDesc());
+            String url = item.getUrl() == null ? "" : item.getUrl().trim();
+            String type = item.getType() == null ? "" : item.getType().trim().toLowerCase();
+            String pic = item.getPic() == null ? "" : item.getPic().trim();
+            boolean poster = !TextUtils.isEmpty(pic) || isImageUrl(url);
+            // 键值型资料：任意条目的标题/描述里都可能带（导演/主演/类型/地区/年份/备注）
+            collectMetaPairs(meta, desc);
+            // 「2026 · 内地 · 4K」这种一行字只在封面卡上是资料，别处的「01 · 正片」不是，所以只认封面卡
+            if (poster) {
+                collectMetaPairs(meta, title);
+                collectMetaLine(meta, desc);
+                if (TextUtils.isEmpty(meta.optString("vod_name")) && !TextUtils.isEmpty(title)) {
+                    meta.put("vod_name", title);
+                }
+                if (TextUtils.isEmpty(meta.optString("vod_pic"))) {
+                    String p = TextUtils.isEmpty(pic) ? url : pic;
+                    int hash = p.indexOf('#');
+                    if (hash > 0) p = p.substring(0, hash);
+                    if (isImageUrl(p)) meta.put("vod_pic", p);
+                }
+            }
+            boolean introItem = type.startsWith("rich_text") || url.startsWith("javascript:");
+            if (introItem) {
+                String text = expandText(rawTitle);
+                if (TextUtils.isEmpty(text)) {
+                    // 解不出完整简介就退回收缩态：先砍掉 <a href="…@lazyRule=…"> 那一段再剥标签，
+                    // 否则脚本正文里的 > 会干扰标签剥离，整段脚本被当成简介摆到详情页上。
+                    String cut = rawTitle;
+                    int anchor = cut.toLowerCase().indexOf("<a ");
+                    if (anchor > 0) cut = cut.substring(0, anchor);
+                    text = cleanIntro(cut);
+                }
+                if (text.length() > bestIntro.length()) bestIntro = text;
+            }
+        }
+        if (!TextUtils.isEmpty(bestIntro)) meta.put("vod_content", bestIntro);
+    }
+
+    /** 资料行：{@code 导演：xxx 主演：yyy} 这种一行里塞多个键值的写法，按键切开分别取值。 */
+    private void collectMetaPairs(JSONObject meta, String text) {
+        if (TextUtils.isEmpty(text)) return;
+        for (String line : text.split("[\n\r]+")) {
+            String rest = line.trim();
+            if (rest.isEmpty()) continue;
+            String[] keys = {"导演", "主演", "演员", "类型", "分类", "地区", "国家", "年份", "上映", "语言", "片长", "时长", "备注", "更新", "状态"};
+            // 一行里可能有多个「键：值」，按键出现的位置切成段（TreeMap 免排序，也不用 List.sort 这种 API 24 才有的默认方法）
+            java.util.TreeMap<Integer, String> marks = new java.util.TreeMap<>();
+            for (String key : keys) {
+                int at = rest.indexOf(key + "：");
+                if (at < 0) at = rest.indexOf(key + ":");
+                if (at >= 0 && !marks.containsKey(at)) marks.put(at, key);
+            }
+            if (marks.isEmpty()) continue;
+            java.util.List<Integer> starts = new java.util.ArrayList<>(marks.keySet());
+            for (int i = 0; i < starts.size(); i++) {
+                int start = starts.get(i);
+                String key = marks.get(start);
+                int valueStart = start + key.length() + 1;
+                int end = i + 1 < starts.size() ? starts.get(i + 1) : rest.length();
+                if (end <= valueStart) continue;
+                String value = rest.substring(valueStart, end).trim();
+                if (value.isEmpty()) continue;
+                putMeta(meta, key, value);
+            }
+        }
+    }
+
+    /** 一行「2026 · 内地 · 4K」：第一个 4 位年份给年份，其余按顺序给地区和备注。 */
+    private void collectMetaLine(JSONObject meta, String text) {
+        if (TextUtils.isEmpty(text)) return;
+        for (String line : text.split("[\n\r]+")) {
+            // 带「键：值」的行交给 collectMetaPairs，别让「导演：x 主演：y」里的 · 被当成分隔符
+            if (line.contains("：") || line.contains(":")) continue;
+            String[] parts = line.split("[·|｜/]");
+            if (parts.length < 2) continue;
+            java.util.List<String> rest = new java.util.ArrayList<>();
+            for (String part : parts) {
+                String t = part.trim();
+                if (t.isEmpty()) continue;
+                if (t.matches("(19|20)\\d{2}")) {
+                    if (TextUtils.isEmpty(meta.optString("vod_year"))) meta.put("vod_year", t);
+                } else {
+                    rest.add(t);
+                }
+            }
+            if (!rest.isEmpty() && TextUtils.isEmpty(meta.optString("vod_area"))) meta.put("vod_area", rest.get(0));
+            if (rest.size() > 1 && TextUtils.isEmpty(meta.optString("vod_remarks"))) meta.put("vod_remarks", rest.get(1));
+        }
+    }
+
+    private void putMeta(JSONObject meta, String key, String value) {
+        String field;
+        switch (key) {
+            case "导演": field = "vod_director"; break;
+            case "主演": case "演员": field = "vod_actor"; break;
+            case "类型": case "分类": field = "type_name"; break;
+            case "地区": case "国家": field = "vod_area"; break;
+            case "年份": case "上映": field = "vod_year"; break;
+            case "备注": case "更新": case "状态": field = "vod_remarks"; break;
+            default: return; // 语言/片长不是宿主详情页字段，丢掉而不是硬塞进备注
+        }
+        String value2 = value.replace('．', '·').trim();
+        if (TextUtils.isEmpty(value2)) return;
+        String old = meta.optString(field);
+        if (TextUtils.isEmpty(old)) {
+            meta.put(field, value2);
+        } else if (("vod_actor".equals(field) || "vod_director".equals(field)) && !old.contains(value2)) {
+            meta.put(field, old + " " + value2);
+        }
+    }
+
+    /**
+     * 规则把完整简介塞在「展开:」链接里（{@code @lazyRule=…("完整文本","截断文本",…)})，
+     * 页面上只有截断后的几十个字。这里把链接里第一个字符串参数当完整文本解出来，
+     * 解不出就返回空，由调用方退回截断文本。
+     */
+    private String expandText(String html) {
+        if (TextUtils.isEmpty(html) || !html.contains("@lazyRule=")) return "";
+        int at = html.indexOf(")(\"");
+        if (at < 0) return "";
+        int i = at + 2; // 指向第一个引号
+        if (i >= html.length() || html.charAt(i) != '"') return "";
+        StringBuilder out = new StringBuilder();
+        for (int j = i + 1; j < html.length(); j++) {
+            char c = html.charAt(j);
+            if (c == '\\' && j + 1 < html.length()) {
+                char n = html.charAt(++j);
+                switch (n) {
+                    case 'n': out.append('\n'); break;
+                    case 't': out.append('\t'); break;
+                    case 'r': break;
+                    case 'u':
+                        if (j + 4 < html.length()) {
+                            try {
+                                out.append((char) Integer.parseInt(html.substring(j + 1, j + 5), 16));
+                                j += 4;
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        break;
+                    default: out.append(n);
+                }
+            } else if (c == '"') {
+                String text = out.toString().trim();
+                // 正常是整段简介；万一抓到了 JS 片段就别用
+                return text.length() >= 20 && !text.contains("function") ? text : "";
+            } else {
+                out.append(c);
+            }
+        }
+        return "";
+    }
+
+    /** 简介文本清洗：去掉规则自己的小标题、「展开:/收起:」和富文本残留。 */
+    private String cleanIntro(String text) {
+        if (TextUtils.isEmpty(text)) return "";
+        String s = stripHtml(text);
+        s = s.replace("剧情简介", " ").replace("内容简介", " ").replace("简介", " ")
+                .replace("展开:", " ").replace("收起:", " ").replace("展开：", " ").replace("收起：", " ");
+        s = s.replaceAll("[\\s\u00a0\u3000]+", " ").trim();
+        return s.length() > 800 ? s.substring(0, 800) : s;
+    }
+
+    private boolean isHttpUrl(String url) {
+        if (TextUtils.isEmpty(url)) return false;
+        String u = url.toLowerCase();
+        return u.startsWith("http://") || u.startsWith("https://");
+    }
+
+    private boolean isImageUrl(String url) {
+        if (TextUtils.isEmpty(url)) return false;
+        // 封面卡把图片地址当 url（pic#.jpg# / pic?x=1），图片不是一集、也不是线路
+        return url.toLowerCase().matches(".*\\.(jpg|jpeg|png|webp|gif|bmp)([?#].*)?$");
+    }
+
+    /**
+     * 详情页排版件：封面卡（movie_1_vertical_pic_blur 这类）、说明富文本、收藏/线路/排序按钮（flex_button/chip）。
+     * 判据只用「col_type 是不是剧集类型 + 地址是不是图片」，不猜脚本内容。
+     */
+    private boolean isDetailChrome(String col, String url) {
+        String c = col == null ? "" : col.trim().toLowerCase();
+        // 只认「纯控件」的 col_type。movie_* / banner 之类不在这里排除：直播盒子这类站点的剧集
+        // 本身就是图片卡，按 col_type 一刀切会把整页剧集丢光。
+        if (c.startsWith("flex_button") || c.startsWith("scroll_button")
+                || "button".equals(c) || "rich_text".equals(c) || "blank_block".equals(c)
+                || "input".equals(c) || "line".equals(c) || c.startsWith("line_")) return true;
+        String u = url == null ? "" : url.trim().toLowerCase();
+        if (u.startsWith("javascript:")) return true;
+        // 封面卡直接拿图片地址当 url，形态是 pic#.jpg#、pic?Referer=…，图片不是一集
+        return isImageUrl(u);
     }
 
     private int totalEpisodes(List<PlayListParser.Line> lines) {
@@ -626,6 +939,11 @@ public class HikerSpider extends Spider {
     public String playerContent(String flag, String id, List<String> vipFlags) throws Exception {
         try {
             String url = id == null ? "" : id.trim();
+            if (url.startsWith(RAW_ID)) {
+                // 播放列表里裹过的原地址：先解回 @lazyRule / #标记 还在的原始写法，再走下面的常规链路。
+                url = rawUrlOf(url);
+                SpiderDebug.log(TAG, "player 原地址还原 len=%d", url.length());
+            }
             // 阅读条目：这一「集」不是播放地址，而是「跑这一页拿正文」。正文进 Result.content，
             // 宿主按现有 XBPQ 小说那条通道（XbpqContentUtil.novelText → NovelRouter）进阅读器。
             if (url.startsWith(TEXT_ID)) {
@@ -650,6 +968,13 @@ public class HikerSpider extends Spider {
                 String resolved = com.fongmi.hiker.engine.HikerEngine.lazyRule(
                         url.substring(at + "@lazyRule=".length()), base, rule());
                 if (TextUtils.isEmpty(resolved)) {
+                    // 脚本什么都没给。base 若是 #noLoading# 这种纯标记（规则常把整条地址放在脚本里算），
+                    // 拿它去嗅探只会白等一次超时，直接按解析失败收场并留下原因。
+                    if (TextUtils.isEmpty(stripMarks(base))) {
+                        SpiderDebug.log(TAG, "player lazyRule 没解析出地址且无可嗅探的 base，判定这一集取流失败 script=%s",
+                                url.substring(at, Math.min(url.length(), at + 120)));
+                        return "";
+                    }
                     // 动态解析没给出结果（规则报错/返回 undefined）时不放弃：拿 @lazyRule= 前面的地址走嗅探兜底
                     SpiderDebug.log(TAG, "player lazyRule empty, fallback to sniff base=%s", base);
                     url = base;
@@ -696,9 +1021,10 @@ public class HikerSpider extends Spider {
                 SpiderDebug.log(TAG, "player pics 地址里没有可用图片：%s", url);
                 return "";
             }
-            // 海阔对末层有三种处理：直链直接播、网页嗅探、调解析。webhtv 里对应 parse=0 / parse=1，
-            // 所以这里不再把认不出的地址（含 hiker:// 私有协议）直接丢掉，统一交给播放器去嗅探，
-            // 能嗅到就直接进播放，嗅不到至少日志和播放器会给明确失败，而不是静默无响应。
+            // 海阔对末层有三种处理：直链直接播、网页嗅探、调解析。webhtv 里对应 parse=0 / parse=1。
+            // 但嗅探只对 http(s) 有意义：把 hiker:// / #标记 / magnet: 这类地址丢给嗅探，
+            // 结果必然是白等一次超时再报「媒体解析失败」，看不出到底是规则没解析出地址还是网络问题。
+            // 所以非 http(s) 一律不兜底，直接判这一集取不到可播地址。
             String playUrl = unwrapHikerUrl(url);
         // 手册「$工具」：链接可以带 @headers={...}，里面的头必须带给播放器（Referer/Cookie 这类）。
         java.util.Map<String, String> linkHeaders = HikerEngine.headersOfLink(playUrl);
@@ -706,6 +1032,11 @@ public class HikerSpider extends Spider {
             // hiker 把请求头挂在地址末尾：http://x/a.m3u8;{cookie@k=v&&referer@http://y}
             java.util.Map<String, String> suffixHeaders = com.fongmi.hiker.utils.HttpParser.getHeaders(playUrl);
             String sniffUrl = com.fongmi.hiker.utils.HttpParser.getRealUrlFilterHeaders(playUrl);
+            if (!isHttpUrl(sniffUrl)) {
+                SpiderDebug.log(TAG, "player 取到的不是 http(s) 地址，不做嗅探兜底 flag=%s url=%s", flag,
+                        sniffUrl == null ? "" : sniffUrl.substring(0, Math.min(120, sniffUrl.length())));
+                return "";
+            }
             boolean direct = !sniffUrl.startsWith("hiker://") && com.fongmi.android.tv.utils.Sniffer.isVideoFormat(sniffUrl);
             JSONObject header = playHeader();
             for (java.util.Map.Entry<String, String> entry : linkHeaders.entrySet()) {
@@ -790,6 +1121,88 @@ public class HikerSpider extends Spider {
     /** 文本行（text_1 / text_center_1 …）：阅读类规则用它排目录的章节行。 */
     private boolean isTextCol(String col) {
         return col != null && col.startsWith("text");
+    }
+
+    /**
+     * 这一层有没有「下一页」。对齐 hiker {@code ArticleListFragment.onLoadMore}：
+     * {@code if (!articleListRuleDTO.getUrl().contains("fypage")) { toast("没有下一页了哦！"); return; }}
+     * ——规则地址里没有 {@code fypage} 占位符，就根本不存在第二页。
+     */
+    private boolean canPage(String ruleUrl) {
+        return ruleUrl != null && ruleUrl.contains("fypage");
+    }
+
+    /**
+     * 这一页和上一页是不是同一批内容。hiker 在追加前会拿 {@code dataStr} 跟首页/上一页比对，
+     * 一样就不追加；宿主没有这层比对，规则不认页码时就会无限「翻」出同一页。
+     * 签名只取本条目的 vod_id（其中已含标题与地址），一批条目的 hash + 数量足够判同。
+     */
+    private boolean sameAsLastPage(String key, JSONArray list) {
+        if (list == null) return false;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject vod = list.optJSONObject(i);
+            sb.append(vod == null ? "" : vod.optString("vod_id")).append('\n');
+        }
+        String sig = list.length() + ":" + Integer.toHexString(sb.toString().hashCode());
+        synchronized (PAGE_SIG) {
+            String last = PAGE_SIG.get(key);
+            PAGE_SIG.put(key, sig);
+            // 第一次进这一层（还没有上一页记录）不算重复
+            return last != null && last.equals(sig);
+        }
+    }
+
+    /**
+     * 阅读类（小说/期刊）目录层：只留章节行。
+     *
+     * <p>期刊的目录页里章节和排版件是挤在一起的：封面卡（{@code movie_1_vertical_pic_blur}，
+     * 标题是刊名、desc 写「点我查看往期期刊」）、{@code rich_text} 的「目录」标题、
+     * {@code ▶分区名} 分区标题（{@code text_1} + {@code hiker://empty}）。这些都不是章节，
+     * 进列表就是一张张点不开的假条目。判据：
+     * <ul>
+     *   <li>排版件（按钮/富文本/空占位/图片地址）一律丢；</li>
+     *   <li>页面上本来就有章节行（text_* 有地址）时，海报型条目也是装饰，丢掉——
+     *       漫画这类整页都是图片章节的目录没有 text 行，就一个都不丢。</li>
+     * </ul>
+     */
+    private List<ArticleList> readDirItems(List<ArticleList> items) {
+        List<ArticleList> out = new ArrayList<>();
+        if (items == null) return out;
+        boolean hasText = false;
+        for (ArticleList item : items) {
+            if (item == null) continue;
+            String url = item.getUrl() == null ? "" : item.getUrl().trim();
+            if (isTextCol(item.getType()) && !isBlankUrl(url)) {
+                hasText = true;
+                break;
+            }
+        }
+        int dropped = 0;
+        for (ArticleList item : items) {
+            if (item == null) continue;
+            String url = item.getUrl() == null ? "" : item.getUrl().trim();
+            String type = item.getType() == null ? "" : item.getType().trim();
+            if (isDetailChrome(type, url) || isBlankUrl(url) || (hasText && isGridColType(type))) {
+                dropped++;
+                continue;
+            }
+            out.add(item);
+        }
+        if (dropped > 0) {
+            SpiderDebug.log(TAG, "readDirItems 丢弃排版件/封面卡 %d 条，保留章节 %d 条", dropped, out.size());
+        }
+        return out;
+    }
+
+    /** 搜索入口卡片：规则的搜索框在列表里是一张大卡，标题就是「搜索」「搜」「请输入内容」这类。 */
+    private boolean isSearchEntry(String title, String type) {
+        if (TextUtils.isEmpty(title)) return false;
+        // 片名叫「搜索」的真片子是剧集行（text_*），那种不能丢
+        if (isTextCol(type)) return false;
+        String t = title.replaceAll("[\\s·・:：]+", "");
+        return "搜索".equals(t) || "搜".equals(t) || "搜索影片".equals(t) || "搜索内容".equals(t)
+                || "请输入内容".equals(t) || "请输入关键字".equals(t) || "搜片".equals(t);
     }
 
     /**
@@ -1012,6 +1425,11 @@ public class HikerSpider extends Spider {
                 skipped++;
                 continue;
             }
+            if (isSearchEntry(cleanTitle(item.getTitle()), col)) {
+                // 有的站把搜索框做成列表首位的「搜索」大卡片：它不是影片，点开只是弹输入框。
+                skipped++;
+                continue;
+            }
             // 纯文本行（text_1/text_icon…）本来就不是海报位：规则常用它做「分区标题」，
             // 形如 “电影·热门 ➜”，点它是换分类/展开首页（@lazyRule= 里带 refreshPage）。
             // 宿主列表没有文本行这种形态，硬塞进去就成了「把标签当视频」的大卡片，
@@ -1121,14 +1539,33 @@ public class HikerSpider extends Spider {
     /**
      * 筛选控件 → 宿主筛选条。
      *
-     * <p>脚本里筛选项的点击参数是 {@code json:{type,value}}（分类项是 {@code json:"分类地址"}），
-     * 点击效果是 {@code putMyVar("dt_"+type, value)} 后重算当前页。所以这里按 {@code type} 分组，
-     * 每个选项的值就是它自己的点击脚本：选中后先跑脚本、再重抓首页，等价于海阔里点这一下。
+     * <p>海阔里筛选有两种写法，都要认：
+     * <ol>
+     *   <li>TVBox 味的老写法：点击参数是 {@code json:{type,value}}（分类项是 {@code json:"分类地址"}），
+     *       效果是写 {@code dt_<type>} 后重算当前页；</li>
+     *   <li>脚本自己管的写法（河豚这类）：一行 {@code scroll_button} 当分组名（筛选/类型/地区/年份/排序），
+     *       后面跟一串选项 chip，每个 chip 的 {@code @lazyRule} 只做一件事——把整份状态 JSON
+     *       （{@code {"type":"全部","area":"内地","year":"全部","sort":"最新"}}）写进自己的变量再 refreshPage。</li>
+     * </ol>
+     * 两种都按「分组名 + 选项（选项值就是它自己的点击脚本）」交给宿主：选中后先跑脚本、再重抓这一页，
+     * 等价于在海阔里点这一下，宿主不需要知道规则内部用的是哪个变量。
      */
-    private JSONObject dynFilters(List<ArticleList> controls, JSONArray cateClasses) throws Exception {
+    private JSONObject dynFilters(List<ArticleList> items, JSONArray cateClasses) throws Exception {
         JSONObject root = new JSONObject();
+        JSONArray filters = chipFilterGroups(items);
+        if (filters.length() == 0) return root;
+        for (int i = 0; i < cateClasses.length(); i++) {
+            root.put(cateClasses.getJSONObject(i).optString("type_id"), new JSONArray(filters.toString()));
+        }
+        return root;
+    }
+
+    /** 条目里能认出来的筛选分组（两种写法合并）。 */
+    private JSONArray chipFilterGroups(List<ArticleList> items) throws Exception {
         java.util.LinkedHashMap<String, JSONArray> groups = new java.util.LinkedHashMap<>();
-        for (ArticleList item : controls) {
+        if (items == null) return new JSONArray();
+        // ① TVBox 味的老写法：点击参数 json:{type,value}
+        for (ArticleList item : items) {
             String url = item.getUrl();
             if (!isFilterClick(url)) continue;
             String type = filterTypeOf(url);
@@ -1137,6 +1574,10 @@ public class HikerSpider extends Spider {
             JSONArray values = groups.get(type);
             if (values == null) {
                 values = new JSONArray();
+                JSONObject all = new JSONObject();
+                all.put("n", "全部");
+                all.put("v", "");
+                values.put(all);
                 groups.put(type, values);
             }
             JSONObject value = new JSONObject();
@@ -1144,26 +1585,191 @@ public class HikerSpider extends Spider {
             value.put("v", url);
             values.put(value);
         }
-        if (groups.isEmpty()) return root;
+        // ② 脚本自己管的筛选：每个 chip 的脚本参数就是「选中后整份筛选状态」。
+        //    分组名不用猜页面上的标签条——状态 JSON 里「值等于这个 chip 标题」的那个键
+        //    就是这一票在改哪个维度（type/area/year/sort…），同一个维度自然归成一组。
+        String label = "";
+        for (ArticleList item : items) {
+            String title = cleanTitle(item.getTitle());
+            String url = item.getUrl() == null ? "" : item.getUrl().trim();
+            if (TextUtils.isEmpty(title)) continue;
+            JSONObject state = chipStateOf(url);
+            if (state == null) {
+                // 分组名候选：没有点击地址（或只有 hiker://empty 空壳）的短标题条目
+                if (!url.contains("@lazyRule=") && !url.contains("@rule=") && title.length() <= 6) label = title;
+                continue;
+            }
+            String name = chipDimension(state, title, label);
+            if (TextUtils.isEmpty(name)) name = "筛选";
+            JSONArray values = groups.get(name);
+            if (values == null) {
+                values = new JSONArray();
+                groups.put(name, values);
+            }
+            JSONObject value = new JSONObject();
+            value.put("n", title);
+            value.put("v", url);
+            values.put(value);
+        }
         JSONArray filters = new JSONArray();
         for (java.util.Map.Entry<String, JSONArray> entry : groups.entrySet()) {
-            JSONArray values = new JSONArray();
-            JSONObject all = new JSONObject();
-            all.put("n", "全部");
-            all.put("v", "");
-            values.put(all);
-            JSONArray options = entry.getValue();
-            for (int i = 0; i < options.length(); i++) values.put(options.getJSONObject(i));
+            if (entry.getValue().length() == 0) continue;
             JSONObject group = new JSONObject();
             group.put("key", FILTER_KEY + entry.getKey());
             group.put("name", entry.getKey());
-            group.put("value", values);
+            group.put("value", entry.getValue());
             filters.put(group);
         }
-        for (int i = 0; i < cateClasses.length(); i++) {
-            root.put(cateClasses.getJSONObject(i).optString("type_id"), new JSONArray(filters.toString()));
+        return filters;
+    }
+
+    /**
+     * 这个 chip 改的是哪个维度（类型/地区/年份/排序…）。
+     *
+     * <p>先看状态 JSON 里有哪些键的值等于这个 chip 的标题；「全部」这种值会同时出现在好几个键上，
+     * 这时用页面上那一行的标签来定维度（标签是规则自己写的「类型/地区/年份/排序」）。
+     */
+    private String chipDimension(JSONObject state, String title, String label) {
+        if (state == null) return TextUtils.isEmpty(label) ? "" : label;
+        java.util.List<String> hits = new java.util.ArrayList<>();
+        java.util.Iterator<String> keys = state.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            if (!TextUtils.isEmpty(title) && title.equals(String.valueOf(state.opt(key)).trim())) hits.add(key);
         }
-        SpiderDebug.log(TAG, "dyn filters groups=%d classes=%d", filters.length(), cateClasses.length());
+        String labelKey = dimensionKeyOfName(label);
+        if (!TextUtils.isEmpty(labelKey) && hits.contains(labelKey)) return label;
+        if (hits.size() == 1) {
+            String name = dimensionName(hits.get(0));
+            if (!TextUtils.isEmpty(name)) return name;
+        }
+        return TextUtils.isEmpty(label) ? "" : label;
+    }
+
+    /** 分组名 → 状态键（用来和状态 JSON 对齐，判断页面标签是不是说的同一维度）。 */
+    private String dimensionKeyOfName(String name) {
+        if (TextUtils.isEmpty(name)) return "";
+        switch (name.trim()) {
+            case "类型":
+            case "分类":
+            case "剧情":
+                return "type";
+            case "地区":
+            case "国家":
+                return "area";
+            case "年份":
+            case "年代":
+                return "year";
+            case "排序":
+                return "sort";
+            case "语言":
+                return "lang";
+            default:
+                return "";
+        }
+    }
+
+    /** 状态键 → 宿主筛选条的分组名；认不出来的键返回空串，由调用方退回页面上的标签条。 */
+    private String dimensionName(String key) {
+        if (TextUtils.isEmpty(key)) return "";
+        switch (key.toLowerCase()) {
+            case "type":
+            case "class":
+            case "cate":
+            case "genre":
+                return "类型";
+            case "area":
+            case "region":
+            case "country":
+                return "地区";
+            case "year":
+                return "年份";
+            case "sort":
+            case "order":
+            case "by":
+                return "排序";
+            case "lang":
+            case "language":
+                return "语言";
+            default:
+                return "";
+        }
+    }
+
+    /**
+     * chip 的点击脚本末尾那一段参数是不是「整份筛选状态」。
+     *
+     * <p>河豚的 chip 长这样：
+     * {@code #noLoading#@lazyRule=.js:(function(p){putMyVar('jj_path46',p);…refreshPage(true);})("{\"type\":\"全部\",…}")}。
+     * 取最后一个字符串参数，能解成「至少两个键、值全是标量」的对象才算筛选状态；
+     * 「收藏」那种多参数脚本最后一个参数是普通文本、「电影」这种分类 chip 是单个字符串，都不会被误认。
+     */
+    private JSONObject chipStateOf(String url) {
+        if (TextUtils.isEmpty(url) || !url.contains("@lazyRule=")) return null;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("\\)\\(\\s*\"((?:[^\"\\\\]|\\\\.)*)\"\\s*\\)\\s*$").matcher(url.trim());
+        if (!m.find()) return null;
+        String text = m.group(1).replace("\\\"", "\"").replace("\\\\", "\\").trim();
+        if (!text.startsWith("{") || text.length() > 512) return null;
+        try {
+            JSONObject obj = new JSONObject(text);
+            if (obj.length() < 2) return null;
+            java.util.Iterator<String> keys = obj.keys();
+            while (keys.hasNext()) {
+                Object value = obj.opt(keys.next());
+                if (value == null || value instanceof JSONObject || value instanceof JSONArray) return null;
+            }
+            return obj;
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    /**
+     * 首页就把每个分类的筛选摸一遍。
+     *
+     * <p>宿主的筛选条只从 homeContent 的 {@code filters}（按 type_id 分组）拿数据，分类页回什么都不看；
+     * 而河豚这类规则的筛选是「分类页渲染时才 push 的 chip」——不预热，点进任何一个分类都没有筛选条。
+     * 所以这里替用户把每个分类点一次、抓一次筛选控件，只取控件、丢掉列表，跑完还原变量，
+     * 有数量上限和总耗时上限：站点慢或分类多时宁可少几组筛选，也不让首页卡住。
+     */
+    private JSONObject warmClassFilters(ArticleListRule rule, JSONArray cateClasses) {
+        JSONObject root = new JSONObject();
+        int limit = Math.min(cateClasses.length(), MAX_FILTER_WARMUP);
+        String homeUrl = firstPageUrl(rule);
+        com.fongmi.hiker.service.parser.JSEngine engine = com.fongmi.hiker.service.parser.JSEngine.getInstance();
+        java.util.Map<String, String> snapshot = engine.snapshotVars();
+        long start = System.currentTimeMillis();
+        int ok = 0;
+        try {
+            for (int i = 0; i < limit; i++) {
+                if (System.currentTimeMillis() - start > FILTER_WARMUP_BUDGET_MS) {
+                    SpiderDebug.log(TAG, "filter warmup 超时，已摸到 %d/%d 个分类", ok, limit);
+                    break;
+                }
+                JSONObject cate = cateClasses.optJSONObject(i);
+                if (cate == null) continue;
+                String tid = cate.optString("type_id");
+                String payload = tid.startsWith(CATE_ID) ? tid.substring(CATE_ID.length()) : "";
+                JSONObject data = decode(payload);
+                String clickUrl = data == null ? "" : data.optString("u");
+                if (TextUtils.isEmpty(clickUrl)) continue;
+                try {
+                    clickRule(clickUrl, rule);
+                    rule.setPage(1);
+                    JSONArray groups = chipFilterGroups(run(rule, homeUrl));
+                    if (groups.length() > 0) {
+                        root.put(tid, groups);
+                        ok++;
+                    }
+                } catch (Throwable e) {
+                    SpiderDebug.log(TAG, "filter warmup 分类「%s」失败 err=%s", cate.optString("type_name"), e.toString());
+                }
+            }
+        } finally {
+            engine.restoreVars(snapshot);
+        }
+        SpiderDebug.log(TAG, "filter warmup classes=%d ok=%d cost=%dms", limit, ok, System.currentTimeMillis() - start);
         return root;
     }
 
@@ -1648,6 +2254,12 @@ public class HikerSpider extends Spider {
             SpiderDebug.log(TAG, "dirContent no-page url=%s", url);
             return "";
         }
+        if (page > 1 && !canPage(next.getUrl())) {
+            // 对齐 hiker onLoadMore：地址里没有 fypage 就没有下一页。期刊目录这类页面
+            // 服务端只有一页，硬翻只会把第一页内容再拿一遍（用户看到的就是「翻页全是第一页」）。
+            SpiderDebug.log(TAG, "dirContent 规则地址里没有 fypage，没有下一页 url=%s page=%d", url, page);
+            return "";
+        }
         // hiker 的 FilmListActivity 是先出第一页、往下滚再取下一页：这里把宿主要的那一页
         // 用 fypage 替换进地址，页码与 MY_PAGE 一起带下去，翻页语义与首页/分类一致。
         next.setPage(page);
@@ -1674,9 +2286,16 @@ public class HikerSpider extends Spider {
             list.put(vod);
             SpiderDebug.log(TAG, "dirContent 正文页 url=%s title=%s len=%d", url, title, article.length());
         } else {
-            list = toVodList(next, items, false);
+            // 阅读类（小说/期刊）的目录层只留「章节行」：封面卡（点我查看往期期刊）、
+            // 「目录」这种排版标题、分区标题都不是章节，混进来就是一张张点不开的假条目。
+            List<ArticleList> usable = isReadRule(next) ? readDirItems(items) : items;
+            list = toVodList(next, usable, false);
         }
         SpiderDebug.log(TAG, "dirContent id=%s url=%s items=%d cost=%dms", siteId, url, list.length(), System.currentTimeMillis() - start);
+        if (list.length() > 0 && page > 1 && sameAsLastPage(siteId + "|dir|" + url + "|" + params, list)) {
+            SpiderDebug.log(TAG, "dirContent 第 %d 页与上一页内容完全相同，按到底处理 url=%s", page, url);
+            return "";
+        }
         if (list.length() == 0) {
             SpiderDebug.log(TAG, "dirContent 第 %d 页为空，按到底处理 url=%s", page, url);
             return "";
@@ -1710,15 +2329,26 @@ public class HikerSpider extends Spider {
                 SpiderDebug.log(TAG, "dynContent filter key=%s", key);
             }
         }
+        if (page > 1 && !canPage(rule.getUrl())) {
+            SpiderDebug.log(TAG, "dynContent 规则地址里没有 fypage，没有下一页 page=%d", page);
+            return "";
+        }
         rule.setPage(page);
         applyEnv(rule, 0);
         String url = firstPageUrl(rule);
         long start = System.currentTimeMillis();
         List<ArticleList> items = run(rule, url);
         JSONArray list = toVodList(rule, contents(items), true);
-        SpiderDebug.log(TAG, "dynContent id=%s page=%d click=%s items=%d cost=%dms", siteId, page,
-                TextUtils.isEmpty(clickUrl) ? "none" : "yes", list.length(), System.currentTimeMillis() - start);
+        // 分类页渲染时把筛选 chip 一起 push 了出来：顺手回给宿主（网页端会即时显示筛选条，
+        // 原生端的筛选条只认 homeContent，靠首页的 warmClassFilters 预热）。
+        JSONArray groups = chipFilterGroups(items);
+        SpiderDebug.log(TAG, "dynContent id=%s page=%d click=%s items=%d filters=%d cost=%dms", siteId, page,
+                TextUtils.isEmpty(clickUrl) ? "none" : "yes", list.length(), groups.length(), System.currentTimeMillis() - start);
         if (list.length() == 0) return "";
+        if (page > 1 && sameAsLastPage(siteId + "|dyn|" + clickUrl, list)) {
+            SpiderDebug.log(TAG, "dynContent 第 %d 页与上一页内容相同，按到底处理", page);
+            return "";
+        }
         list = applyReverse(rule.getTitle(), list);
         JSONObject root = new JSONObject();
         root.put("page", page);
@@ -1726,6 +2356,11 @@ public class HikerSpider extends Spider {
         root.put("limit", list.length());
         root.put("total", list.length());
         root.put("list", list);
+        if (groups.length() > 0) {
+            JSONObject filters = new JSONObject();
+            filters.put(CATE_ID + payload, groups);
+            root.put("filters", filters);
+        }
         return root.toString();
     }
 

@@ -11,6 +11,7 @@ import android.widget.LinearLayout;
 
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.api.config.VodConfig;
+import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.lab.LabFileBrowserDialog;
 import com.fongmi.android.tv.plugin.hiker.HikerSiteStore;
 import com.fongmi.android.tv.theme.WebHtvAlertDialogBuilder;
@@ -69,9 +70,10 @@ public final class HikerImportDialog {
             SpiderDebug.log(TAG, "import file picked path=%s", path);
             if (TextUtils.isEmpty(path)) return;
             try {
-                int count = HikerSiteStore.importFile(new File(path));
-                Notify.show(String.format(activity.getString(R.string.hiker_import_done), count));
+                java.util.List<String> ids = HikerSiteStore.importFile(new File(path));
+                Notify.show(String.format(activity.getString(R.string.hiker_import_done), ids.size()));
                 afterChange(callback);
+                askJump(activity, ids);
             } catch (Throwable e) {
                 SpiderDebug.log(TAG, "import file fail path=%s msg=%s", path, e.getMessage());
                 Notify.show(activity.getString(R.string.hiker_import_failed) + "：" + e.getMessage());
@@ -114,6 +116,7 @@ public final class HikerImportDialog {
             SpiderDebug.log(TAG, "import text ok count=%d first=%s", ids.size(), ids.isEmpty() ? "" : ids.get(0));
             Notify.show(String.format(activity.getString(R.string.hiker_import_done), ids.size()));
             afterChange(callback);
+            askJump(activity, ids);
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "import text fail msg=%s", e.getMessage());
             Notify.show(activity.getString(R.string.hiker_import_failed) + "：" + e.getMessage());
@@ -131,6 +134,39 @@ public final class HikerImportDialog {
         } catch (Throwable e) {
             return "";
         }
+    }
+
+    /**
+     * 导入成功后问一句「是否跳转到该站点」，确认后把它设为首页源（等价海阔里点进刚导入的小程序）。
+     *
+     * <p>只在「刚好导入一条」时问：一次导入多个时没有默认目标，替用户挑第一条属于猜。
+     * 站点从刷新后的站点列表里按 key 取，拿不到对象就不问（宁可不跳，也不能把 home 指到一个不在列表里的站点）。
+     */
+    private static void askJump(Activity activity, java.util.List<String> ids) {
+        if (activity == null || activity.isFinishing() || ids == null || ids.size() != 1) return;
+        Site site = null;
+        String key = "HIKER_" + ids.get(0);
+        for (Site item : VodConfig.get().getSites()) {
+            if (item != null && key.equals(item.getKey())) {
+                site = item;
+                break;
+            }
+        }
+        if (site == null) {
+            SpiderDebug.log(TAG, "askJump site not found key=%s", key);
+            return;
+        }
+        final Site target = site;
+        SpiderDebug.log(TAG, "askJump ask key=%s name=%s", key, target.getName());
+        new WebHtvAlertDialogBuilder(activity)
+                .setTitle(R.string.hiker_import_jump_title)
+                .setMessage(String.format(activity.getString(R.string.hiker_import_jump_message), target.getName()))
+                .setPositiveButton(R.string.hiker_import_jump_positive, (dialog, which) -> {
+                    SpiderDebug.log(TAG, "askJump go key=%s", key);
+                    VodConfig.get().setHome(target);
+                })
+                .setNegativeButton(R.string.dialog_negative, null)
+                .show();
     }
 
     /** 导入成功后统一处理：立刻刷新站点列表，再通知调用方（列表 UI）。 */

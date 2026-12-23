@@ -3732,6 +3732,9 @@
 <string name="hiker_import_delete_message">确定删除「%1$s」？它的 JS 插件会一起删掉，此操作不可恢复。</string>
 <string name="hiker_import_deleted">已删除「%1$s」</string>
 <string name="hiker_import_count">已导入 %1$d 条</string>
+    <string name="hiker_import_jump_title">切换到该站点</string>
+    <string name="hiker_import_jump_message">「%1$s」已导入，是否跳转到该站点？</string>
+    <string name="hiker_import_jump_positive">跳转</string>
 <string name="hiker_clipboard_title">检测到海阔小程序</string>
 <string name="hiker_clipboard_message">剪贴板里有「%1$s」，要现在导入吗？</string>
 <string name="hiker_clipboard_import">导入</string>

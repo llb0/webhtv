@@ -80,8 +80,9 @@ public class SiteApi {
     /**
      * 详情缓存的结构版本：详情解析语义一变就抬这个数，让老缓存整体失效。
      * v2：hiker 源不再把「详情页地址」当成唯一一集（那批脏缓存必须作废，否则站点恢复后仍是 1 集）。
+     * v3：详情页选集里混进封面图/收藏按钮、一集被 $ 切碎的脏数据要作废。
      */
-    private static final int DETAIL_CACHE_VERSION = 2;
+    private static final int DETAIL_CACHE_VERSION = 4;
 
     public static final String PREPARED_TRANSPORT = "com.fongmi.android.tv.extra.PREPARED_TRANSPORT";
     private static final Pattern PIC_HEADERS = Pattern.compile("@(?:Headers|Cookie|Referer|User-Agent)=");

@@ -82,12 +82,12 @@ public final class HikerSiteStore {
             JSONObject json = readJson(rule);
             String title = json.optString("title");
             if (TextUtils.isEmpty(title)) title = item.getName();
-            Site site = Site.get("HIKER_" + item.getName(), title);
+            Site site = Site.get("HIKER_" + item.getName(), title + " | Hiker");
             site.setType(3);
             site.setApi("hiker://site/" + item.getName());
             site.setSearchable(TextUtils.isEmpty(json.optString("search_url")) ? 0 : 1);
             site.setChangeable(1);
-            SpiderDebug.log(TAG, "site id=%s title=%s search=%s", site.getKey(), title, site.isSearchable());
+            SpiderDebug.log(TAG, "site id=%s title=%s search=%s", site.getKey(), site.getName(), site.isSearchable());
             result.add(site);
         }
         return result;
@@ -379,8 +379,13 @@ public final class HikerSiteStore {
         return value.trim();
     }
 
-    /** 导入一个文件：zip 包按条目逐个安装，纯文本/JSON 直接安装。 */
-    public static int importFile(File file) throws Exception {
+    /**
+     * 导入一个文件：zip 包按条目逐个安装，纯文本/JSON 直接安装。
+     *
+     * @return 本次导入的站点 id（顺序即打包顺序）。调用方要据此提示「跳到哪个站点」，
+     *         所以这里必须回 id 而不是只给条数——条数对不上人，也选不出跳转目标。
+     */
+    public static List<String> importFile(File file) throws Exception {
         if (file == null || !file.exists()) throw new IllegalArgumentException("文件不存在");
         byte[] bytes;
         try {
@@ -391,12 +396,11 @@ public final class HikerSiteStore {
         SpiderDebug.log(TAG, "importFile path=%s size=%d", file.getAbsolutePath(), bytes.length);
         if (isZip(bytes)) return importZip(file);
         String text = new String(bytes, StandardCharsets.UTF_8).trim();
-        importText(text);
-        return 1;
+        return importText(text);
     }
 
-    private static int importZip(File file) throws Exception {
-        int count = 0;
+    private static List<String> importZip(File file) throws Exception {
+        List<String> ids = new ArrayList<>();
         try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(file)) {
             java.util.Enumeration<? extends java.util.zip.ZipEntry> entries = zip.entries();
             while (entries.hasMoreElements()) {
@@ -408,8 +412,7 @@ public final class HikerSiteStore {
                     try {
                         JSONObject json = new JSONObject(new String(data, StandardCharsets.UTF_8));
                         if (json.has("url") || json.has("find_rule")) {
-                            save(json);
-                            count++;
+                            ids.add(save(json));
                             continue;
                         }
                     } catch (Throwable ignored) {
@@ -422,7 +425,7 @@ public final class HikerSiteStore {
                 Path.write(new File(dir, new File(name).getName()), data);
             }
         }
-        return count;
+        return ids;
     }
 
     private static String save(JSONObject json) throws Exception {
