@@ -77,6 +77,11 @@ public class SiteApi {
     public static final String PUSH = "push_agent";
     /** 进详情前等在跑的 init 落完的上限，见 {@link SiteContext#awaitQuiescent}。 */
     private static final long DETAIL_QUIET_TIMEOUT_MS = 900L;
+    /**
+     * 详情缓存的结构版本：详情解析语义一变就抬这个数，让老缓存整体失效。
+     * v2：hiker 源不再把「详情页地址」当成唯一一集（那批脏缓存必须作废，否则站点恢复后仍是 1 集）。
+     */
+    private static final int DETAIL_CACHE_VERSION = 2;
 
     public static final String PREPARED_TRANSPORT = "com.fongmi.android.tv.extra.PREPARED_TRANSPORT";
     private static final Pattern PIC_HEADERS = Pattern.compile("@(?:Headers|Cookie|Referer|User-Agent)=");
@@ -462,6 +467,11 @@ public class SiteApi {
             SpiderDebug.log("detail-cache", "skip key=%s,id=%s reason=noPlayableContent", key, id);
             return;
         }
+        if (isWebPageFallback(result)) {
+            // 网页播放是「解析失败」的退化入口，不是真数据：缓存它，站点恢复后点进来仍然只有那一集。
+            SpiderDebug.log("detail-cache", "skip key=%s,id=%s reason=webPageFallback", key, id);
+            return;
+        }
         if (CatWebEvent.requestedAfter(beforeSpider)) {
             SpiderDebug.log("detail-cache", "skip key=%s,id=%s reason=webOpened", key, id);
             return;
@@ -499,8 +509,21 @@ public class SiteApi {
 
     private static String detailCacheSourceKey(String key, Site site) {
         if (site == null) return key;
-        int signature = Objects.hash(site.getType(), site.getApi(), site.getExt(), site.getHeader());
+        // DETAIL_CACHE_VERSION 参与签名：解析逻辑变了就抬版本，让旧数据（比如「详情页地址被当成唯一一集」）
+        // 不再命中，而不是等用户自己去清缓存。
+        int signature = Objects.hash(site.getType(), site.getApi(), site.getExt(), site.getHeader(), DETAIL_CACHE_VERSION);
         return key + "#" + Integer.toHexString(signature);
+    }
+
+    /** hiker 源解析失败时的「网页播放」退化线路：唯一一集就是详情页本身。 */
+    private static boolean isWebPageFallback(Result result) {
+        Vod vod = result.getVod();
+        if (vod == null) return false;
+        for (Flag flag : vod.getFlags()) {
+            if (!com.fongmi.android.tv.plugin.hiker.HikerSpider.WEB_FALLBACK_LINE.equals(flag.getFlag())) continue;
+            if (flag.getEpisodes() != null && flag.getEpisodes().size() == 1) return true;
+        }
+        return false;
     }
 
     private static Result applyPushTitle(PushParser.Parsed push, Result result) {

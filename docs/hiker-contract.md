@@ -22,6 +22,10 @@
 | 执行 XPath 规则 | `xpath` / `xpathArray` | ✅ | JAXP，命名空间按手册忽略 |
 | 最新章节 | `setLastChapterRule` / `getResCode` | ✅ | |
 | 工具 | `$.rule` / `$.lazyRule` / `$.x5Rule` / `$.toString` / `$.require` / `$.exports` | ✅ | 由 `Hikerurl.js`（脚本自带）提供，运行时已注入 `$.exports` 命名空间 |
+| 模块引用 | `$.require(name)` 裸名 | ✅ | 手册：可不写 `hiker://page/`，直接传子页面名称（`$.require("gz70")`）；`?rule=别的规则名` 可跨规则取页 |
+| 页面刷新 | 脚本里 `refreshPage()` | ✅ | 宿主没有可重刷的当前页，等价做法：本轮不等结果，立即按当前变量重跑页面脚本（最多 2 次，防死循环） |
+| 伪地址详情 | `https://站点/@lazyRule=.js:…` 进详情 | ✅ | 先执行脚本拿副作用（`putVar` 写状态），返回值是 toast 就交给规则按状态自取详情页；根路径伪地址不发请求 |
+| `refreshPage` 语义分层 | 列表层 vs 详情层 | ✅ | 列表层（首页/分类/搜索）带 `refreshPage` 的条目是「站内跳转进某部片」，保留；详情层才是换线路/翻页按钮，丢弃 |
 | 工具 | `$.fn.image` / `$.fn.input` / `$.fn.confirm` | ❌ | 手册只描述用途、未给链接格式；上游 `Hikerurl.js` 只有 v2（缺这三项），无参考实现可照搬，不自造协议 |
 | JS 域内变量 | `MY_URL/MY_PAGE/MY_NAME/MY_RULE/MY_PARAMS/MY_CALLBACK_KEY/...` | ✅ | `MY_CLASS_NAME/MY_CLASS_URL` 按手册仅首页且规则写了替换词时可用；`MY_KEYWORD` 由搜索链路注入 |
 | JS 域内变量 | `MY_SORT_*` / `MY_AREA_*` / `MY_YEAR_*` | ✅ | 规则的 `area_name/area_url`、`year_name/year_url`、`sort_name/sort_url` 转成宿主筛选条，选中值回写成 `MY_*_NAME/MY_*_URL` 并替换 `fyarea/fyyear/fysort/fyAll` |
@@ -153,8 +157,19 @@
 | 目录分页 | `fypage` | ✅ | 目录内按页取（此前固定第一页） |
 | 错误与日志 | — | ✅ | 五个入口方法统一 try/catch（异常带堆栈落宿主调试日志）；JS 报错、解析超时、空结果、被丢弃条目均有记录 |
 
-## 10. 已知缺口（宿主侧，非 API 契约）
+## 10. 站点压力保护
 
+对手册语义的正确理解，也包括**别把宿主自己的重试变成对站点的攻击**。以下三条是据此加的宿主侧约束：
+
+| 场景 | 约束 | 说明 |
+| --- | --- | --- |
+| 同一页被重跑多次 | 源码复用覆盖宿主整页抓取 | `beginSourceReuse()` 作用域内，`HikerEngine.fetch` 也按 `GET+url+UA` 走缓存；详情枚举 N 条线路只抓 1 次整页 |
+| 并发抓取 | 同 host 最小间隔 400ms | `HttpHelper` 按 host 排队（JSEngine 与宿主两条抓取路径都过），翻页多线程也不会同一瞬间打一堆请求 |
+| 页面抓不到时 | 线路枚举连续 2 条取不到剧集即停 | 站点按 IP 拦截时，继续枚举只会继续灌请求；已拿到的线路照常返回 |
+
+详情解析不出剧集时退化出唯一一条「网页播放」线路（那一集就是详情页本身，交给宿主网页/嗅探播放）；这条退化线路**不进详情缓存**，且详情缓存带版本号，历史脏缓存自动失效。
+
+## 11. 已知缺口（宿主侧，非 API 契约）
 1. **png 分段 m3u8**：代理通道已通，缺 png→ts 的字节转换实现（海阔把它写在自带 JS 插件里，本仓库无源码）。
 2. **多窗口页面**：`extra.newWindow` 按单窗口降级（`x5://` 能打开、`windowId` 不能回到已开的那一页）。
 3. **云仓库 / 云剪贴板服务端**：海阔未开源，相关接口只能降级。

@@ -43,6 +43,13 @@ public class HikerSpider extends Spider {
     private static final String DEFAULT_LINE = "线路1";
     /** 换线路按钮最多枚举几条：每条都要重跑一次详情脚本，太多会拖慢进详情。 */
     private static final int MAX_PARALLEL_LINES = 8;
+    /**
+     * 详情解析不出剧集时的退化线路名：唯一一集就是详情页本身，交给宿主网页/嗅探播放。
+     * 宿主 {@code SiteApi.cacheDetail} 见到这条线路就不写详情缓存（它不是真数据）。
+     */
+    public static final String WEB_FALLBACK_LINE = "网页播放";
+    /** 换线路枚举里连续几条取不到剧集就收手（站点被拦时别继续灌请求）。 */
+    private static final int MAX_CONSECUTIVE_EMPTY = 2;
 
     private final String siteId;
 
@@ -160,7 +167,9 @@ public class HikerSpider extends Spider {
             applyFilters(rule, extend);
             long start = System.currentTimeMillis();
             List<ArticleList> items = run(rule, url);
-            JSONArray list = toVodList(rule, items, true);
+            // 分类页里规则常把「搜索框」这类控件和正片一起 push（col_type=input / 纯脚本 url），
+            // 之前分类分支没做过滤，页面上就多出一张「搜索」卡片。这里和首页/目录走同一套过滤。
+            JSONArray list = toVodList(rule, contents(items), true);
             SpiderDebug.log(TAG, "category id=%s tid=%s page=%d url=%s items=%d cost=%dms",
                     siteId, tid, page, url, list.length(), System.currentTimeMillis() - start);
             if (list.length() == 0) return "";
@@ -200,6 +209,21 @@ public class HikerSpider extends Spider {
             String extra = payload == null ? "" : payload.optString("p");
             String detailRule = payload == null ? "" : payload.optString("r");
             String detailCol = payload == null ? "" : payload.optString("c");
+            // 条目 url 可能是「伪地址」：https://站点/@lazyRule=.js:(…)()。海阔点这种条目时先执行脚本
+            // （常是 putVar 写状态变量），返回值多数只是 toast 提示，真正的详情页由详情规则按状态变量
+            // 自己决定（FoFo 这类规则就是 if(tgt)path=tgt）。宿主若不先执行，脚本状态是空的，
+            // 详情规则拿到的是那个伪地址本身，抓回来的是站点首页残页 → 0 线路、0 剧集。
+            if (url != null && url.contains("@lazyRule=")) {
+                String js = url.substring(url.indexOf("@lazyRule=") + "@lazyRule=".length());
+                String ret = HikerEngine.lazyRule(js, url);
+                if (ret.startsWith("http://") || ret.startsWith("https://") || ret.startsWith("hiker://")) {
+                    SpiderDebug.log(TAG, "详情入口伪地址解析出真实地址 name=%s ret=%s", name, ret);
+                    url = ret;
+                } else {
+                    SpiderDebug.log(TAG, "详情入口伪地址已执行 @lazyRule（返回「%s」），详情页由规则按状态变量自取 name=%s",
+                            ret, name);
+                }
+            }
             List<PlayListParser.Line> lines = new ArrayList<>();
             if (!TextUtils.isEmpty(detailRule)) {
                 ArticleListRule parent = rule();
@@ -236,6 +260,18 @@ public class HikerSpider extends Spider {
                 }
             }
             if (lines.isEmpty()) lines.addAll(PlayListParser.parse(url));
+            if (lines.isEmpty() && isOpenablePage(url)) {
+                // 详情解析不出剧集（页面被拦、规则改版、风控返回残页）时，别再拉倒：
+                // 给一条「网页播放」入口，就是这张详情页本身，交给宿主嗅探/网页播放。
+                // 它不是真数据，SiteApi.cacheDetail 按这条线路名跳过缓存，
+                // 免得站点恢复后还一直只有这一集（历史坏缓存靠缓存版本号失效）。
+                PlayListParser.Line line = PlayListParser.newLine(WEB_FALLBACK_LINE,
+                        java.util.Collections.singletonList(PlayListParser.newEpisode(name, url)));
+                if (line != null) {
+                    lines.add(line);
+                    SpiderDebug.log(TAG, "detail 解析不出剧集，退化为网页播放 name=%s url=%s", name, url);
+                }
+            }
             SpiderDebug.log(TAG, "detail id=%s name=%s url=%s lines=%s episodes=%s", siteId, name,
                     url == null ? "" : url.substring(0, Math.min(96, url.length())), lines.size(), totalEpisodes(lines));
             if (lines.isEmpty()) return "";
@@ -287,6 +323,7 @@ public class HikerSpider extends Spider {
         Map<String, String> snapshot = com.fongmi.hiker.service.parser.JSEngine.getInstance().snapshotVars();
         long start = System.currentTimeMillis();
         int added = 0;
+        int consecutiveEmpty = 0;
         try {
             for (ArticleList item : switches) {
                 String name = lineDisplayName(item.getTitle());
@@ -295,12 +332,19 @@ public class HikerSpider extends Spider {
                     clickRule(item.getUrl());
                 } catch (Throwable e) {
                     SpiderDebug.log(TAG, "detailLines 线路「%s」点击脚本失败 err=%s", name, e.toString());
+                    if (++consecutiveEmpty >= MAX_CONSECUTIVE_EMPTY) break;
                     continue;
                 }
                 List<ArticleList> lineItems = run(rule, pageUrl);
                 PlayListParser.Line line = toLine(name, lineItems);
                 if (line == null) {
                     SpiderDebug.log(TAG, "detailLines 线路「%s」重跑后没有剧集，跳过", name);
+                    // 站点被拦/风控时每条线路都会抓空。连续空说明不是这一条的问题，
+                    // 继续枚举只会继续往站点灌请求，直接收手（已经拿到的线路照常返回）。
+                    if (++consecutiveEmpty >= MAX_CONSECUTIVE_EMPTY) {
+                        SpiderDebug.log(TAG, "detailLines 连续 %d 条线路取不到剧集，停止枚举（多半是页面抓不到）", consecutiveEmpty);
+                        break;
+                    }
                     continue;
                 }
                 if (sameEpisodes(lines, line)) {
@@ -309,6 +353,7 @@ public class HikerSpider extends Spider {
                 }
                 lines.add(line);
                 added++;
+                consecutiveEmpty = 0;
             }
         } finally {
             com.fongmi.hiker.service.parser.JSEngine.getInstance().restoreVars(snapshot);
@@ -466,7 +511,7 @@ public class HikerSpider extends Spider {
             rule.setEnv("MY_KEYWORD", key);
             long start = System.currentTimeMillis();
             List<ArticleList> items = HikerEngine.search(rule, url, js);
-            JSONArray list = toVodList(rule, items, true);
+            JSONArray list = toVodList(rule, contents(items), true);
             JSONObject root = new JSONObject();
             root.put("list", list);
             root.put("header", playHeader());
@@ -650,7 +695,7 @@ public class HikerSpider extends Spider {
                 skipped++;
                 continue;
             }
-            if (isNonContentItem(item.getTitle(), item.getUrl())) {
+            if (isListNoiseItem(item.getTitle(), item.getUrl())) {
                 skipped++;
                 continue;
             }
@@ -660,8 +705,39 @@ public class HikerSpider extends Spider {
         return out;
     }
 
-    /** 动作型地址（提示/复制/分享/开网页），不能当剧集或播放地址。 */
-    private boolean isActionUrl(String url) {
+    /**
+     * 列表层（首页/分类/搜索）里的非内容条目。
+     *
+     * <p>和详情层（{@link #isNonContentItem}）的区别在 {@code @lazyRule=} 带 {@code refreshPage} 的条目：
+     * 在列表层那是「站内跳转去某部片」的正经入口（FoFo 的搜索结果就是这个形态，脚本写状态变量、
+     * 详情规则据此渲染），只有详情层才是换线路/翻页按钮。所以这里不能按 {@code refreshPage} 一刀切，
+     * 否则搜索结果会被整片丢光。
+     */
+    private boolean isListNoiseItem(String title, String url) {
+        String u = url == null ? "" : url.trim();
+        if (TextUtils.isEmpty(u)) return true;
+        if (u.startsWith("hiker://home") || u.startsWith("hiker://search")) return true;
+        if (u.startsWith("hiker://empty") && !u.contains("@lazyRule=")) return true;
+        if (u.startsWith("javascript:") || u.startsWith("js:")) return true;
+        // url 不是地址而是一段脚本（搜索框常见写法：url 写成 (function(){…})() 提交时才求值），
+        // 它不是可点的片子，点是提交输入框，不该进列表。
+        if ((u.startsWith("(") || u.startsWith("function")) && u.endsWith("()")) return true;
+        return false;
+    }
+
+    /**
+     * 这个地址能不能当网页打开（退化线路用）：只认 http(s) 页面，直链媒体和 hiker:// 内部协议不算——
+     * 直链本来就该走 {@link PlayListParser#parse}，内部协议的「网页播放」没有意义。
+     */
+    private boolean isOpenablePage(String url) {
+        if (TextUtils.isEmpty(url)) return false;
+        String u = url.trim().toLowerCase();
+        if (!u.startsWith("http://") && !u.startsWith("https://")) return false;
+        String path = u.replaceAll("[?#].*$", "");
+        return !(path.endsWith(".m3u8") || path.endsWith(".mp4") || path.endsWith(".flv") || path.endsWith(".mkv"));
+    }
+
+    /** 动作型地址（提示/复制/分享/开网页），不能当剧集或播放地址。 */    private boolean isActionUrl(String url) {
         String u = url == null ? "" : url.trim();
         if (TextUtils.isEmpty(u)) return false;
         String[] prefixes = {"toast://", "copy://", "share://", "func://", "x5://", "x5Rule://"};
@@ -692,6 +768,8 @@ public class HikerSpider extends Spider {
         // 那是拿空地址当壳去跑脚本，脚本返回值才是真地址。
         if (u.startsWith("hiker://empty") && !u.contains("@lazyRule=")) return true;
         if (u.startsWith("javascript:")) return true;
+        // url 写成脚本（如搜索框的 (function(){…})()）：点了是提交输入框，不是一集。
+        if ((u.startsWith("(") || u.startsWith("function")) && u.endsWith("()")) return true;
         // 换线路 / 换分类 / 翻页这类按钮：脚本里会重刷当前页。写成 refreshPage( 或 refreshPage ( 都要认。
         if (u.contains("@lazyRule=")
                 && (u.matches("(?s).*refreshPage\\s*\\(.*") || u.contains("refreshX5WebView"))) return true;

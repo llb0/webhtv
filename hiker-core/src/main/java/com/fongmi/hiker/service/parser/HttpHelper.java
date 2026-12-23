@@ -82,8 +82,52 @@ public class HttpHelper {
     }
 
     @SuppressWarnings("unchecked")
+    /**
+     * 同一站点两次请求的最小间隔。海阔原实现没有节流，规则一被宿主多线程跑起来就会连发
+     * （实测翻页时 30 秒内打了 11 个页面请求，之后就被站点按 IP 断连）；这里给每个 host 兜一个
+     * 最小间隔，把突发抹平，代价只是每页多几百毫秒。
+     */
+    private static final long SITE_MIN_GAP_MS = 400L;
+    /** 排队上限：并发请求多时不让某个请求等到天荒地老，超过就按上限等，剩下的靠调用方超时兜。 */
+    private static final long MAX_THROTTLE_WAIT_MS = 1500L;
+    private static final java.util.concurrent.ConcurrentHashMap<String, Long> LAST_HOST_FETCH = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static String hostOf(String url) {
+        if (isEmpty(url)) return null;
+        try {
+            String host = java.net.URI.create(url).getHost();
+            return host == null ? null : host.toLowerCase();
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    private static void throttle(String url) {
+        String host = hostOf(url);
+        if (host == null) return;
+        long wait;
+        synchronized (LAST_HOST_FETCH) {
+            Long last = LAST_HOST_FETCH.get(host);
+            long now = System.currentTimeMillis();
+            wait = last == null ? 0 : SITE_MIN_GAP_MS - (now - last);
+            if (wait < 0) wait = 0;
+            // 先把这个 host 的下一个可发时刻预定下来，睡眠放到锁外面：
+            // 并发线程（分类翻页是多线程的）也能排成间隔均匀的队，而不是同时醒来一起打。
+            LAST_HOST_FETCH.put(host, now + wait);
+        }
+        if (wait > MAX_THROTTLE_WAIT_MS) wait = MAX_THROTTLE_WAIT_MS;
+        if (wait > 0) {
+            try {
+                Thread.sleep(wait);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
     public static String fetch(String url, Map<String, Object> op, HeadersInterceptor headersInterceptor, RuleFetchDelegate ruleFetchDelegate) {
         if (isEmpty(url)) return "";
+        throttle(url);
         long start = System.currentTimeMillis();
         try {
             Map<String, String> headerMap = null;

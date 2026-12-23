@@ -233,6 +233,14 @@ public final class HikerHost {
     }
 
     private static void log(String method, String format, Object... args) {
-        HikerLog.w("HikerHost.%s 无宿主实现，已忽略：" + format, method, args);
+        // 先把明细格式化掉再套外层模板：直接把 args 数组当参数传进去会因为占位符数量不符
+        // 触发 MissingFormatArgumentException，整行只剩 "HikerHost.%s 无宿主实现…"，查不出是哪个方法。
+        String detail;
+        try {
+            detail = format == null ? "" : (args == null || args.length == 0 ? format : String.format(format, args));
+        } catch (Throwable e) {
+            detail = format == null ? "" : format;
+        }
+        HikerLog.w("HikerHost.%s 无宿主实现，已忽略：%s", method, detail);
     }
 }

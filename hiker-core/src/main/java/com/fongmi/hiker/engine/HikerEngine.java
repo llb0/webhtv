@@ -31,6 +31,8 @@ import java.util.concurrent.TimeUnit;
 public final class HikerEngine {
 
     private static final long TIMEOUT_SECONDS = 20;
+    /** 规则调用 refreshPage 后最多重跑几轮页面脚本（对应海阔「重算本页」），防规则自己死循环。 */
+    private static final int MAX_REFRESH_RERUN = 2;
     /** 手册：链接前缀 webview:// 表示改用 WebView 载入取源码。 */
     public static final String WEBVIEW_PREFIX = "webview://";
     /** 手册：x5:// 表示用内置浏览器打开这个页面（配 extra.newWindow 使用）。 */
@@ -75,6 +77,12 @@ public final class HikerEngine {
         // 新页面开始解析：上一页绑定的定时任务全部作废（手册：任务绑定当前显示页面）
         JSEngine.getInstance().clearPageTasks();
         boolean localOnly = target.startsWith("hiker://") && !target.startsWith("hiker://files/");
+        if (isPseudoPageUrl(target)) {
+            // 站内根 + @lazyRule= 的伪地址（https://x.com/@lazyRule=.js:(…)()）：页面内容由脚本自己取，
+            // 请求它只会拿到站点首页/404 残页（FoFo 实测 2740 字节），白等一次网络。
+            localOnly = true;
+            HikerLog.d("伪地址不请求网络，页面内容交给脚本自取：%s", target);
+        }
         String html = localOnly ? "" : fetch(rule, target);
         boolean jsRule = StringUtil.isNotEmpty(findRule) && findRule.startsWith("js:");
         if (TextUtils.isEmpty(html) && !jsRule) return empty;
@@ -122,8 +130,26 @@ public final class HikerEngine {
 
     /** 页面 JS 解析（首页/搜索共用一个回调；两者的差别只在 MY_TYPE 与 MY_KEYWORD 注入）。 */
     private static List<ArticleList> runPageJs(boolean search, String target, ArticleListRule rule, String findRule, String html) {
+        List<ArticleList> result = new ArrayList<>();
+        // 手册里 refreshPage 就是「重算本页」：宿主没有那个界面可以重刷，等价做法是把这次页面脚本
+        // 立即再跑一遍（规则常在第一轮取 cookie / 打时间戳，第二轮才出列表）。最多补两轮，防死循环。
+        for (int round = 0; round <= MAX_REFRESH_RERUN; round++) {
+            result = runPageJsOnce(search, target, rule, findRule, html, round);
+            if (!result.isEmpty()) return result;
+            if (!lastRunRefreshed) return result;
+            HikerLog.d("%s页面脚本调用 refreshPage，重跑第 %d 次 rule=%s", search ? "搜索" : "首页", round + 1, rule.getTitle());
+        }
+        return result;
+    }
+
+    /** 上一轮页面脚本是不是靠 refreshPage 提前结束的（而不是正常回调了空列表）。 */
+    private static volatile boolean lastRunRefreshed;
+
+    private static List<ArticleList> runPageJsOnce(boolean search, String target, ArticleListRule rule, String findRule, String html, int round) {
         final CountDownLatch latch = new CountDownLatch(1);
         final List<ArticleList> holder = new ArrayList<>();
+        final int refreshBefore = JSEngine.getInstance().refreshPageCount();
+        lastRunRefreshed = false;
         BaseCallback<ArticleList> callback = new BaseCallback<ArticleList>() {
             @Override
             public void bindArrayToView(String action, List<ArticleList> data) {
@@ -147,10 +173,20 @@ public final class HikerEngine {
         } else {
             JsEngineBridge.parseHomeCallBack(target, rule.getCol_type(), rule, findRule, html, true, callback);
         }
-        try {
-            latch.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+        // 不干等整个超时：规则一旦调 refreshPage，本轮就不会再有回调，立刻收手去重跑。
+        long deadline = System.currentTimeMillis() + TIMEOUT_SECONDS * 1000L;
+        while (System.currentTimeMillis() < deadline) {
+            try {
+                if (latch.await(200, TimeUnit.MILLISECONDS)) break;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+            if (JSEngine.getInstance().refreshPageCount() != refreshBefore) {
+                lastRunRefreshed = true;
+                HikerLog.d("%s页面脚本调用 refreshPage，本轮不等结果 rule=%s", search ? "搜索" : "首页", rule.getTitle());
+                break;
+            }
         }
         return holder;
     }
@@ -160,6 +196,26 @@ public final class HikerEngine {
      * 这里按 {@link com.fongmi.hiker.constants.UAEnum} 换成正真的 UA，auto 不带头。
      */
     public static String fetch(ArticleListRule rule, String url) {
+        String ua = com.fongmi.hiker.constants.UAEnum.getByCode(rule.getUa()).getContent();
+        // 详情页枚举线路时，同一个页面地址会被重跑多次脚本：这一层的抓取也要走复用缓存，
+        // 否则「源码复用」只包住了规则脚本里的 request/getResCode，整页请求照样抓 N 次
+        // （实测开一部片抓了 4 次同一张 41951 字节的详情页，对一个会按 IP 风控的站点很致命）。
+        com.fongmi.hiker.service.parser.JSEngine engine = com.fongmi.hiker.service.parser.JSEngine.getInstance();
+        String reuseKey = null;
+        if (engine.inSourceReuse()) {
+            reuseKey = "host\nGET\n" + url + "\n" + ua;
+            String cached = engine.reuseGet(reuseKey);
+            if (cached != null) {
+                HikerLog.d("页面源码复用命中：%s", url);
+                return cached;
+            }
+        }
+        String html = fetchOnce(rule, url, ua);
+        engine.reusePut(reuseKey, html);
+        return html;
+    }
+
+    private static String fetchOnce(ArticleListRule rule, String url, String ua) {
         // 手册「使用WebView获取源码」：链接前面加 webview:// 即表示这个地址不走 HTTP，
         // 改用 WebView 载入后取最终源码，后缀（;get;UTF-8;{}）与普通链接格式一致。
         // 剥掉前缀后照常进后面的解析链路，DOM 规则 / js: 规则都不用改。
@@ -167,7 +223,6 @@ public final class HikerEngine {
             return fetchByWebView(rule, url.substring(WEBVIEW_PREFIX.length()));
         }
         Map<String, Object> op = new HashMap<>();
-        String ua = com.fongmi.hiker.constants.UAEnum.getByCode(rule.getUa()).getContent();
         if (StringUtil.isNotEmpty(ua)) {
             Map<String, String> headers = new HashMap<>();
             headers.put("User-Agent", ua);
@@ -454,6 +509,21 @@ public final class HikerEngine {
     public static boolean isDirUrl(String url) {
         if (TextUtils.isEmpty(url)) return false;
         return url.startsWith("hiker://page/") || url.contains("@rule=");
+    }
+
+    /**
+     * 伪页面地址：{@code https://x.com/@lazyRule=…} 这种「域名根 + 点击脚本」的写法。
+     *
+     * <p>它不是一个真页面，脚本本身负责取内容（规则常靠 putVar 写状态、由详情规则渲染），
+     * 所以既不能当普通地址去请求，也不能把它当可播放地址。
+     */
+    public static boolean isPseudoPageUrl(String url) {
+        if (TextUtils.isEmpty(url)) return false;
+        int cut = url.indexOf("@lazyRule=");
+        if (cut < 0) return false;
+        String base = url.substring(0, cut).trim();
+        String path = base.replaceFirst("^[a-zA-Z][a-zA-Z0-9+.\\-]*://[^/]+", "");
+        return TextUtils.isEmpty(path) || "/".equals(path);
     }
 
 }

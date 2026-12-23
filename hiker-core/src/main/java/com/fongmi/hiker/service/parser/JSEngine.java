@@ -110,6 +110,7 @@ public class JSEngine {
     /** 「源码复用」作用域内的请求缓存（方法+地址+body+头 → 响应正文）；null 表示没开。 */
     private Map<String, String> sourceReuse;
     private int sourceReuseHits;
+    private final java.util.concurrent.atomic.AtomicInteger refreshPageCount = new java.util.concurrent.atomic.AtomicInteger();
     private Map<String, OnFindCallBack<?>> callbackMap = new ConcurrentHashMap<>();
     private Map<String, String> resCodeMap = new ConcurrentHashMap<>();
     /** 规则标题 -> 规则 JSON：require('hiker://page/xx') 要按当前规则查它的 pages 表。 */
@@ -637,6 +638,25 @@ public class JSEngine {
         HikerLog.d("源码复用结束：命中 %d 次，缓存 %d 条", sourceReuseHits, sourceReuse.size());
         sourceReuse = null;
         sourceReuseHits = 0;
+    }
+
+    /** 当前是否处在源码复用作用域里（宿主层抓页面也要走同一份缓存）。 */
+    public boolean inSourceReuse() {
+        return sourceReuse != null;
+    }
+
+    /** 复用作用域内取缓存：命中返回源码，未命中返回 null（调用方自己决定是否真的请求）。 */
+    public String reuseGet(String key) {
+        if (sourceReuse == null || key == null) return null;
+        String cached = sourceReuse.get(key);
+        if (cached != null) sourceReuseHits++;
+        return cached;
+    }
+
+    /** 复用作用域内写缓存：空结果不写，给规则自己的兜底请求留机会。 */
+    public void reusePut(String key, String value) {
+        if (sourceReuse == null || key == null || StringUtil.isEmpty(value)) return;
+        sourceReuse.put(key, value);
     }
 
     /** 请求指纹：方法 + 地址 + body + 头都参与，不同请求不会互相顶掉。 */
@@ -1573,6 +1593,11 @@ public class JSEngine {
             Object adjusted = argsNativeObjectAdjust(options);
             if (adjusted instanceof Map) op = (Map<String, Object>) adjusted;
             code = HttpHelper.fetch(url, op, null, (path, toHex) -> false);
+        } else if (url.indexOf("://") < 0) {
+            // 手册「$.require」：支持不写 hiker://page/，直接传子页面名称。
+            // 规则里大量写成 $.require("gz70").home()，按地址处理会直接抛「地址不支持」，
+            // 异常被规则的 try/catch 吞掉，页面就只剩「正在加载」。
+            code = pageRule(getRuleTitle(getString(r)), "hiker://page/" + url);
         } else {
             throw new Exception("require 地址不支持：" + url);
         }
@@ -1595,13 +1620,25 @@ public class JSEngine {
 
     /** 从规则的 pages 表里按 path 取子规则体（对应 hiker 的 PageParser.parsePageRule）。 */
     private String pageRule(String ruleTitle, String url) throws Exception {
-        String json = StringUtil.isEmpty(ruleTitle) ? null : ruleJsonMap.get(ruleTitle);
-        if (StringUtil.isEmpty(json)) throw new Exception("找不到小程序「" + ruleTitle + "」，无法 require：" + url);
         String path = url.substring("hiker://page/".length());
         int index = path.indexOf('?');
-        if (index >= 0) path = path.substring(0, index);
+        if (index >= 0) {
+            // 手册：子页面代码本身没有规则环境时，用 ?rule=规则名 指定它属于哪个规则。
+            String query = path.substring(index + 1);
+            path = path.substring(0, index);
+            for (String pair : query.split("&")) {
+                if (!pair.startsWith("rule=")) continue;
+                try {
+                    ruleTitle = java.net.URLDecoder.decode(pair.substring("rule=".length()), "UTF-8");
+                } catch (Throwable ignored) {
+                    ruleTitle = pair.substring("rule=".length());
+                }
+            }
+        }
         index = path.indexOf(';');
         if (index >= 0) path = path.substring(0, index);
+        String json = StringUtil.isEmpty(ruleTitle) ? null : ruleJsonMap.get(ruleTitle);
+        if (StringUtil.isEmpty(json)) throw new Exception("找不到小程序「" + ruleTitle + "」，无法 require：" + url);
         com.alibaba.fastjson.JSONObject rule = JSON.parseObject(json);
         com.alibaba.fastjson.JSONArray pages = rule.getJSONArray("pages");
         if (pages == null) throw new Exception("「" + ruleTitle + "」没有 pages 表，无法 require：" + url);
@@ -2017,7 +2054,13 @@ public class JSEngine {
     public void refreshPage(@Parameter("scrollTop") Object scrollTop) {
         Object top = argsNativeObjectAdjust(scrollTop);
         boolean toTop = top != null && !isUndefined(top) && top instanceof Boolean ? (Boolean) top : true;
+        refreshPageCount.incrementAndGet();
         HikerHost.ui("refresh", String.valueOf(toTop));
+    }
+
+    /** 规则在本次解析里调用过几次 refreshPage（宿主无线程界面，用这个计数决定要不要重跑本页）。 */
+    public int refreshPageCount() {
+        return refreshPageCount.get();
     }
 
     @JSAnnotation
