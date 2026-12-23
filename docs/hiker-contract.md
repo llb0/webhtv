@@ -49,6 +49,7 @@
 | 本地文件下载 | `?url=` 后缀解析 | ✅ | m3u8 本地化下载时解析真实地址 |
 | 下载文件到本地 | `downloadFile` / `requireDownload` | ✅ | |
 | 搜索引擎链接 | `search_url` 的 `**`/`%%` 占位 + `searchFind` | ✅ | 关键词编码替换、`fypage` 固定首页、`searchFind` 写 `*` 时复用 `find_rule`，页面 `MY_TYPE=search` |
+| 请求串后缀 | `;get` / `;POST` / `;编码` / `;{头表}` / `？？＆＆；；` | ✅ | `LinkOptions` 统一解析：方法、编码、头表逐段生效；`post` 时问号后的 query 搬进 body（按编码段做表单编码），`？？`→`?`、`＆＆`→`&`、`；；`→`;`；认不出的段整条当普通地址，不拆坏。检索关键词按编码段转义（GBK 站点用 UTF-8 编会搜不到） |
 | JS 预处理 | `preRule` | ✅ | 首页与搜索解析前都会先跑一遍（规则常用来取 cookie） |
 | WebView 获取源码 | `fetchCodeByWebView` | ✅ | 宿主无窗口 WebView（`HikerWebCapture`）：支持 `headers`、`blockRules` 拦截、`timeout`、`checkJs` 就绪判定，同步阻塞取 outerHTML |
 
@@ -124,6 +125,8 @@
 | png 分段 m3u8 | `cacheM3u8WithPngProxy` / `convertM3u8WithPngProxy` | ⚠ | 代理已有；还缺「png 分段转 ts」的转换实现（海阔这段写在它自己的 JS 插件里，本仓库无源码可照搬） |
 | 启动代理服务器 | `startProxyServer` | ✅ | 复用宿主 HTTP 端口，路径 `/hiker/m3u8/<token>.m3u8`；每次请求把 query 交给规则 JS（`MY_PARAMS`）；返回纯内容或 `{body,headers,statusCode}`，默认 Content-Type `application/vnd.apple.mpegurl` |
 | 切换倒序/顺序 | `setPageReverse` / `isPageReversed` | ✅ | 输出选集/目录列表时按设置反转 |
+| 多图模式 | `pics://图1&&图2…` | ✅ | 手册「从二级页面跳转多图模式」：末层解析出 `pics://` 时不再丢给嗅探，拆成图片数组走 `Result.content`（宿主看图/漫画链路，与 XBPQ 漫画同一条路），`pics://` 后面的 `&&` 分段、协议相对 `//`、单项 `;{头表}` 都还原 |
+| 阅读（小说/漫画） | read / cartoon 类规则 | ⛔ | 宿主有「正文（`content` 字符串）→ 阅读器」通道（XBPQ 在用），但 hiker 适配层还没把 read 规则的正文/图集接进去；`last_chapter_rule` 只落库未解析。见 `docs/hiker-conformance.md` 第 5、7 节 |
 
 ## 8. 系统能力
 
@@ -156,6 +159,8 @@
 | 纯文本行当分区标题 | `text_*` + `refreshPage` | ✅ | 规则用文本行做「电影·热门 ↦」这类分区标题，宿主列表没有文本行形态，按标签略过，分类走分类栏 |
 | 详情层其实是列表 | `detail_find_rule` + `detail_col_type` | ✅ | `detail_col_type` 是 movie_/icon_/pic_ 这类海报形态时，条目 url 指向的是「分类影片列表」，首页这一层要映射成分类（YTB视频 25 个分类页）；是 text_* 时才是剧集行 |
 | 条目本身就是播放地址 | `@lazyRule=Text.js:<表达式>` | ✅ | 取 url 页面正文当 `input` 执行表达式得到播放地址（DOM 规则的 Text 分支）；不是伪页面，详情层按单集交付，解析留到播放 |
+| `@rule=` 不表示层级 | `hiker://empty?vod_id=…@rule=js:….detail()` | ✅ | 海阔客户端本身没有「目录 / 详情」判定：点条目时只有 `hiker://page/` 走子页面，其余带 `@rule=` 一律开 `FilmListActivity` 用该规则渲染这一层，靠 items 的 `col_type` 决定是海报墙还是剧集行。宿主拆成 folder/detail 两个界面，只能静态判定：`hiker://page/…`、`hiker://empty##…`、`@rule=` 脚本指向 `hiker://page/…`（或含 `fypage`）= 目录；`hiker://empty?<参数>@rule=…` = 用参数进详情 |
+| 富文本描述行 | `col_type: rich_text` | ✅ | `rich_text` 是详情页的「剧情简介」行，展开/收起写在标题内嵌 `<a href='…@lazyRule=…'>` 里；列表层没有这种排版，剥标签只会把脚本源码当文字露出来，列表层整条略过 |
 | 取流代理包直链 | `?m3u8=<直链>` | ✅ | 站点常把直链包进自己的代理地址；代理返回空（200 + content-length 0）时播放器只会报“不以 #EXTM3U 开头”，这时探测确认后改用内层直链，不做无条件替换 |
 | 动作型条目 | `toast://` / `copy://` / `share://` / `refreshPage` / `refreshX5WebView` / `javascript:` | ◐ | 生成动作卡、点击走宿主动作分发；`toast`/`copy`/`share`/`refresh*` 可用，`javascript:` 需要网页上下文只记日志 |
 | 图片解密 | `@js=` / `@headers=` 图片后缀 | ✅ | `HikerImageModel` + `HikerImageLoader`（Glide 注册）：按规则头取字节 → 跑脚本 → 解码；失败回落原图并记日志 |
@@ -181,3 +186,4 @@
 3. **云仓库 / 云剪贴板服务端**：海阔未开源，相关接口只能降级。
 4. **`refreshVideoUrl`**：已接（`refreshPlaybackResult`），但宿主没有「一边解一边换流」的热替换，重建引擎时有一次短暂中断；做不到零中断。
 5. **`$.fn.image/input/confirm`**：手册未给完整链接格式，按已公开的 `@headers=`/`@js=` 语义实现。
+6. **阅读类规则（read / cartoon）**：宿主阅读器/看图器都在（`Result.content` 正文与图片数组两条通道），缺的是 hiker 侧把末层正文文本、章节列表、`last_chapter_rule` 翻成这两条通道；语料里这类规则 6 条，需要拿一套真实 read 小程序联调后再动。
