@@ -1624,6 +1624,17 @@ public class JSEngine {
         Object result = evalWithEvalFunction(obj, code);
         Object exports = evalWithEvalFunction(obj,
                 "(function(){ try { return ($ && $.exports && Object.keys($.exports).length > 0) ? $.exports : null; } catch (e) { return null; } })()");
+        // 页面脚本靠 $.exports 导出模块，规则再用 $.require(...).成员(...) 点它。导出成空、
+        // 或根本没走 $.exports（只留下 eval 完成值）时，点成员会抛错，而规则普遍用
+        // try{…}catch(e){} 吞掉，界面上只表现为「轮播/组件降级」。留一条键名日志，
+        // 才能一眼看出缺哪个成员，而不是靠猜。
+        if (url.startsWith("hiker://page/")) {
+            Object keys = evalWithEvalFunction(obj,
+                    "(function(){ try { return ($ && $.exports) ? Object.keys($.exports).join(',') : ''; } catch (e) { return ''; } })()");
+            HikerLog.d("require exports url=%s keys=%s exports=%s", url,
+                    keys == null ? "" : String.valueOf(keys),
+                    exports == null ? "none" : exports.getClass().getSimpleName());
+        }
         return exports != null ? exports : result;
     }
 

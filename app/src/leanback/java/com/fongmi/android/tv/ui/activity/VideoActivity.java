@@ -1033,6 +1033,33 @@ private boolean runtimeHasSourceBundle;
         start(activity, key, item.getId(), item.getName(), item.getPic(), item.getPlayId().isEmpty() ? mark : null, false, false, (TmdbItem) null, null, null, "", item.getPlayId());
     }
 
+    /**
+     * 起播「已经有详情入口」的片子，并定位到指定那一集。
+     *
+     * <p>海阔视图点某一集走的就是这里：vod_id 交给宿主 {@code detailContent} 展开成「线路 + 整页剧集」，
+     * 播放页因此有完整剧集队列——播完这一集能自动接下一集，也能选集、换线路、续播。
+     * 与 {@link #push} 的单条地址不同，push 只有一条地址，播完就停在片尾。
+     *
+     * <p>播放历史按 {@code key + vodId} 记，所以同一部片从原生列表进、从海阔视图进落在同一条历史上；
+     * 集信息记在 episodeUrl 上，不会一集一条。
+     */
+    public static void startEpisode(Activity activity, String key, String id, String name, String pic, String mark, String episodeUrl) {
+        if (activity == null || TextUtils.isEmpty(key) || TextUtils.isEmpty(id)) return;
+        Intent intent = new Intent(activity, VideoActivity.class);
+        intent.putExtra("launchTime", System.currentTimeMillis());
+        intent.putExtra("collect", false);
+        intent.putExtra("cast", false);
+        intent.putExtra("mark", mark == null ? "" : mark);
+        intent.putExtra("name", name == null ? "" : name);
+        intent.putExtra("pic", pic == null ? "" : pic);
+        intent.putExtra("wallPic", "");
+        intent.putExtra("content", "");
+        intent.putExtra("key", key);
+        intent.putExtra("id", id);
+        putIntentPlaybackSelection(intent, "", "", episodeUrl);
+        activity.startActivity(intent);
+    }
+
     public static void start(Activity activity, String key, String id, String name) {
         start(activity, key, id, name, null);
     }

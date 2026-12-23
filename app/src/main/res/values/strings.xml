@@ -2190,6 +2190,16 @@
     <string name="site_view_custom">Custom ratio</string>
     <string name="site_view_custom_hint">x or x:y, e.g. 2 means 2:1</string>
     <string name="site_view_custom_invalid">Enter a ratio like 2 or 2:1, between 0.1 and 4</string>
+    <string name="site_view_hiker">Hiker view</string>
+    <string name="site_view_hiker_category_locked">Hiker view renders the whole source itself, so category styles do not apply. Pick any shape to go back to the native list.</string>
+    <string name="hiker_view_title">Hiker view</string>
+    <string name="hiker_view_loading">Loading…</string>
+    <string name="hiker_view_failed">The rule script returned no page content</string>
+    <string name="hiker_view_retry">Reload</string>
+    <string name="hiker_view_play_failed">This episode could not be resolved to a playable address</string>
+    <string name="hiker_view_entry_desc">This source is set to Hiker view: the page is rendered by the rule itself instead of the native list.</string>
+    <string name="hiker_view_entry_action">Open Hiker view</string>
+    <string name="hiker_view_exit">Press back again to leave Hiker view</string>
 
 
     <string-array name="select_search_ui">

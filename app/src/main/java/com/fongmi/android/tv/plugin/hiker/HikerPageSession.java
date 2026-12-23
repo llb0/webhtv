@@ -1,0 +1,511 @@
+package com.fongmi.android.tv.plugin.hiker;
+
+import android.text.TextUtils;
+
+import com.fongmi.hiker.engine.HikerEngine;
+import com.fongmi.hiker.engine.PlayListParser;
+import com.fongmi.hiker.service.parser.CommonParser;
+import com.fongmi.hiker.ui.home.model.ArticleList;
+import com.fongmi.hiker.ui.home.model.ArticleListRule;
+import com.github.catvod.crawler.SpiderDebug;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.List;
+
+/**
+ * 海阔视图的页面控制器：宿主不再把规则拆成原生列表，而是「跑脚本 → 把条目原样交给页面渲染」。
+ *
+ * <p>它与 {@link HikerSpider} 是两条并行通道：
+ * <ul>
+ *   <li>{@link HikerSpider} 把规则翻译成宿主认的 {class, list, vod_play_url}，用于原生列表/详情；</li>
+ *   <li>本类保留 hiker 的「一页 items」形态（含 col_type、richtext 的 html、chip 的 url），
+ *       由 {@code assets/hiker-view} 那套前端按 col_type 摆位——排版件、筛选、分页提示这些
+ *       在原生通道里必须过滤/猜测的东西，在这里全是页面自己的内容，不需要判断。</li>
+ * </ul>
+ *
+ * <p>分工：本类只负责「取数 + 点击路由」，一行 HTML/CSS 都不产生；前端只负责渲染与焦点，
+ * 不碰规则语义。点击语义照 hiker 的 {@code ArticleListFragment.clickItem}：先把
+ * {@code @lazyRule=} 跑出结果，再把结果当地址继续路由（脚本常靠这一步写变量再
+ * {@code refreshPage} 重算本页），所以判断顺序与 hiker 一致：脚本 → 页面/规则 → 目录 → 详情 → 播放。
+ */
+public class HikerPageSession {
+
+    private static final String TAG = "hiker";
+    /** {@code @lazyRule=} 套 {@code @lazyRule=} 的极端写法兜一个上限，别递归到栈溢出。 */
+    private static final int MAX_REDIRECTS = 4;
+    /** 单次「下一页」最多接受多少条，防止规则忽略页码时把内存吃满。 */
+    private static final int MAX_PAGES = 200;
+
+    /** 一层页面：列表（含分类/推荐）或详情；详情层点条目就是播放。 */
+    private static class Page {
+
+        String kind;
+        String title;
+        ArticleListRule rule;
+        String url;
+        int page = 1;
+        boolean canPage;
+        /** 这一层「这一部片」在宿主里的 vod_id：进详情时按原生列表同一算法算好，播放/历史都用它。 */
+        String vodId;
+        final List<ArticleList> raw = new ArrayList<>();
+        final List<String> signatures = new ArrayList<>();
+    }
+
+    private final String siteKey;
+    private final String siteId;
+    private final Deque<Page> stack = new ArrayDeque<>();
+
+    public HikerPageSession(String siteKey, String api) {
+        this.siteKey = siteKey;
+        this.siteId = HikerSpider.siteIdOf(api);
+    }
+
+    public String getSiteKey() {
+        return siteKey;
+    }
+
+    // ---------------------------------------------------------------- 打开与翻页
+
+    /** 打开这个源的首页。返回可直接交给页面的状态。 */
+    public JSONObject open() {
+        ArticleListRule rule = rule();
+        if (rule == null) return error("规则不存在或无法解析");
+        stack.clear();
+        Page page = new Page();
+        page.kind = "list";
+        page.title = rule.getTitle();
+        page.rule = rule;
+        page.url = com.fongmi.hiker.utils.HttpParser.getFirstPageUrl(rule.getUrl());
+        if (!load(page, false)) return error("规则脚本没有给出页面内容");
+        stack.push(page);
+        return state();
+    }
+
+    /** 当前页的下一页（hiker 的 onLoadMore：地址里没有 fypage 就没有下一页）。 */
+    public JSONObject more() {
+        Page page = stack.peek();
+        if (page == null) return error("没有打开的页面");
+        if (!page.canPage) return json("canPage", false);
+        if (page.page >= MAX_PAGES) return json("canPage", false);
+        int before = page.raw.size();
+        int pageNo = page.page + 1;
+        String url = CommonParser.parsePageClassUrl(page.rule.getUrl(), pageNo, page.rule);
+        Page next = new Page();
+        next.kind = page.kind;
+        next.title = page.title;
+        next.rule = page.rule;
+        next.url = url;
+        next.page = pageNo;
+        if (!load(next, false)) return json("canPage", false);
+        // 规则不认页码时，第 N 页和上一页完全一样：比对内容签名，一样就不再追加（对齐 hiker 的 dataStr 比较）。
+        String signature = signatureOf(next.raw);
+        if (page.signatures.contains(signature)) {
+            SpiderDebug.log(TAG, "hikerView more 与已加载页重复，停止翻页 site=%s page=%d", siteId, pageNo);
+            page.canPage = false;
+            return json("canPage", false);
+        }
+        page.page = pageNo;
+        page.signatures.add(signature);
+        page.canPage = next.canPage;
+        page.raw.addAll(next.raw);
+        JSONArray items = new JSONArray();
+        for (int i = before; i < page.raw.size(); i++) items.put(itemJson(page.raw.get(i), i));
+        JSONObject result = state();
+        put(result, "append", items);
+        return result;
+    }
+
+    /** 返回上一页；栈空了返回 {@code back=true}，由界面决定退出。 */
+    public JSONObject back() {
+        if (stack.size() <= 1) {
+            stack.clear();
+            return json("back", true);
+        }
+        stack.pop();
+        return state();
+    }
+
+    /** 重算当前页（脚本里 refreshPage / refreshX5WebView 的等价动作）。 */
+    public JSONObject refresh() {
+        Page page = stack.peek();
+        if (page == null) return open();
+        Page again = new Page();
+        again.kind = page.kind;
+        again.title = page.title;
+        again.rule = page.rule;
+        again.url = page.url;
+        again.page = page.page;
+        if (!load(again, false)) return error("规则脚本没有给出页面内容");
+        stack.pop();
+        stack.push(again);
+        return state();
+    }
+
+    // ---------------------------------------------------------------- 点击
+
+    /**
+     * 点第 {@code index} 条。
+     *
+     * @param value {@code input} 类型条目里用户输入的文本，其余条目传空
+     */
+    public JSONObject click(int index, String value) {
+        Page page = stack.peek();
+        if (page == null) return error("没有打开的页面");
+        if (index < 0 || index >= page.raw.size()) return error("条目已变化，请刷新");
+        ArticleList item = page.raw.get(index);
+        String url = item.getUrl() == null ? "" : item.getUrl().trim();
+        String col = item.getType() == null ? "" : item.getType();
+        if ("input".equals(col) || "icon_1_search".equals(col)) {
+            // input 的 url 是「拿到输入后要执行的脚本」，输入值就是脚本里 input 变量的值。
+            String js = url;
+            if (js.startsWith("js:")) js = js.substring("js:".length());
+            String resolved = HikerEngine.lazyRule(js, value == null ? "" : value, page.rule);
+            return route(resolved, page, item, 1, index);
+        }
+        return route(url, page, item, 0, index);
+    }
+
+    /**
+     * 输入框内容变化：hiker 的 {@code extra.onChange} 是一段脚本，作用是「边输入边把值存进变量」，
+     * 用户回车时 url 里那段脚本才有变量可读。这里照跑一遍，不产出页面变化。
+     */
+    public JSONObject change(int index, String value) {
+        Page page = stack.peek();
+        if (page == null || index < 0 || index >= page.raw.size()) return json("noop", true);
+        ArticleList item = page.raw.get(index);
+        String extra = item.getExtra();
+        if (TextUtils.isEmpty(extra)) return json("noop", true);
+        try {
+            String js = new JSONObject(extra).optString("onChange", "");
+            if (TextUtils.isEmpty(js)) return json("noop", true);
+            if (js.startsWith("js:")) js = js.substring(3);
+            HikerEngine.lazyRule(js, value == null ? "" : value, page.rule);
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "hikerView onChange 执行失败 err=%s", e.toString());
+        }
+        return json("noop", true);
+    }
+
+    private JSONObject route(String url, Page page, ArticleList item, int depth, int index) {
+        if (depth > MAX_REDIRECTS) {
+            SpiderDebug.log(TAG, "hikerView 跳转层数过多，停止 url=%s", brief(url));
+            return error("规则跳转层数过多");
+        }
+        if (TextUtils.isEmpty(url) || "javascript:;".equals(url)) {
+            // 纯展示条目（rich_text / 图片行）：点了什么都不做。
+            return json("noop", true);
+        }
+        if (url.startsWith("toast://")) return json("toast", url.substring("toast://".length()).trim());
+        if (url.startsWith("x5://") || url.startsWith("webview://") || url.startsWith("x5WebView://") || url.startsWith("x5Rule://")) {
+            String target = url.replaceFirst("^[a-zA-Z0-9]+://", "");
+            if (target.startsWith("http")) return json("external", target);
+        }
+        if (url.contains("@lazyRule=")) {
+            int at = url.indexOf("@lazyRule=");
+            String base = url.substring(0, at);
+            String js = url.substring(at + "@lazyRule=".length());
+            String resolved = HikerEngine.lazyRule(js, base, page.rule);
+            SpiderDebug.log(TAG, "hikerView click lazyRule base=%s ret=%s", brief(base), brief(resolved));
+            if (TextUtils.isEmpty(resolved)) {
+                // 脚本什么都没给（常见于「点了只为了写变量」），照 hiker 的做法把本页重算一次。
+                return refresh();
+            }
+            return route(resolved, page, item, depth + 1, index);
+        }
+        if (url.contains("@rule=") && HikerEngine.isDirUrl(url)) {
+            ArticleListRule next = HikerEngine.ruleFromItem(page.rule, url, item.getExtra());
+            if (next != null) return openList(next, next.getUrl(), item.getTitle());
+        }
+        if (HikerEngine.isDirUrl(url)) {
+            ArticleListRule next = HikerEngine.nextPage(page.rule, url, item.getExtra());
+            if (next != null) return openList(next, next.getUrl(), item.getTitle());
+            return error("找不到这条目录对应的页面规则");
+        }
+        if (url.startsWith("hiker://empty")) {
+            // 选中态 chip / 占位按钮：脚本已经把状态写进去了（refreshPage 已在上面的 lazyRule 里跑过）。
+            return json("noop", true);
+        }
+        boolean playable = isPlayableAddress(url);
+        if (playable) return play(url, item.getTitle(), index);
+        if (!TextUtils.isEmpty(page.rule.getDetail_find_rule()) && "list".equals(page.kind)) {
+            return openDetail(url, item.getTitle(), item.getExtra(), item);
+        }
+        // 详情页上的条目、或规则没有详情层：条目地址本身就是末层播放地址。
+        if ("detail".equals(page.kind)) return play(url, item.getTitle(), index);
+        if (url.startsWith("http")) return openDetail(url, item.getTitle(), item.getExtra(), item);
+        return error("这条地址无法识别");
+    }
+
+    // ---------------------------------------------------------------- 页面装载
+
+    private JSONObject openList(ArticleListRule rule, String url, String title) {
+        Page page = new Page();
+        page.kind = "list";
+        page.title = TextUtils.isEmpty(title) ? rule.getTitle() : title;
+        page.rule = rule;
+        page.url = TextUtils.isEmpty(url) ? rule.getUrl() : url;
+        if (!load(page, false)) return error("这一页没有内容");
+        stack.push(page);
+        return state();
+    }
+
+    private JSONObject openDetail(String url, String title, String extra, ArticleList item) {
+        Page page = stack.peek();
+        ArticleListRule detail = HikerEngine.ruleFromDetail(page == null ? rule() : page.rule, url, extra);
+        if (detail == null) return play(url, title, -1);
+        Page next = new Page();
+        next.kind = "detail";
+        next.title = title;
+        next.rule = detail;
+        next.url = url;
+        // 详情页的 vod_id 取「进入它的那条列表条目」，与原生列表点开是同一个 id：
+        // 同一部片在原生列表和海阔视图里必须落在同一条播放历史上，不能各记一条。
+        next.vodId = vodIdOfEntry(page, item, url, title, extra);
+        if (!load(next, true)) return error("详情页没有内容");
+        stack.push(next);
+        return state();
+    }
+
+    private boolean load(Page page, boolean detail) {
+        page.raw.clear();
+        try {
+            List<ArticleList> items = HikerEngine.home(page.rule, page.url);
+            if (items != null) page.raw.addAll(items);
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "hikerView 页面装载失败 site=%s url=%s err=%s", siteId, brief(page.url), e.toString());
+        }
+        if (page.raw.isEmpty()) {
+            SpiderDebug.log(TAG, "hikerView 页面为空 site=%s kind=%s url=%s", siteId, page.kind, brief(page.url));
+            return false;
+        }
+        page.canPage = !detail && page.rule.getUrl() != null && page.rule.getUrl().contains("fypage");
+        page.signatures.add(signatureOf(page.raw));
+        SpiderDebug.log(TAG, "hikerView 装载 site=%s kind=%s 条数=%d canPage=%s url=%s",
+                siteId, page.kind, page.raw.size(), String.valueOf(page.canPage), brief(page.url));
+        return true;
+    }
+
+    private ArticleListRule rule() {
+        JSONObject raw = HikerSiteStore.rule(siteId);
+        if (raw == null || raw.length() == 0) return null;
+        try {
+            ArticleListRule parsed = com.alibaba.fastjson.JSON.parseObject(raw.toString(), ArticleListRule.class);
+            HikerSiteStore.touch(siteId);
+            return parsed;
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "hikerView 规则解析失败 id=%s err=%s", siteId, e.toString());
+            return null;
+        }
+    }
+
+    // ---------------------------------------------------------------- 播放
+
+    /**
+     * 交给宿主播放器。
+     *
+     * <p>先把这一集解析出来（图集/正文要留在页面里渲染，只有真播放地址才交给播放器），
+     * 解析成功后若当前是详情页，就把「这一页的全部剧集」一起递过去：播放页拿到完整队列，
+     * 播完自动接下一集，选集/换线路/续播也都是宿主原生行为。以前这里只 push 单条地址，
+     * 播放页里只有一个 Episode，播完就停在片尾。
+     *
+     * <p>阅读正文与图集（{@code pics://}）不进播放器：海阔自己就是用正文页/多图模式渲染它们，
+     * 这一层留在页面里渲染。
+     */
+    private JSONObject play(String url, String name, int index) {
+        try {
+            // 播放解析整条复用 HikerSpider.playerContent：@lazyRule、播放列表拆分、$ / # 标记、
+            // 请求头、直链/嗅探判定、取流代理回退都在那边，海阔视图没有理由再写一份。
+            HikerSpider spider = new HikerSpider(siteKey, "hiker://site/" + siteId);
+            String content = spider.playerContent(name == null ? "线路1" : name, url, null);
+            if (TextUtils.isEmpty(content)) return error("这一集没有解析出可播放的地址");
+            JSONObject root = new JSONObject(content);
+            String playUrl = root.optString("url");
+            JSONObject header = root.optJSONObject("header");
+            if (TextUtils.isEmpty(playUrl) && root.has("content")) {
+                // 图片数组（pics://）与阅读正文不走播放器：海阔自己就是用「多图模式 / 正文页」渲染它们，
+                // 海阔视图照这个来——图集交给页面自带的图集浮层、正文交给页面自带的阅读浮层。
+                // 不能像原生通道那样踢回宿主看图/进阅读器：那是原生视图的形态，两套混着做就是两套 UI。
+                Object body = root.opt("content");
+                JSONObject view = new JSONObject();
+                if (body instanceof JSONArray) {
+                    put(view, "pics", body);
+                    SpiderDebug.log(TAG, "hikerView 多图模式 name=%s count=%d", name, ((JSONArray) body).length());
+                } else {
+                    put(view, "text", String.valueOf(body));
+                    SpiderDebug.log(TAG, "hikerView 正文模式 name=%s len=%d", name,
+                            String.valueOf(body).length());
+                }
+                put(view, "name", name == null ? "" : name);
+                // 条目下标也带上：多图模式在最后一张继续下滑就是「下一集」（hiker 的行为），
+                // 页面要知道自己是从哪一条进来的，才能把下标 +1 交回去。
+                put(view, "index", index);
+                put(view, "header", header == null ? new JSONObject() : header);
+                return view;
+            }
+            if (TextUtils.isEmpty(playUrl)) return error("这一集没有解析出可播放的地址");
+            JSONObject queued = queueRequest(index, content);
+            if (queued != null) return queued;
+            JSONObject result = new JSONObject();
+            put(result, "ok", true);
+            put(result, "url", playUrl);
+            put(result, "name", TextUtils.isEmpty(name) ? "" : name);
+            put(result, "parse", root.optInt("parse", 0));
+            put(result, "header", header == null ? new JSONObject() : header);
+            SpiderDebug.log(TAG, "hikerView 播放 url=%s headerCount=%d", brief(playUrl), header == null ? 0 : header.length());
+            return result;
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "hikerView 播放解析失败 url=%s err=%s", brief(url), e.toString());
+            return error("播放解析失败：" + e.getMessage());
+        }
+    }
+
+    /**
+     * 进入详情页的那条列表条目 → 宿主 vod_id，编码参数与 {@code HikerSpider.toVodList} 完全一致。
+     *
+     * <p>播放历史与续播都以 {@code key + vod_id} 为准：同一部片从原生列表进、从海阔视图进，
+     * 必须算成同一个 id，否则会各记一条历史、续播也接不上。
+     */
+    private static String vodIdOfEntry(Page parent, ArticleList item, String url, String title, String extra) {
+        ArticleListRule rule = parent == null ? null : parent.rule;
+        String detailRule = rule == null ? "" : rule.getDetail_find_rule();
+        String detailCol = rule == null ? "" : rule.getDetail_col_type();
+        String name = item != null && item.getTitle() != null
+                ? HikerSpider.stripHtml(item.getTitle()) : HikerSpider.stripHtml(title);
+        String pic = item == null || item.getPic() == null ? "" : item.getPic();
+        // 用条目自己的地址（原生列表用的也是它）：route 里可能已经跑过 @lazyRule 把它换掉了，
+        // 换成执行结果会让同一个条目算不出同一个 id。
+        String link = item != null && item.getUrl() != null ? item.getUrl().trim() : url;
+        return HikerSpider.vodIdOf(name, link, extra == null ? "" : extra, detailRule, detailCol, pic);
+    }
+
+    /**
+     * 详情页 → 宿主播放页的「整页剧集」请求。
+     *
+     * <p>海阔的详情页里，一页条目就是一部片的剧集；这里把它们按 {@link HikerSpider#isEpisodeItem}
+     * （原生详情同一套判据）筛出来交给宿主，播放页于是有完整队列：播完自动下一集。
+     * 只有一集时不算剧集，仍按单条地址推送。
+     *
+     * <p>当前这一集的解析结果一并暂存，播放页起播时直接复用，不会为同一集再跑一遍脚本。
+     */
+    private JSONObject queueRequest(int index, String content) {
+        Page page = stack.peek();
+        if (page == null || page.rule == null) return null;
+        if (!"detail".equals(page.kind)) return null;
+        if (TextUtils.isEmpty(page.vodId)) return null;
+        JSONArray episodes = new JSONArray();
+        java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
+        for (ArticleList item : page.raw) {
+            if (!HikerSpider.isEpisodeItem(item)) continue;
+            String link = item.getUrl() == null ? "" : item.getUrl().trim();
+            // 图集条目（pics://）不是一集：海阔视图自己出图集浮层，塞进播放器只会是一集播不出来的空白。
+            if (link.isEmpty() || link.startsWith("pics://") || !seen.add(link)) continue;
+            JSONObject ep = new JSONObject();
+            put(ep, "n", HikerSpider.stripHtml(item.getTitle()));
+            put(ep, "u", link);
+            episodes.put(ep);
+        }
+        if (episodes.length() < 2) return null;
+        String pic = index >= 0 && index < page.raw.size() && page.raw.get(index).getPic() != null
+                ? page.raw.get(index).getPic() : "";
+        String episode = index >= 0 && index < page.raw.size() && page.raw.get(index).getUrl() != null
+                ? page.raw.get(index).getUrl().trim() : "";
+        HikerSpider.putPendingDetail(page.vodId, page.title, pic, episodes);
+        HikerSpider.putPendingPlay(episode, content);
+        JSONObject result = new JSONObject();
+        put(result, "ok", true);
+        put(result, "vod", page.vodId);
+        put(result, "episode", episode);
+        // 片子名用详情页标题（片名），不是集名：历史卡片、播放页标题显示的是这部片。
+        put(result, "name", TextUtils.isEmpty(page.title) ? "" : page.title);
+        put(result, "pic", pic);
+        SpiderDebug.log(TAG, "hikerView 整页剧集交给宿主 片名=%s 集数=%d 定位集=%s",
+                brief(page.title), episodes.length(), brief(episode));
+        return result;
+    }
+
+    // ---------------------------------------------------------------- 状态与工具
+
+    /** 当前页状态：{title, kind, items, canPage, canBack}。 */
+    public JSONObject state() {
+        Page page = stack.peek();
+        JSONObject root = new JSONObject();
+        if (page == null) {
+            put(root, "kind", "empty");
+            put(root, "items", new JSONArray());
+            return root;
+        }
+        put(root, "title", page.title == null ? "" : page.title);
+        put(root, "kind", page.kind);
+        put(root, "canPage", page.canPage);
+        put(root, "canBack", stack.size() > 1);
+        JSONArray items = new JSONArray();
+        for (int i = 0; i < page.raw.size(); i++) items.put(itemJson(page.raw.get(i), i));
+        put(root, "items", items);
+        return root;
+    }
+
+    /**
+     * 一条条目的原始形状。字段名与 hiker 的 ArticleList 对齐，
+     * 渲染层只按 col_type + 这几个字段摆位，不再做任何「这是海报还是按钮」的判断。
+     */
+    private JSONObject itemJson(ArticleList item, int index) {
+        JSONObject o = new JSONObject();
+        put(o, "index", index);
+        put(o, "title", item.getTitle() == null ? "" : item.getTitle());
+        put(o, "desc", item.getDesc() == null ? "" : item.getDesc());
+        put(o, "pic", item.getPic() == null ? "" : item.getPic());
+        put(o, "img", item.getImg() == null ? "" : item.getImg());
+        put(o, "type", item.getType() == null ? "" : item.getType());
+        put(o, "extra", item.getExtra() == null ? "" : item.getExtra());
+        put(o, "content", item.getContent() == null ? "" : item.getContent());
+        return o;
+    }
+
+    private static boolean isPlayableAddress(String url) {
+        if (TextUtils.isEmpty(url)) return false;
+        String lower = url.toLowerCase();
+        if (lower.startsWith("pics://") || lower.startsWith("magnet:")) return true;
+        if (lower.contains("@lazyrule=")) return true;
+        if (lower.startsWith("http") && com.fongmi.android.tv.utils.Sniffer.isVideoFormat(lower)) return true;
+        // 播放列表文本：`第1集$http://…` 这种，hiker 点它就是播第一集。
+        return url.contains("$") && url.contains("http");
+    }
+
+    private static String signatureOf(List<ArticleList> items) {
+        StringBuilder sb = new StringBuilder();
+        for (ArticleList item : items) {
+            if (item == null) continue;
+            sb.append(item.getTitle()).append('|').append(item.getUrl()).append('\n');
+        }
+        return items.size() + ":" + Integer.toHexString(sb.toString().hashCode());
+    }
+
+    private static void put(JSONObject object, String key, Object value) {
+        try {
+            object.put(key, value);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static JSONObject json(String key, Object value) {
+        JSONObject object = new JSONObject();
+        put(object, key, value);
+        return object;
+    }
+
+    private static JSONObject error(String message) {
+        JSONObject object = new JSONObject();
+        put(object, "error", message == null ? "" : message);
+        return object;
+    }
+
+    private static String brief(String text) {
+        if (text == null) return "";
+        return text.length() <= 120 ? text : text.substring(0, 120) + "…";
+    }
+}

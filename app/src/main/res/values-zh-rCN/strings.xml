@@ -2138,6 +2138,16 @@
     <string name="site_view_custom">自定义比例</string>
     <string name="site_view_custom_hint">x 或 x:y，如 2 表示 2:1</string>
     <string name="site_view_custom_invalid">请输入如 2 或 2:1 的比例，范围 0.1~4</string>
+    <string name="site_view_hiker">海阔视图</string>
+    <string name="site_view_hiker_category_locked">海阔视图下整站由海阔页面自己渲染，分类设置不生效；改选任一形态即回到原生列表</string>
+    <string name="hiker_view_title">海阔视图</string>
+    <string name="hiker_view_loading">加载中…</string>
+    <string name="hiker_view_failed">规则脚本没有给出页面内容</string>
+    <string name="hiker_view_retry">重新加载</string>
+    <string name="hiker_view_play_failed">这一集没有解析出可播放的地址</string>
+    <string name="hiker_view_entry_desc">这个源在「视图设置」里选了海阔视图：页面由规则自己渲染，不再走原生列表。</string>
+    <string name="hiker_view_entry_action">进入海阔视图</string>
+    <string name="hiker_view_exit">再按一次返回键退出海阔视图</string>
 
 
     <string-array name="select_search_ui">

@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+    <title>海阔视图</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="topbar">
+    <div id="back" class="focusable" tabindex="0" role="button" aria-label="返回">‹</div>
+    <div id="title">海阔视图</div>
+    <div id="refresh" class="focusable" tabindex="0" role="button" aria-label="刷新">⟳</div>
+    <div id="status"></div>
+</div>
+<main id="page"></main>
+<div id="sentinel"></div>
+<div id="overlay" class="hidden">
+    <section id="gallery" class="hidden">
+        <div class="bar">
+            <div id="g-title" class="bar-title">第 1 / 1 张</div>
+            <div id="g-close" class="bar-close focusable" role="button" aria-label="关闭">×</div>
+        </div>
+        <div class="stage">
+            <div class="nav left" data-dir="-1"></div>
+            <img id="g-img" alt="">
+            <div class="nav right" data-dir="1"></div>
+        </div>
+    </section>
+    <section id="reader" class="hidden">
+        <div class="bar">
+            <div id="r-title" class="bar-title">正文</div>
+            <div id="r-close" class="bar-close focusable" role="button" aria-label="关闭">×</div>
+        </div>
+        <div id="r-body" class="rich"></div>
+    </section>
+</div>
+<div id="toast"></div>
+<script src="focus.js"></script>
+<script src="render.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

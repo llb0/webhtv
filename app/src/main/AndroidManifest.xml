@@ -103,6 +103,13 @@
             android:process=":error_activity"
             android:theme="@style/Theme.Crash" />
 
+        <!-- 海阔视图：整站交给 WebView 按规则自己的 col_type 渲染 -->
+        <activity
+            android:name=".plugin.hiker.HikerViewActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode" />
+
         <activity
             android:name=".ui.activity.PictureViewerActivity"
             android:exported="false"

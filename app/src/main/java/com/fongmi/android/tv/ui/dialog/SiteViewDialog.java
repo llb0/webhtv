@@ -24,6 +24,8 @@ import androidx.core.widget.TextViewCompat;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.bean.Class;
+import com.fongmi.android.tv.bean.Site;
+import com.fongmi.android.tv.plugin.hiker.HikerSpider;
 import com.fongmi.android.tv.setting.SiteViewSetting;
 import com.fongmi.android.tv.theme.WebHtvAlertDialogBuilder;
 import com.fongmi.android.tv.utils.Notify;
@@ -147,7 +149,9 @@ public final class SiteViewDialog {
     private static View buildBody(Activity activity, String siteKey, @Nullable List<Class> categories,
                                   Runnable onChanged, Runnable refresh) {
         Context themed = new ContextThemeWrapper(activity, R.style.Theme_WebHTV_Dialog);
-        boolean locked = SiteViewSetting.get(siteKey) == SiteViewSetting.FOLLOW_SOURCE;
+        int choice = SiteViewSetting.get(siteKey);
+        boolean hiker = choice == SiteViewSetting.HIKER;
+        boolean locked = choice == SiteViewSetting.FOLLOW_SOURCE || hiker;
 
         LinearLayout body = new LinearLayout(themed);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -160,7 +164,8 @@ public final class SiteViewDialog {
             body.addView(note(activity, themed, R.string.site_view_no_category));
             return body;
         }
-        if (locked) body.addView(note(activity, themed, R.string.site_view_category_locked));
+        if (hiker) body.addView(note(activity, themed, R.string.site_view_hiker_category_locked));
+        else if (locked) body.addView(note(activity, themed, R.string.site_view_category_locked));
         body.addView(categoryList(activity, themed, siteKey, classes, locked, onChanged, refresh));
         return body;
     }
@@ -191,8 +196,8 @@ public final class SiteViewDialog {
 
     private static ListView defaultList(Activity activity, Context themed, String siteKey,
                                         Runnable onChanged, Runnable refresh) {
-        String[] items = activity.getResources().getStringArray(R.array.select_site_view);
-        ListView list = newList(themed, items);
+        String[] labels = defaultLabels(activity, siteKey);
+        ListView list = newList(themed, labels);
         list.setItemChecked(SiteViewSetting.get(siteKey), true);
         list.setOnItemClickListener((parent, view, position, id) -> {
             if (position == SiteViewSetting.CUSTOM) {
@@ -210,6 +215,26 @@ public final class SiteViewDialog {
         });
         sizeToRows(list, Integer.MAX_VALUE);
         return list;
+    }
+
+    /**
+     * 源默认的可选档位：竖图/横图/方图/自定义，海阔小程序源再追加末位「海阔视图」。
+     *
+     * <p>顺序必须与 {@link SiteViewSetting} 的档位常量一一对应（下标即档位值），
+     * 所以「海阔视图」只能追加在最后一位，不能插在中间。
+     */
+    private static String[] defaultLabels(Activity activity, String siteKey) {
+        String[] base = activity.getResources().getStringArray(R.array.select_site_view);
+        if (!isHikerSite(siteKey)) return base;
+        String[] labels = java.util.Arrays.copyOf(base, base.length + 1);
+        labels[labels.length - 1] = activity.getString(R.string.site_view_hiker);
+        return labels;
+    }
+
+    /** 当前源是不是海阔小程序（只有这类源才有「海阔视图」这一档）。 */
+    private static boolean isHikerSite(String siteKey) {
+        Site site = VodConfig.get().getSite(siteKey);
+        return site != null && HikerSpider.matches(site.getApi());
     }
 
     private static ListView categoryList(Activity activity, Context themed, String siteKey,

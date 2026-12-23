@@ -48,6 +48,32 @@ public class HikerSpider extends Spider {
      * 播放时解回原地址再走 @lazyRule/window 标记那套处理。
      */
     private static final String RAW_ID = "hiker://raw?";
+    /**
+     * 海阔视图刚点开的那一页剧集：按 vod_id 暂存，detailContent 直接取用。
+     *
+     * <p>海阔视图点一集时手上已经有整页条目（标题 + 地址），这就是「播放列表」。把它交给宿主
+     * 播放页，播放页才有完整剧集队列，播完才会自动接下一集；同时不必为了拿剧集再把详情页重抓一次
+     * ——重抓既多一次请求，脚本状态也可能和海阔视图里看到的不是同一页。
+     *
+     * <p>一次性消费（取走即删）＋容量上限：这是「刚从视图递过来的手」，不是缓存，
+     * 过期或被挤出就直接走常规解析，不会拿旧队列骗播放页。
+     */
+    private static final java.util.Map<String, JSONObject> PENDING_DETAIL =
+            java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<String, JSONObject>(8, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(java.util.Map.Entry<String, JSONObject> eldest) {
+                    return size() > MAX_PENDING;
+                }
+            });
+    /** 当前这一集已经解析好的报文：播放页起播时直接复用，别把同一集解析两遍。 */
+    private static final java.util.Map<String, String> PENDING_PLAY =
+            java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<String, String>(8, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(java.util.Map.Entry<String, String> eldest) {
+                    return size() > MAX_PENDING;
+                }
+            });
+    private static final int MAX_PENDING = 8;
     /** 「这一页和上一页一模一样」的判据：hiker 自己也是拿 dataStr 与首页/上一页比较后不再追加。 */
     private static final java.util.Map<String, String> PAGE_SIG = new java.util.HashMap<>();
     /** 阅读线路名：一篇文章就是这一条线，不叫「线路1」这种技术名。 */
@@ -72,8 +98,12 @@ public class HikerSpider extends Spider {
     public static final String WEB_FALLBACK_LINE = "网页播放";
     /** 换线路枚举里连续几条取不到剧集就收手（站点被拦时别继续灌请求）。 */
     private static final int MAX_CONSECUTIVE_EMPTY = 2;
-    /** 首页预热筛选时最多摸几个分类（每类要重跑一次首页脚本）。 */
-    private static final int MAX_FILTER_WARMUP = 3;
+    /**
+     * 首页预热筛选时最多摸几个分类（每类要重跑一次首页脚本）。
+     * 以前写死 3：河豚这类把筛选放在 5 个分类页里各自 push，注定有两类永远没有筛选条，
+     * 点进去空着（海阔是进分类页现拉，所以它「筛选项更全」）。按分类数走，只留一个安全上限。
+     */
+    private static final int MAX_FILTER_WARMUP = 8;
     /** 首页预热筛选的总耗时上限：到点就带着已经摸到的分组返回，别把首页拖住。 */
     private static final long FILTER_WARMUP_BUDGET_MS = 4000L;
     /** 预热摸到的筛选（站点 → {分类 type_id: 分组}）：规则更新后 type_id 会变，旧键自然失效。 */
@@ -88,6 +118,11 @@ public class HikerSpider extends Spider {
 
     public static boolean matches(String api) {
         return !TextUtils.isEmpty(api) && api.startsWith(PREFIX);
+    }
+
+    /** 站点 api 里的规则 id；海阔视图建页面栈、读规则都要用它。 */
+    public static String siteIdOf(String api) {
+        return api != null && api.startsWith(PREFIX) ? api.substring(PREFIX.length()) : "";
     }
 
     @Override
@@ -249,6 +284,8 @@ public class HikerSpider extends Spider {
         try {
             if (ids == null || ids.isEmpty()) return "";
             String id = ids.get(0);
+            JSONObject pending = takePendingDetail(id);
+            if (pending != null) return detailFromPending(id, pending);
             JSONObject payload = decode(id);
             String name = payload == null ? "" : payload.optString("n");
             String url = payload == null ? id : payload.optString("u");
@@ -307,7 +344,22 @@ public class HikerSpider extends Spider {
                 if (readLine != null) lines.add(readLine);
             } else if (!TextUtils.isEmpty(detailRule)) {
                 ArticleListRule parent = rule();
-                ArticleListRule next = HikerEngine.ruleFromDetail(parent, url, extra);
+                // 条目显式带了详情规则（海阔视图点进来的详情页、或条目 url 自带 @rule）时以它为准：
+                // 这条内容真正跑的就是这条规则，主规则里的 detail_find_rule 只是默认值，
+                // 两者不同还按主规则跑，重取回来的就是另一张页面（剧集也因此对不上）。
+                ArticleListRule next = null;
+                if (parent != null && !TextUtils.isEmpty(detailRule)
+                        && !detailRule.equals(parent.getDetail_find_rule())) {
+                    ArticleListRule explicit = com.alibaba.fastjson.JSON.parseObject(
+                            com.alibaba.fastjson.JSON.toJSONString(parent), ArticleListRule.class);
+                    if (explicit != null) {
+                        explicit.setDetail_find_rule(detailRule);
+                        if (!TextUtils.isEmpty(detailCol)) explicit.setDetail_col_type(detailCol);
+                        next = HikerEngine.ruleFromDetail(explicit, url, extra);
+                        SpiderDebug.log(TAG, "detail 使用条目自带的详情规则 name=%s ruleLen=%d", name, detailRule.length());
+                    }
+                }
+                if (next == null) next = HikerEngine.ruleFromDetail(parent, url, extra);
                 if (next == null) {
                     // 深层目录里 parent 可能是临时拼出来的规则（没有 detail_find_rule），
                     // 用条目自带的那条 detail 规则补一个父规则再还原，别因为缺字段直接丢掉这一层。
@@ -403,6 +455,82 @@ public class HikerSpider extends Spider {
             if (e instanceof Exception) throw (Exception) e;
             throw new RuntimeException(e);
         }
+    }
+
+    /**
+     * 详情页里的一条到底是不是「一集」。
+     *
+     * <p>原生详情（{@link #toLine}）和海阔视图递过来的播放列表共用这一个判据：
+     * 两边各筛一套的话，点开播放页看到的选集和视图里点的那一条就会对不上。
+     */
+    public static boolean isEpisodeItem(ArticleList item) {
+        if (item == null) return false;
+        String url = item.getUrl() == null ? "" : item.getUrl().trim();
+        if (isDetailChrome(item.getType(), url)) return false;
+        if (isNonContentItem(item.getTitle(), url)) return false;
+        return !isActionUrl(url);
+    }
+
+    /**
+     * 海阔视图把「这一页的剧集」递给宿主：{@code episodes} 每项 {@code {n: 标题, u: 条目地址}}。
+     * 播放页按同一个 vod_id 取详情时直接用它，因此不必再抓一次详情页。
+     */
+    public static void putPendingDetail(String vodId, String name, String pic, JSONArray episodes) {
+        if (TextUtils.isEmpty(vodId) || episodes == null || episodes.length() == 0) return;
+        JSONObject data = new JSONObject();
+        try {
+            data.put("n", name == null ? "" : name);
+            data.put("pic", pic == null ? "" : pic);
+            data.put("eps", episodes);
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "暂存整页剧集失败 err=%s", e.toString());
+            return;
+        }
+        PENDING_DETAIL.put(vodId, data);
+        SpiderDebug.log(TAG, "暂存整页剧集 vodLen=%d 集数=%d", vodId.length(), episodes.length());
+    }
+
+    /** 这一集刚才已经解析过（海阔视图点击时），播放页起播直接复用。 */
+    public static void putPendingPlay(String url, String content) {
+        if (TextUtils.isEmpty(url) || TextUtils.isEmpty(content)) return;
+        PENDING_PLAY.put(url.trim(), content);
+    }
+
+    private static JSONObject takePendingDetail(String vodId) {
+        return TextUtils.isEmpty(vodId) ? null : PENDING_DETAIL.remove(vodId);
+    }
+
+    private static String takePendingPlay(String url) {
+        return TextUtils.isEmpty(url) ? null : PENDING_PLAY.remove(url.trim());
+    }
+
+    /** 用视图递来的整页剧集拼出详情：一条线路、每集一条，地址仍交给 playerContent 逐集解析。 */
+    private String detailFromPending(String id, JSONObject pending) throws Exception {
+        JSONArray eps = pending.optJSONArray("eps");
+        List<String> rows = new ArrayList<>();
+        for (int i = 0; eps != null && i < eps.length(); i++) {
+            JSONObject ep = eps.optJSONObject(i);
+            if (ep == null) continue;
+            String u = ep.optString("u").trim();
+            if (TextUtils.isEmpty(u)) continue;
+            rows.add(playListName(stripHtml(ep.optString("n"))) + "$" + playListUrl(u));
+        }
+        if (rows.isEmpty()) {
+            SpiderDebug.log(TAG, "视图递来的剧集为空，退回常规详情解析");
+            return "";
+        }
+        JSONObject vod = new JSONObject();
+        vod.put("vod_id", id);
+        vod.put("vod_name", pending.optString("n"));
+        vod.put("vod_pic", pending.optString("pic"));
+        vod.put("vod_play_from", DEFAULT_LINE);
+        vod.put("vod_play_url", TextUtils.join("#", rows));
+        JSONObject root = new JSONObject();
+        JSONArray list = new JSONArray();
+        list.put(vod);
+        root.put("list", list);
+        SpiderDebug.log(TAG, "详情用视图递来的整页剧集 集数=%d 线路=%s", rows.size(), DEFAULT_LINE);
+        return root.toString();
     }
 
     /**
@@ -834,7 +962,7 @@ public class HikerSpider extends Spider {
         return u.startsWith("http://") || u.startsWith("https://");
     }
 
-    private boolean isImageUrl(String url) {
+    private static boolean isImageUrl(String url) {
         if (TextUtils.isEmpty(url)) return false;
         // 封面卡把图片地址当 url（pic#.jpg# / pic?x=1），图片不是一集、也不是线路
         return url.toLowerCase().matches(".*\\.(jpg|jpeg|png|webp|gif|bmp)([?#].*)?$");
@@ -844,7 +972,7 @@ public class HikerSpider extends Spider {
      * 详情页排版件：封面卡（movie_1_vertical_pic_blur 这类）、说明富文本、收藏/线路/排序按钮（flex_button/chip）。
      * 判据只用「col_type 是不是剧集类型 + 地址是不是图片」，不猜脚本内容。
      */
-    private boolean isDetailChrome(String col, String url) {
+    private static boolean isDetailChrome(String col, String url) {
         String c = col == null ? "" : col.trim().toLowerCase();
         // 只认「纯控件」的 col_type。movie_* / banner 之类不在这里排除：直播盒子这类站点的剧集
         // 本身就是图片卡，按 col_type 一刀切会把整页剧集丢光。
@@ -943,6 +1071,13 @@ public class HikerSpider extends Spider {
                 // 播放列表里裹过的原地址：先解回 @lazyRule / #标记 还在的原始写法，再走下面的常规链路。
                 url = rawUrlOf(url);
                 SpiderDebug.log(TAG, "player 原地址还原 len=%d", url.length());
+            }
+            String pendingPlay = takePendingPlay(url);
+            if (pendingPlay != null) {
+                // 海阔视图点这一集时已经解析过一遍（要先判断它是视频还是图集/正文），
+                // 播放页起播别再解析一次，避免同一集跑两遍脚本、发两次请求。
+                SpiderDebug.log(TAG, "player 复用海阔视图已解析的这一集 len=%d", pendingPlay.length());
+                return pendingPlay;
             }
             // 阅读条目：这一「集」不是播放地址，而是「跑这一页拿正文」。正文进 Result.content，
             // 宿主按现有 XBPQ 小说那条通道（XbpqContentUtil.novelText → NovelRouter）进阅读器。
@@ -1439,6 +1574,16 @@ public class HikerSpider extends Spider {
                 skipped++;
                 continue;
             }
+            // 横幅/轮播在规则里通常只有一条 nativeCarousel 占位（会被上面的控件过滤掉）；
+            // 拿不到轮播组件时 UI.banner 会降级 push 一张 pic_1_card 大卡，那条会混进列表当正片
+            // （河豚每个分类第一张都是同一部片就是这么来的）。先把 col/extra 记下来，
+            // 定位是「组件 require 失败」还是「规则本来就这么画」，不凭观感下手。
+            if (col.startsWith("pic_1_card") || col.startsWith("pic_1_full")) {
+                String u = item.getUrl() == null ? "" : item.getUrl();
+                SpiderDebug.log(TAG, "横幅类条目保留 col=%s title=%s extra=%s url=%s", col,
+                        cleanTitle(item.getTitle()), item.getExtra(),
+                        u.substring(0, Math.min(72, u.length())));
+            }
             out.add(item);
         }
         if (skipped > 0) SpiderDebug.log(TAG, "contents 过滤控件/占位/纯文本 %d 条，保留 %d 条", skipped, out.size());
@@ -1456,7 +1601,13 @@ public class HikerSpider extends Spider {
     private boolean isListNoiseItem(String title, String url) {
         String u = url == null ? "" : url.trim();
         if (TextUtils.isEmpty(u)) return true;
-        if (u.startsWith("hiker://home") || u.startsWith("hiker://search")) return true;
+        // 规则常把搜索框 / 首页入口写成字符串字面量：'hiker://search?rule=xx&s='+input
+        // （uir46 的 UI.searchBox 就是这个形态）。首字符是引号，直接 startsWith("hiker://…") 永远不命中，
+        // 这张「搜索」大卡片就被当正片塞进列表。剥掉前导引号再按协议判，尾部 '+input' 只影响参数、
+        // 不影响协议前缀。
+        String probe = u.replaceAll("^[\\s'\"`]+", "");
+        if (probe.startsWith("hiker://home") || probe.startsWith("hiker://search")
+                || probe.startsWith("hiker://find")) return true;
         // hiker://empty 有两种用法，要分开：
         // ① 光秃秃的 hiker://empty（可能带 #noLoading# 之类标记）= 占位行，不是内容；
         // ② hiker://empty?vod_id=…#@rule=js:… = 拿空地址当壳承载详情规则，这是正片条目的正经写法
@@ -1481,7 +1632,8 @@ public class HikerSpider extends Spider {
         return !(path.endsWith(".m3u8") || path.endsWith(".mp4") || path.endsWith(".flv") || path.endsWith(".mkv"));
     }
 
-    /** 动作型地址（提示/复制/分享/开网页），不能当剧集或播放地址。 */    private boolean isActionUrl(String url) {
+    /** 动作型地址（提示/复制/分享/开网页），不能当剧集或播放地址。 */
+    private static boolean isActionUrl(String url) {
         String u = url == null ? "" : url.trim();
         if (TextUtils.isEmpty(u)) return false;
         String[] prefixes = {"toast://", "copy://", "share://", "func://", "x5://", "x5Rule://"};
@@ -1504,7 +1656,7 @@ public class HikerSpider extends Spider {
      *   <li>{@code javascript:} 伪协议：网页端脚本。</li>
      * </ul>
      */
-    private boolean isNonContentItem(String title, String url) {
+    private static boolean isNonContentItem(String title, String url) {
         String u = url == null ? "" : url.trim();
         if (TextUtils.isEmpty(u)) return true;
         if (u.startsWith("hiker://home") || u.startsWith("hiker://search")) return true;
@@ -2431,7 +2583,22 @@ public class HikerSpider extends Spider {
         return encode(prefix, name, url, extra, findRule, colType, "");
     }
 
+    /**
+     * 海阔视图里点开一条时交给宿主播放页的 vod_id。
+     *
+     * <p>与原生列表用的是同一套 {@link #VOD_ID} 编码：播放页拿到它就走 {@link #detailContent}，
+     * 由宿主自己展开「线路 + 整页剧集」——于是自动下一集、选集、换线路、续播全部是宿主原生行为，
+     * 海阔视图不必自己维护播放队列，也不会因为两边各写一套队列而节奏不一致。
+     */
+    public static String vodIdOf(String name, String url, String extra, String detailRule, String detailCol, String pic) {
+        return encodeStatic(VOD_ID, name, url, extra, detailRule, detailCol, pic);
+    }
+
     private String encode(String prefix, String name, String url, String extra, String findRule, String colType, String pic) {
+        return encodeStatic(prefix, name, url, extra, findRule, colType, pic);
+    }
+
+    private static String encodeStatic(String prefix, String name, String url, String extra, String findRule, String colType, String pic) {
         JSONObject json = new JSONObject();
         try {
             json.put("n", name == null ? "" : name);
@@ -2462,7 +2629,7 @@ public class HikerSpider extends Spider {
     }
 
     /** hiker 标题里常带列表高亮标记（''""<strong>…），这里只留纯文本。 */
-    private String stripHtml(String text) {
+    public static String stripHtml(String text) {
         if (TextUtils.isEmpty(text)) return "";
         String s = text.replace("““””", "").replace("‘‘’’", "").replaceAll("<[^>]+>", "");
         // 阅读类规则的标题几乎都用 &nbsp; 做缩进（目录里的「· 章节名」），不还原会带上实体串
