@@ -65,6 +65,9 @@ public final class HikerSiteStore {
     /** 站点清单：只认有 rule.json 的子目录，标题取 title，缺省用目录名。 */
     public static List<Site> sites() {
         installLogSink();
+        // 站点清单一扫出来规则就可能被解析，宿主桥必须先就位：spider 实例是懒创建的，
+        // 谁先跑到解析都不该出现「规则级 storage 静默失效」的窗口。
+        installHost(com.fongmi.android.tv.App.get());
         List<Site> result = new ArrayList<>();
         if (!Setting.isHikerSitesEnabled()) return result;
         File dir = root();
@@ -444,11 +447,23 @@ public final class HikerSiteStore {
         return "rule://海阔视界规则分享，当前分享的是：小程序" + MARK + T_HOME + MARK + json;
     }
 
+    /** 宿主桥只需装一次：重复装会反复 new 桥对象，且 HikerProxy.install 每次都会重登记路由。 */
+    private static volatile boolean hostInstalled;
+
     /**
      * 注册宿主能力桥（对应 hiker 里 JSEngine 直接调 EventBus/剪贴板的那部分）。
      * 只登记 webhtv 真能做的事，做不到的直接写调试日志，让规则"没反应"但不崩。
      */
     public static void installHost(android.content.Context context) {
+        if (hostInstalled) return;
+        synchronized (HikerSiteStore.class) {
+            if (hostInstalled) return;
+            installHostOnce(context);
+            hostInstalled = true;
+        }
+    }
+
+    private static void installHostOnce(android.content.Context context) {
         final android.content.Context app = context == null ? null : context.getApplicationContext();
         com.fongmi.hiker.compat.HikerHost.setSink(new com.fongmi.hiker.compat.HikerHost.Sink() {
             @Override

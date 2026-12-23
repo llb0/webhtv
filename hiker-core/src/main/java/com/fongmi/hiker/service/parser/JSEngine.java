@@ -2761,8 +2761,12 @@ public class JSEngine {
             HikerHost.RuleBridge bridge = HikerHost.rules();
             String json = bridge == null ? null : bridge.jsonByTitle(r);
             if (json == null) {
-                HikerLog.w("getItem 找不到规则「%s」", r);
-                return "";
+                // 取不到规则（还没落库 / 宿主没接桥）也要按手册语义返回调用方给的默认值：
+                // getItem 的第二个参数就是「没存过时的值」。这里以前返回空串，规则里
+                // `let now = getItem('now','推荐期刊')` 会拿到 ''，后面的分类分支全不成立，
+                // 列表就只剩控件条目（期刊杂志这类规则的空列表就是这个原因）。
+                HikerLog.w("getItem 找不到规则「%s」，用默认值：%s", r, defaultValue);
+                return defaultValue;
             }
             return getItemFromRuleJson(key, defaultValue, json);
         }

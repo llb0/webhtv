@@ -321,10 +321,30 @@ public final class HikerEngine {
         return list;
     }
 
-    /** hiker 的 {@code UrlDetector.clearTag}：页面 path 上的 {@code #xxx#} 这类标签要去掉再比对。 */
+    /** hiker 的 {@code UrlDetector.clearTag} 认的页面标签（照抄它的表，别多别少）。 */
+    private static final String[] PATH_TAGS = {
+            "#ignoreVideo=true#", "#isVideo=true#", "#ignoreImg=true#",
+            "#immersiveTheme#", "#noRecordHistory#", "#noHistory#", "#noLoading#",
+            "#isMusic=true#", "#ignoreMusic=true#", "#autoPage#", "#pre#", "#noPre#",
+            "#fullTheme#", "#readTheme#", "#gameTheme#", "#noRefresh#", "#background#",
+            "#autoCache#", "#cacheOnly#"
+    };
+
+    /**
+     * hiker 的 {@code UrlDetector.clearTag}：页面 path 上的已知标签逐个去掉再比对。
+     *
+     * <p>必须按「已知标签表逐个删」来实现，不能用 {@code #...#} 通配：期刊的正文页地址是
+     * {@code hiker://page/text#fullTheme#readTheme#}，通配只吃掉第一对（{@code #fullTheme#}），
+     * 剩下 {@code textreadTheme#}，页面表里就再也找不到 {@code text} 这一页了。
+     */
     private static String clearPathTag(String path) {
         if (TextUtils.isEmpty(path)) return path;
-        return path.replaceAll("#[^#]*#", "").trim();
+        String out = path;
+        for (String tag : PATH_TAGS) {
+            int at = out.indexOf(tag);
+            if (at >= 0) out = out.substring(0, at) + out.substring(at + tag.length());
+        }
+        return out.trim();
     }
 
     /**
@@ -395,6 +415,8 @@ public final class HikerEngine {
         rule.setLast_chapter_rule(parentRule.getLast_chapter_rule());
         rule.setCol_type(pageRule.getCol_type());
         rule.setPages(parentRule.getPages());
+        // 同 ruleFromDetail：子页面也是同一条小程序，type 必须继承（阅读通道靠它判定）
+        rule.setType(parentRule.getType());
         if (TextUtils.isEmpty(rule.getCol_type()) || "*".equals(rule.getCol_type())) rule.setCol_type(parentRule.getCol_type());
         // hiker：页面规则自己带 url 参数就用它，其次条目 extra 里的 url，最后才用条目 url 本身
         String pageUrl = paramsMap.get("url");
@@ -458,6 +480,9 @@ public final class HikerEngine {
         rule.setUrl(url);
         rule.setFind_rule(parent.getDetail_find_rule());
         rule.setCol_type(parent.getDetail_col_type());
+        // 派生层要继承 parent 的 type：阅读类（read/cartoon）的正文通道按 type 判，
+        // 派生出来的页面规则丢了 type，宿主就认不出这一层是正文页。
+        rule.setType(parent.getType());
         rule.setUa(parent.getUa());
         rule.setGroup(parent.getGroup());
         rule.setPreRule(parent.getPreRule());
@@ -576,10 +601,26 @@ public final class HikerEngine {
         }
     }
 
-    /** 条目 url 是不是「目录」：hiker://page/… 或带 @rule= 的复合写法。 */
+    /** 条目 url 是不是「目录」（下一层列表），而不是「一部片」。 */
     public static boolean isDirUrl(String url) {
         if (TextUtils.isEmpty(url)) return false;
-        return url.startsWith("hiker://page/") || url.contains("@rule=");
+        if (url.startsWith("hiker://page/")) return true;
+        int at = url.indexOf("@rule=");
+        if (at < 0) return false;
+        String base = url.substring(0, at);
+        String ruleJs = url.substring(at + "@rule=".length());
+        // @rule= 这条脚本自己指向「一个页面」时，它渲染出来的就是一层列表（顺丰 的分类入口就是这样：
+        // hiker://empty##fypage@rule=js:$.require("hiker://page/video")），按目录处理。
+        if (ruleJs.contains("hiker://page/") || ruleJs.contains("fypage")) return true;
+        // 只有一种写法能确定是「用参数进详情」：hiker://empty?<参数>@rule=…
+        // 它没有页面地址，参数就是详情入参（4K影视 的 vod_id / bt 都是），@rule 是详情脚本。
+        if (base.startsWith("hiker://empty?")) {
+            int q = base.indexOf('?');
+            boolean hasQuery = q >= 0 && q + 1 < base.length() && !base.substring(q + 1).trim().isEmpty();
+            if (hasQuery) return false;
+        }
+        // 其余带 @rule= 的一律仍是目录：hiker://empty##http…（去抓这个地址的列表）、普通 http 页面 + @rule=。
+        return true;
     }
 
     /**

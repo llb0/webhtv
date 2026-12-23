@@ -29,7 +29,7 @@ public class BaseLoader {
 
     private volatile OwnerSet owners;
     private final java.util.concurrent.ConcurrentHashMap<String, Spider> catSpiders;
-    private final java.util.Map<String, Spider> hikerSpiders = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.ConcurrentHashMap<String, Spider> hikerSpiders = new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.List<java.util.Set<String>> retiringKeys;
     private final java.util.ArrayDeque<Runnable> pendingClears;
     private boolean clearRunning;
@@ -194,8 +194,16 @@ public class BaseLoader {
         String slot = slot(namespace, key);
         // 猫源站点 type 也是 3，但 api 指向本机 bundle 的 HTTP 路由，得走协议适配而非本地引擎
         if (CatSpider.matches(api)) return catSpiders.computeIfAbsent(slot, k -> new CatSpider(api));
-        // 海阔小程序站点：api 是 hiker://site/<id>，由 hiker-core 跑规则，沿用同一套缓存槽
-        if (HikerSpider.matches(api)) return hikerSpiders.computeIfAbsent(slot, k -> new HikerSpider(key, api));
+        // 海阔小程序站点：api 是 hiker://site/<id>，由 hiker-core 跑规则，沿用同一套缓存槽。
+        // 必须和 js/py/jar 一样在创建时跑 init()：hiker 的宿主桥（规则级 storage、界面回调、
+        // 网页兜底、本地代理、播放回写）都挂在 init 里，缺了它们规则里的 getItem/setItem 会静默失效
+        // （期刊杂志这类靠 storage0 记分类的规则直接取不到列表）。
+        if (HikerSpider.matches(api)) return SpiderInit.load(hikerSpiders, slot, () -> new HikerSpider(key, api),
+                spider -> spider.init(com.fongmi.android.tv.App.get()),
+                error -> {
+                    SpiderDebug.log("HikerSpider", "hiker spider init failed: key=%s api=%s", key, api);
+                    SpiderDebug.log("HikerSpider", error);
+                });
         OwnerSet current = owners;
         if (isPy(api)) return current.py().getSpider(namespace, key, api, ext);
         else if (isJs(api)) return current.js().getSpider(namespace, key, api, ext, jar);
