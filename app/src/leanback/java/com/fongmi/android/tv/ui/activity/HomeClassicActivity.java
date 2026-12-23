@@ -576,6 +576,8 @@ public class HomeClassicActivity extends BaseActivity implements CustomTitleView
             showHikerEntry(getHome());
             return;
         }
+        // 不是海阔源：把 showHikerEntry 封掉的列表焦点还回来。
+        mBinding.recycler.setDescendantFocusability(android.view.ViewGroup.FOCUS_AFTER_DESCENDANTS);
         if (!forceNative && getHome().hasHomePage()) {
             ensureWebView();
         }
@@ -606,6 +608,8 @@ public class HomeClassicActivity extends BaseActivity implements CustomTitleView
         hideWebOverlay();
         applyTvChrome(TV_NORMAL);
         mBinding.recycler.setVisibility(View.VISIBLE);
+        // 同 HomeActivity：空态盖住列表，但底层仍可聚焦，会把焦点吸进看不见的列表里。
+        mBinding.recycler.setDescendantFocusability(android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         mBinding.typeRecycler.setVisibility(View.GONE);
         mResult = Result.empty();
         mHomeResult = Result.empty();

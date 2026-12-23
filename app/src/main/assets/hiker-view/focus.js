@@ -4,12 +4,10 @@
  * 页面本身是普通 HTML，电视上没有鼠标也没有 Tab 键，全靠方向键：这里在 document 上劫持
  * keydown，按几何位置找「那个方向上下一个可聚焦元素」，找不到才让浏览器自己滚一屏。
  *
- * 做法对齐 webhome / nostr.html 那套成熟实现：
- *   - keydown 统一规范化（keyCode 优先，key 兜底），方向/确定/返回/退格全覆盖；
- *   - 候选按「主轴距离 + 交叉轴偏移」打分，主轴 1.25、交叉轴 1.9，取最小；
- *   - 焦点移动后只在必要时 scrollIntoView，且留出上下安全边距，不抖屏；
- *   - 电视上输入框先 readonly（方向键不进输入态），按确定才进入编辑，
- *     Escape/返回 退出编辑——否则遥控一碰输入框就卡死。
+ * 做法：先把可聚焦元素按视觉位置归成行（top 相近即同行），行内按 left 排序，
+ * 方向键只在行内左右移动、在相邻行之间上下移动。不再用「主轴距离 + 交叉轴偏移」的几何打分——
+ * 海阔的页面是横幅、chip 行、三列海报、四列图标混排的，行首根本不对齐，
+ * 任何按矩形距离算出来的「最近项」都会斜着跳（按左跑到左上、按右跑到右下、隔一个跳）。
  */
 (function (global) {
     'use strict';
@@ -72,10 +70,6 @@
         return out;
     }
 
-    function center(rect) {
-        return {x: rect.left + rect.width / 2, y: rect.top + rect.height / 2};
-    }
-
     function current() {
         var active = document.activeElement;
         if (active && active !== document.body && isShown(active)) return active;
@@ -88,48 +82,47 @@
         return el.tagName === 'INPUT' && !el.readOnly;
     }
 
-    /** 主轴距离 + 交叉轴偏移打分；主轴为负（目标在当前元素反方向）直接淘汰。 */
-    function score(from, to, dir) {
-        var a = from.getBoundingClientRect();
-        var b = to.getBoundingClientRect();
-        var ac = center(a);
-        var bc = center(b);
-        var main, cross;
-        if (dir === 'Right') {
-            main = b.left - a.right;
-            cross = Math.abs(ac.y - bc.y);
-            if (bc.x <= ac.x) return -1;
-        } else if (dir === 'Left') {
-            main = a.left - b.right;
-            cross = Math.abs(ac.y - bc.y);
-            if (bc.x >= ac.x) return -1;
-        } else if (dir === 'Down') {
-            main = b.top - a.bottom;
-            cross = Math.abs(ac.x - bc.x);
-            if (bc.y <= ac.y) return -1;
-        } else {
-            main = a.top - b.bottom;
-            cross = Math.abs(ac.x - bc.x);
-            if (bc.y >= ac.y) return -1;
-        }
-        if (main < -4) main = 0;
-        return main * 1.25 + cross * 1.9;
-    }
-
-    function nearest(from, dir) {
+    /**
+     * 把当前可聚焦元素按视觉位置分成行与列。
+     *
+     * <p>以前用的是纯几何打分（主轴距离 + 交叉轴偏移取最小），在混排页面里必然出错：
+     * 海阔的页面是 banner 整宽、chip 一行、海报三列、分类图标四列混着排的，行首位置全不对齐，
+     * 「主轴为负也放行」再叠加交叉轴权重偏高，按左会跳到左上、按右跳到右下，隔一个跳也是这么来的。
+     * 现在先把元素归成行（top 相近即同行），行内按 left 排序，方向键只在行内左右、行间上下。
+     */
+    function layout() {
         var list = focusables();
-        var best = null;
-        var bestScore = Infinity;
+        var rows = [];
         for (var i = 0; i < list.length; i++) {
-            var candidate = list[i];
-            if (candidate === from) continue;
-            var s = score(from, candidate, dir);
-            if (s >= 0 && s < bestScore) {
-                bestScore = s;
-                best = candidate;
+            var el = list[i];
+            var rect = el.getBoundingClientRect();
+            var row = null;
+            for (var r = 0; r < rows.length; r++) {
+                var tolerance = Math.max(8, Math.min(rect.height, rows[r].height) * 0.5);
+                if (Math.abs(rows[r].top - rect.top) <= tolerance) {
+                    row = rows[r];
+                    break;
+                }
+            }
+            if (!row) {
+                row = {top: rect.top, height: rect.height, items: []};
+                rows.push(row);
+            }
+            row.items.push({el: el, left: rect.left, right: rect.right});
+        }
+        rows.sort(function (a, b) {
+            return a.top - b.top;
+        });
+        for (var k = 0; k < rows.length; k++) {
+            rows[k].items.sort(function (a, b) {
+                return a.left - b.left;
+            });
+            for (var m = 0; m < rows[k].items.length; m++) {
+                rows[k].items[m].el.__row = k;
+                rows[k].items[m].el.__col = m;
             }
         }
-        return best;
+        return rows;
     }
 
     function reveal(el) {
@@ -180,24 +173,70 @@
         el.click();
     }
 
-    function move(dir) {
-        var from = current();
-        if (!from) {
-            var list = focusables();
-            if (list.length) focusTo(list[0]);
-            return;
-        }
-        var next = nearest(from, dir);
-        if (next) {
-            focusTo(next);
-            return;
-        }
+    function scrollStep(dir) {
         // 这个方向上没有可聚焦元素：交还给页面滚动一屏，避免「按了没反应」。
         var step = Math.max(120, window.innerHeight * 0.6);
         if (dir === 'Up') window.scrollBy(0, -step);
         else if (dir === 'Down') window.scrollBy(0, step);
         else if (dir === 'Left') window.scrollBy(-step, 0);
         else window.scrollBy(step, 0);
+    }
+
+    function move(dir) {
+        var from = current();
+        var rows = layout();
+        if (!from) {
+            if (rows.length && rows[0].items.length) focusTo(rows[0].items[0].el);
+            return;
+        }
+        var r = -1;
+        var c = -1;
+        for (var i = 0; i < rows.length; i++) {
+            for (var j = 0; j < rows[i].items.length; j++) {
+                if (rows[i].items[j].el === from) {
+                    r = i;
+                    c = j;
+                }
+            }
+        }
+        if (r < 0) {
+            // from 已经不在可聚焦集合里（上一次重绘把它换掉了）：落到第一条，别把焦点留在虚空里。
+            if (rows.length && rows[0].items.length) focusTo(rows[0].items[0].el);
+            return;
+        }
+        if (dir === 'Left' || dir === 'Right') {
+            var step = dir === 'Right' ? 1 : -1;
+            var same = rows[r].items[c + step];
+            if (same) {
+                focusTo(same.el);
+                return;
+            }
+            // 行首/行尾再往外：换到相邻行的另一端，跟海阔的横向列表手感一致。
+            var wrap = rows[r + step];
+            if (wrap && wrap.items.length) {
+                focusTo(wrap.items[step > 0 ? 0 : wrap.items.length - 1].el);
+                return;
+            }
+            scrollStep(dir);
+            return;
+        }
+        var target = rows[r + (dir === 'Down' ? 1 : -1)];
+        if (target && target.items.length) {
+            // 上下只在相邻行里挑「水平位置最接近」的那个，绝不再跨行算斜向距离。
+            var anchor = from.getBoundingClientRect().left;
+            var best = target.items[0];
+            var bestDelta = Math.abs(best.left - anchor);
+            for (var k = 1; k < target.items.length; k++) {
+                var delta = Math.abs(target.items[k].left - anchor);
+                if (delta < bestDelta) {
+                    bestDelta = delta;
+                    best = target.items[k];
+                }
+            }
+            focusTo(best.el);
+            return;
+        }
+        scrollStep(dir);
     }
 
     function onKeyDown(event) {

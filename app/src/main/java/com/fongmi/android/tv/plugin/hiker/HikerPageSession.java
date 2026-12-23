@@ -121,6 +121,9 @@ public class HikerPageSession {
         page.title = rule.getTitle();
         page.rule = rule;
         page.url = com.fongmi.hiker.utils.HttpParser.getFirstPageUrl(rule.getUrl());
+        // 脚本里的 MY_PAGE 取的是规则对象上的页码（HikerEngine.parse → rule.getPage()），
+        // 不写回这里，首页之后翻页读到的还是上一次留下的页码。
+        page.rule.setPage(page.page);
         if (!load(page, false)) return error("规则脚本没有给出页面内容");
         stack.push(page);
         return state();
@@ -135,6 +138,9 @@ public class HikerPageSession {
         int before = page.raw.size();
         int pageNo = page.page + 1;
         String url = CommonParser.parsePageClassUrl(page.rule.getUrl(), pageNo, page.rule);
+        // 关键：页码必须写回规则对象。HikerEngine 注入的 MY_PAGE 来自 rule.getPage()，
+        // 只记在 Page 上脚本读不到——那就是每翻一页都重新返回第一页。
+        page.rule.setPage(pageNo);
         Page next = new Page();
         next.kind = page.kind;
         next.title = page.title;
@@ -156,10 +162,40 @@ public class HikerPageSession {
         // 追加完这一页后，引擎里的表只有刚 load 的那一页，要并回整页，否则点击比对基准是错的。
         syncEngineItems(page);
         JSONArray items = new JSONArray();
-        for (int i = before; i < page.raw.size(); i++) items.put(itemJson(page.raw.get(i), i));
+        int chrome = 0;
+        for (int i = before; i < page.raw.size(); i++) {
+            ArticleList item = page.raw.get(i);
+            if (isPageChrome(item)) {
+                chrome++;
+                continue;
+            }
+            items.put(itemJson(item, i));
+        }
+        if (chrome > 0) {
+            SpiderDebug.log(TAG, "hikerView more 追加时跳过页面骨架 %d 条 site=%s page=%d", chrome, siteId, pageNo);
+        }
         JSONObject result = state();
         put(result, "append", items);
         return result;
+    }
+
+    /**
+     * 翻页追加时要跳过的「页面骨架」条目。
+     *
+     * <p>规则每页都会重新 push 一遍横幅、搜索框、分类/筛选 chip —— 它们是页面的装饰，不是这一页新增的内容。
+     * 全量追加的结果就是翻到第二页时，横幅和搜索框在列表中间又出现一次。
+     *
+     * <p>只影响「下发」：{@code page.raw} 保持原样，条目下标不变，点击仍然按 raw 的下标定位。
+     */
+    private static boolean isPageChrome(ArticleList item) {
+        if (item == null) return true;
+        String col = item.getType() == null ? "" : item.getType().trim();
+        String lower = col.toLowerCase();
+        if ("scroll_button".equals(lower) || "input".equals(lower)
+                || "blank_block".equals(lower) || "line".equals(lower)) return true;
+        if (lower.contains("carousel")) return true;
+        if (lower.startsWith("pic_1_card") || lower.startsWith("pic_1_full")) return true;
+        return false;
     }
 
     /** 返回上一页；栈空了返回 {@code back=true}，由界面决定退出。 */
@@ -205,6 +241,8 @@ public class HikerPageSession {
         again.page = page.page;
         // 搜索结果页重算还是搜索结果：漏掉这个标记就会按首页脚本重跑，把结果页换成首页。
         again.search = page.search;
+        // 重算的是「当前这一页」，MY_PAGE 必须还是它，否则翻到第 3 页再刷新会退回第 1 页。
+        again.rule.setPage(again.page);
         if (!load(again, false)) return error("规则脚本没有给出页面内容");
         stack.pop();
         stack.push(again);
@@ -226,6 +264,10 @@ public class HikerPageSession {
         String url = item.getUrl() == null ? "" : item.getUrl().trim();
         String col = item.getType() == null ? "" : item.getType();
         String before = signatureOf(page.raw);
+        // 脚本里 refreshPage() 的语义是「重算本页」：它只把状态写进变量，本条目的数据一个字都没改，
+        // 光比对条目表永远看不出变化。海阔收到这个调用就重跑页面脚本，宿主也必须跟着重跑 —
+        // 否则表现就是「点了没反应，点右上角刷新才有新页面」。
+        int refreshBefore = com.fongmi.hiker.service.parser.JSEngine.getInstance().refreshPageCount();
         JSONObject result;
         if ("input".equals(col) || "icon_1_search".equals(col)) {
             // input 的 url 是「拿到输入后要执行的脚本」，输入值就是脚本里 input 变量的值。
@@ -235,6 +277,12 @@ public class HikerPageSession {
             result = route(resolved, page, item, 1, index);
         } else {
             result = route(url, page, item, 0, index);
+        }
+        // 页面已经被这次点击推到新一层（进了详情/目录）就不该再重算旧页。
+        if (stack.peek() == page
+                && com.fongmi.hiker.service.parser.JSEngine.getInstance().refreshPageCount() != refreshBefore) {
+            SpiderDebug.log(TAG, "hikerView 点击脚本调用 refreshPage，重算本页 site=%s index=%d", siteId, index);
+            return refresh();
         }
         return republishIfChanged(page, before, result);
     }
@@ -681,11 +729,17 @@ public class HikerPageSession {
         return lower.startsWith("http") && com.fongmi.android.tv.utils.Sniffer.isVideoFormat(lower);
     }
 
+    /**
+     * 一页内容的指纹，用来判断「第 N 页和已加载的某一页是不是同一批东西」。
+     *
+     * <p>只比标题：条目 url 里常带页码、时间戳、签名参数，拿 url 一起比会让同一批内容
+     * 在每页都算出不同指纹，重复页就被当成新页追加进来——表现就是「翻页翻出来的还是这一页」。
+     */
     private static String signatureOf(List<ArticleList> items) {
         StringBuilder sb = new StringBuilder();
         for (ArticleList item : items) {
             if (item == null) continue;
-            sb.append(item.getTitle()).append('|').append(item.getUrl()).append('\n');
+            sb.append(item.getTitle()).append('\n');
         }
         return items.size() + ":" + Integer.toHexString(sb.toString().hashCode());
     }

@@ -1071,6 +1071,8 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
             showHikerEntry(getHome());
             return;
         }
+        // 不是海阔源：把 showHikerEntry 封掉的列表焦点还回来，否则整页方向键都动不了。
+        mBinding.recycler.setDescendantFocusability(android.view.ViewGroup.FOCUS_AFTER_DESCENDANTS);
         if (!forceNative && WebHomeTarget.canLoad(getHome())) {
             ensureWebView();
         }
@@ -1116,6 +1118,9 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         hideWebOverlay();
         applyTvChrome(TV_NORMAL);
         mBinding.recycler.setVisibility(View.VISIBLE);
+        // 空态是盖在列表上的一层，底下的功能行/历史行仍然可聚焦：方向键一按焦点就钻进去，
+        // 屏幕上没有焦点框、也退不回按钮，用户只能刷新或重启。空态期间把底层焦点整块封住。
+        mBinding.recycler.setDescendantFocusability(android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         mBinding.typeRecycler.setVisibility(View.GONE);
         mResult = Result.empty();
         mHomeResult = Result.empty();

@@ -26,6 +26,7 @@ import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.bean.Class;
 import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.plugin.hiker.HikerSpider;
+import com.fongmi.android.tv.plugin.hiker.HikerViewEntry;
 import com.fongmi.android.tv.setting.SiteViewSetting;
 import com.fongmi.android.tv.theme.WebHtvAlertDialogBuilder;
 import com.fongmi.android.tv.utils.Notify;
@@ -73,9 +74,15 @@ public final class SiteViewDialog {
             if (holder[0] != null) holder[0].dismiss();
             show(activity, siteKey, categories, onChanged);
         };
+        // 用户明确点了「海阔视图」这一档：这就是「我要进海阔视图」的意思，直接开。
+        // 只写进配置的话，首页那边还停在入口空态上（它按 key 记过「已自动进过」），点了毫无反应。
+        Runnable openHiker = () -> {
+            if (holder[0] != null) holder[0].dismiss();
+            HikerViewEntry.open(activity, siteKey);
+        };
         holder[0] = new WebHtvAlertDialogBuilder(activity, R.style.Theme_WebHTV_Dialog)
                 .setCustomTitle(buildTitle(activity))
-                .setView(wrapScrollable(activity, buildBody(activity, siteKey, categories, onChanged, refresh)))
+                .setView(wrapScrollable(activity, buildBody(activity, siteKey, categories, onChanged, refresh, openHiker)))
                 .setNegativeButton(R.string.dialog_negative, null)
                 .show();
         LightDialog.apply(holder[0]);
@@ -147,7 +154,7 @@ public final class SiteViewDialog {
     }
 
     private static View buildBody(Activity activity, String siteKey, @Nullable List<Class> categories,
-                                  Runnable onChanged, Runnable refresh) {
+                                  Runnable onChanged, Runnable refresh, Runnable openHiker) {
         Context themed = new ContextThemeWrapper(activity, R.style.Theme_WebHTV_Dialog);
         int choice = SiteViewSetting.get(siteKey);
         boolean hiker = choice == SiteViewSetting.HIKER;
@@ -156,7 +163,7 @@ public final class SiteViewDialog {
         LinearLayout body = new LinearLayout(themed);
         body.setOrientation(LinearLayout.VERTICAL);
         body.addView(section(activity, themed, R.string.site_view_default));
-        body.addView(defaultList(activity, themed, siteKey, onChanged, refresh));
+        body.addView(defaultList(activity, themed, siteKey, onChanged, refresh, openHiker));
 
         List<Class> classes = classesOf(siteKey, categories);
         body.addView(section(activity, themed, R.string.site_view_by_category));
@@ -195,7 +202,7 @@ public final class SiteViewDialog {
     }
 
     private static ListView defaultList(Activity activity, Context themed, String siteKey,
-                                        Runnable onChanged, Runnable refresh) {
+                                        Runnable onChanged, Runnable refresh, Runnable openHiker) {
         String[] labels = defaultLabels(activity, siteKey);
         ListView list = newList(themed, labels);
         list.setItemChecked(SiteViewSetting.get(siteKey), true);
@@ -211,6 +218,11 @@ public final class SiteViewDialog {
             }
             SiteViewSetting.put(siteKey, position);
             if (onChanged != null) onChanged.run();
+            if (position == SiteViewSetting.HIKER) {
+                // 选了「海阔视图」就直接进去：这一档不是一种排版偏好，而是「用海阔视图打开这个源」。
+                openHiker.run();
+                return;
+            }
             refresh.run();
         });
         sizeToRows(list, Integer.MAX_VALUE);

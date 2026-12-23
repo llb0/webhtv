@@ -169,9 +169,10 @@ public class HikerSpider extends Spider {
                 // col_type=scroll_button、url 是 @lazyRule= 的点击脚本，点一下写 MY_VAR 再 refreshPage，
                 // 列表数据在同一张页面里重算（海阔的「动态分类」就是这个模型）。
                 // 这类控件以前跟正片一起塞进列表，页面上就成了「分类名 / 筛选词当视频」。
-                List<ArticleList> controls = controls(items);
+                // 分类/筛选都从原始条目里按行切：分组靠 blank_block，组名靠行首的不可点项，
+                // 所以这里必须把未过滤的 items 交进去（控件、组名、选中项都在里面）。
                 List<ArticleList> contents = contents(items);
-                JSONArray cateClasses = cateClasses(controls);
+                JSONArray cateClasses = cateClasses(items);
                 if (cateClasses.length() > 0) {
                     classes = cateClasses;
                     filters = dynFilters(items, cateClasses);
@@ -1647,22 +1648,67 @@ public class HikerSpider extends Spider {
     }
 
     /**
-     * 控件条目：{@code col_type=scroll_button} 且 url 是 {@code @lazyRule=} 点击脚本的条目。
+     * 把控件按 {@code blank_block} 切成视觉上的行。
      *
-     * <p>海阔的「动态分类」就是在页面脚本里 push 这种按钮（一二级分类、折叠、筛选都在里面），
-     * 点击时执行脚本写 MY_VAR 再 refreshPage，列表数据在同一张页面里重算。宿主没有「一页多渲染」，
-     * 所以要把它们拆出来分别接到分类栏 / 筛选条上。
+     * <p>规则就是用它分行的（每组控件后面 push 一个 blank_block），所以行是规则自己给的边界，
+     * 不需要猜。分行的意义在于：同一行里才存在「组名 + 选项」的关系，
+     * 跨行套用会把上一行的组名安到下一行的分类头上。
      */
-    private List<ArticleList> controls(List<ArticleList> items) {
-        List<ArticleList> out = new ArrayList<>();
-        if (items == null) return out;
+    private List<List<ArticleList>> controlRows(List<ArticleList> items) {
+        List<List<ArticleList>> rows = new ArrayList<>();
+        if (items == null) return rows;
+        List<ArticleList> row = new ArrayList<>();
         for (ArticleList item : items) {
-            if (item == null || TextUtils.isEmpty(item.getUrl())) continue;
-            if (!"scroll_button".equals(item.getType())) continue;
-            if (!item.getUrl().contains("@lazyRule=")) continue;
-            out.add(item);
+            if (item == null) continue;
+            String col = item.getType() == null ? "" : item.getType();
+            if ("blank_block".equals(col)) {
+                if (!row.isEmpty()) {
+                    rows.add(row);
+                    row = new ArrayList<>();
+                }
+                continue;
+            }
+            if (!"scroll_button".equals(col)) {
+                // 内容条目也是行边界：导航行后面紧跟的是一排海报，中间没有 blank_block，
+                // 不断开就会把「导航 + 第一组筛选」并成一行，组名和分类全部错位。
+                if (!row.isEmpty()) {
+                    rows.add(row);
+                    row = new ArrayList<>();
+                }
+                continue;
+            }
+            if (TextUtils.isEmpty(item.getUrl())) continue;
+            row.add(item);
         }
-        return out;
+        if (!row.isEmpty()) rows.add(row);
+        return rows;
+    }
+
+    /** 这个控件点下去会不会真的执行脚本。选中态 chip 与组名都是 {@code hiker://empty}，点了不办事。 */
+    private boolean isClickableControl(ArticleList item) {
+        if (item == null) return false;
+        String url = item.getUrl() == null ? "" : item.getUrl();
+        return url.contains("@lazyRule=") || url.contains("@rule=");
+    }
+
+    /**
+     * 行内第 {@code index} 项是不是「这一组筛选的名字」。
+     *
+     * <p>判据只看结构，不看具体字样：它自己不可点（组名从不带点击脚本），标题短，
+     * 且**它后面还有可点的选项** —— 组名之后必然跟着若干 chip。这样既不会把当前选中的分类
+     * 误当组名（分类后面跟着的是别的分类，但它们前面没有这样一个孤立项），
+     * 也不需要维护「类型/地区/年份」这类字样白名单。
+     */
+    private boolean isGroupNameAt(List<ArticleList> row, int index) {
+        if (row == null || index < 0 || index >= row.size()) return false;
+        ArticleList item = row.get(index);
+        if (isClickableControl(item)) return false;
+        String title = cleanTitle(item.getTitle());
+        if (TextUtils.isEmpty(title) || title.length() > 8) return false;
+        for (int i = index + 1; i < row.size(); i++) {
+            if (isClickableControl(row.get(i))) return true;
+        }
+        return false;
     }
 
     /** 内容条目：去掉控件和排版占位（分隔块/分隔线/加载中/分页提示/搜索框），剩下的才可能是正片或目录。 */
@@ -1798,18 +1844,47 @@ public class HikerSpider extends Spider {
         return false;
     }
 
-    /** 分类控件 → 宿主分类栏；折叠/展开按钮和筛选按钮不占分类位。 */
-    private JSONArray cateClasses(List<ArticleList> controls) throws Exception {
+    /**
+     * 这一行是不是「筛选组」的形状：行首是一个不可点的短标题（组名），其后跟着可点的选项。
+     *
+     * <p>依赖的是排版结构而不是字样：规则写筛选永远是 {@code UI.tag(组名) + 若干 chip + blank_block}，
+     * 组名自己不带你击脚本；分类行的行首是分类 chip（可点，除非它正好是当前选中项——
+     * 那种情况由「分类只取第一行合格行」兜住，见 {@link #cateClasses}）。
+     */
+    private boolean hasFilterGroupShape(List<ArticleList> row) {
+        if (row == null || row.isEmpty()) return false;
+        if (isClickableControl(row.get(0))) return false;
+        String title = cleanTitle(row.get(0).getTitle());
+        if (TextUtils.isEmpty(title)) return false;
+        for (int i = 1; i < row.size(); i++) {
+            if (isClickableControl(row.get(i))) return true;
+        }
+        return false;
+    }
+
+    /**
+     * 分类控件 → 宿主分类栏。
+     *
+     * <p>只取**第一行合格的分类行**：海阔的页面是「先一行导航、后若干行筛选」，
+     * 屏幕上的分类栏也只能容一行。以前把所有 scroll_button 一股脑塞进来，
+     * 筛选组的组名和选项全被当成分类，分类栏就成了「电影/综艺/…/内地/香港/…/2026/…/最热」。
+     */
+    private JSONArray cateClasses(List<ArticleList> items) throws Exception {
         JSONArray result = new JSONArray();
-        for (ArticleList item : controls) {
-            String url = item.getUrl();
-            if (isFoldClick(url) || isFilterClick(url)) continue;
-            String title = cleanTitle(item.getTitle());
-            if (TextUtils.isEmpty(title)) continue;
-            JSONObject c = new JSONObject();
-            c.put("type_id", CATE_ID + encode("", title, url, null, null, null));
-            c.put("type_name", title);
-            result.put(c);
+        for (List<ArticleList> row : controlRows(items)) {
+            if (hasFilterGroupShape(row)) continue;
+            for (ArticleList item : row) {
+                String url = item.getUrl();
+                if (isFoldClick(url) || isFilterClick(url)) continue;
+                String title = cleanTitle(item.getTitle());
+                if (TextUtils.isEmpty(title)) continue;
+                JSONObject c = new JSONObject();
+                c.put("type_id", CATE_ID + encode("", title, url, null, null, null));
+                c.put("type_name", title);
+                result.put(c);
+            }
+            // 分类栏只放一行：后面的行要么是筛选组，要么是第二排导航，塞进分类栏只会挤出真正的入口。
+            if (result.length() > 0) break;
         }
         return result;
     }
@@ -1863,31 +1938,34 @@ public class HikerSpider extends Spider {
             value.put("v", url);
             values.put(value);
         }
-        // ② 脚本自己管的筛选：每个 chip 的脚本参数就是「选中后整份筛选状态」。
-        //    分组名不用猜页面上的标签条——状态 JSON 里「值等于这个 chip 标题」的那个键
-        //    就是这一票在改哪个维度（type/area/year/sort…），同一个维度自然归成一组。
-        String label = "";
-        for (ArticleList item : items) {
-            String title = cleanTitle(item.getTitle());
-            String url = item.getUrl() == null ? "" : item.getUrl().trim();
-            if (TextUtils.isEmpty(title)) continue;
-            JSONObject state = chipStateOf(url);
-            if (state == null) {
-                // 分组名候选：没有点击地址（或只有 hiker://empty 空壳）的短标题条目
-                if (!url.contains("@lazyRule=") && !url.contains("@rule=") && title.length() <= 6) label = title;
-                continue;
+        // ② 脚本自己管的筛选：按 blank_block 分行，行首那个不可点的短标题就是这一组的组名。
+        //    以前靠「没有点击地址的短标题」顺手记一个 label，但那要求 chip 先被 controls() 收进来，
+        //    而 controls() 当时只认 @lazyRule=，组名（hiker://empty）和选中态全被扔掉，于是 filters 恒为 0。
+        for (List<ArticleList> row : controlRows(items)) {
+            if (!hasFilterGroupShape(row)) continue;
+            String label = cleanTitle(row.get(0).getTitle());
+            if (TextUtils.isEmpty(label)) continue;
+            for (int i = 1; i < row.size(); i++) {
+                ArticleList item = row.get(i);
+                String url = item.getUrl() == null ? "" : item.getUrl().trim();
+                if (isFoldClick(url)) continue;
+                String title = cleanTitle(item.getTitle());
+                if (TextUtils.isEmpty(title)) continue;
+                JSONObject state = chipStateOf(url);
+                String name = chipDimension(state, title, label);
+                if (TextUtils.isEmpty(name)) name = label;
+                JSONArray values = groups.get(name);
+                if (values == null) {
+                    values = new JSONArray();
+                    groups.put(name, values);
+                }
+                // 选中项（url 是 hiker://empty）也要留下来：宿主筛选条靠它显示当前值，
+                // 少了这一项，进页面时每个分组都是空的，看着像「筛选没了」。
+                JSONObject value = new JSONObject();
+                value.put("n", title);
+                value.put("v", url);
+                values.put(value);
             }
-            String name = chipDimension(state, title, label);
-            if (TextUtils.isEmpty(name)) name = "筛选";
-            JSONArray values = groups.get(name);
-            if (values == null) {
-                values = new JSONArray();
-                groups.put(name, values);
-            }
-            JSONObject value = new JSONObject();
-            value.put("n", title);
-            value.put("v", url);
-            values.put(value);
         }
         JSONArray filters = new JSONArray();
         for (java.util.Map.Entry<String, JSONArray> entry : groups.entrySet()) {

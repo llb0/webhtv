@@ -266,7 +266,9 @@
 
     function pic(url, shape, alt) {
         if (!url) return '<div class="pic ' + shape + '"></div>';
-        return '<div class="pic ' + shape + '"><img loading="lazy" referrerpolicy="no-referrer" src="' + esc(url) + '" alt="' + esc(alt || '') + '"></div>';
+        // 不再写 referrerpolicy="no-referrer"：规则站的图大多校验 Referer，
+        // 主动摘掉来源只会让防盗链站点一律空白。请求头由宿主在 shouldInterceptRequest 里代发补齐。
+        return '<div class="pic ' + shape + '"><img loading="lazy" src="' + esc(url) + '" alt="' + esc(alt || '') + '"></div>';
     }
 
     function titleOf(item) {

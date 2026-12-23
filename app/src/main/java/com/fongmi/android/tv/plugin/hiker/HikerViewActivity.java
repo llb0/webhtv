@@ -72,6 +72,8 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
             return value == null ? 0 : value.length;
         }
     };
+    /** 图片的真实 Content-Type：交给 WebView 时按它回，别拿 URL 后缀猜。 */
+    private final LruCache<String, String> imageMimes = new LruCache<String, String>(2048);
 
     private WebView web;
     private TextView hint;
@@ -97,6 +99,13 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
         ruleUa = ruleUa();
         setContentView(build());
         setupWeb();
+        // Android 13 起，清单里开了 enableOnBackInvokedCallback 的 Activity 走 OnBackInvokedDispatcher，
+        // 系统的返回手势/返回键不再调 onBackPressed。只写在 onBackPressed 里的话，这台机器上
+        // 「逐层退回上一页」等于不存在——返回手势直接把整个视图关掉。
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::backStep);
+        }
     }
 
     /** 当前是不是系统/宿主的深色模式：海阔视界自己跟随它，海阔视图也要跟着走。 */
@@ -255,17 +264,32 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
     private WebResourceResponse intercept(WebResourceRequest request) {
         try {
             if (request == null || !"GET".equalsIgnoreCase(request.getMethod())) return null;
+            // 主框架是 assets 里的页面本体，放行。
+            if (request.isForMainFrame()) return null;
             String url = request.getUrl() == null ? "" : request.getUrl().toString();
             if (!url.startsWith("http")) return null;
-            String accept = request.getRequestHeaders() == null ? "" : request.getRequestHeaders().get("Accept");
-            if (accept == null || !accept.contains("image/")) return null;
+            // 页面里走 http 的子资源只有站点图片（脚本与样式都在 assets 本地）。
+            // 不能再死盯 Accept 含 image/：部分 WebView 不把 Accept 透到这个回调里，
+            // accept 为 null 就整批放行给 WebView 自己请求，没有 Referer，防盗链站点一律空白。
+            String accept = request.getRequestHeaders() == null ? null : request.getRequestHeaders().get("Accept");
+            if (accept != null && !accept.isEmpty() && !accept.contains("image/") && !accept.contains("*/*")) return null;
             byte[] data = images.get(url);
+            String mime = imageMimes.get(url);
             if (data == null) {
-                data = fetch(url);
+                String[] type = new String[1];
+                data = fetch(url, type);
                 if (data == null || data.length == 0) return null;
+                mime = type[0] == null ? "" : type[0];
+                // 拿回来的不是图片就交回 WebView：宁可让它自己再发一次，也不要喂错 MIME。
+                if (!mime.startsWith("image/")) {
+                    SpiderDebug.log(TAG, "hikerView 图片拦截跳过非图片 mime=%s url=%s", mime, url);
+                    return null;
+                }
                 images.put(url, data);
+                imageMimes.put(url, mime);
             }
-            WebResourceResponse response = new WebResourceResponse(mimeOf(url), "utf-8", new ByteArrayInputStream(data));
+            WebResourceResponse response = new WebResourceResponse(
+                    TextUtils.isEmpty(mime) ? mimeOf(url) : mime, null, new ByteArrayInputStream(data));
             Map<String, String> headers = new LinkedHashMap<>();
             headers.put("Cache-Control", "max-age=86400");
             response.setResponseHeaders(headers);
@@ -276,7 +300,12 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
         }
     }
 
-    private byte[] fetch(String url) {
+    /**
+     * 代取图片：补规则 UA 与 Referer。
+     *
+     * @param mimeOut 出参，回填服务端给的 Content-Type（已去掉 charset 后缀、转小写）
+     */
+    private byte[] fetch(String url, String[] mimeOut) {
         Request.Builder builder = new Request.Builder()
                 .url(url)
                 .header("User-Agent", TextUtils.isEmpty(ruleUa) ? "Mozilla/5.0" : ruleUa);
@@ -290,6 +319,12 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
         if (TextUtils.isEmpty(mediaHeaders.get("Referer"))) builder.header("Referer", refererOf(url));
         Request request = builder.build();
         try (Response response = HTTP.newCall(request).execute()) {
+            if (mimeOut != null && mimeOut.length > 0) {
+                String type = response.header("Content-Type", "");
+                int semi = type.indexOf(';');
+                if (semi > 0) type = type.substring(0, semi);
+                mimeOut[0] = type.trim().toLowerCase();
+            }
             ResponseBody body = response.body();
             return body == null ? null : body.bytes();
         } catch (Throwable e) {
@@ -370,6 +405,12 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
 
     @Override
     public void onBackPressed() {
+        // 低于 Android 13 走这条；13 及以上由 onCreate 里注册的 OnBackInvokedCallback 调 backStep()。
+        backStep();
+    }
+
+    /** 返回动作本体：先让页面栈退一层，栈空了才退出视图。手势返回与返回键共用这一份。 */
+    private void backStep() {
         if (session == null) {
             finish();
             return;
