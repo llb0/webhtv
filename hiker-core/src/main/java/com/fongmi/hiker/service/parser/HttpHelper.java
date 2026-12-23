@@ -77,6 +77,39 @@ public class HttpHelper {
         return fetch(url, options);
     }
 
+    @SuppressWarnings("unchecked")
+    /**
+     * 把链接后缀（方法/编码/头表）并进这次请求的选项里。
+     *
+     * <p>优先级按海阔的取法：链接里显式写的头（{@code ;{User-Agent@…}}）盖过调用方给的默认头，
+     * 但调用方明确给的 {@code method}/{@code body} 不被后缀改写——{@code fetch(url, {method:'POST'})}
+     * 是 JS 里主动指定的，语义比地址后缀更强；相反，后缀写 post 时 query 要搬到 body 里。
+     */
+    private static Map<String, Object> mergeOptions(Map<String, Object> op, com.fongmi.hiker.utils.LinkOptions link) {
+        Map<String, Object> merged = op == null ? new HashMap<String, Object>() : new HashMap<String, Object>(op);
+        Map<String, String> headers = new LinkedHashMap<>();
+        Object existing = merged.containsKey("headers") ? merged.get("headers") : merged.get("header");
+        if (existing instanceof Map) {
+            for (Map.Entry<?, ?> entry : ((Map<?, ?>) existing).entrySet()) {
+                if (entry.getKey() == null || entry.getValue() == null) continue;
+                headers.put(String.valueOf(entry.getKey()), String.valueOf(entry.getValue()));
+            }
+        }
+        headers.putAll(link.headers);
+        if (!headers.isEmpty()) {
+            merged.put("headers", headers);
+            merged.remove("header");
+        }
+        if (link.isPost() && !merged.containsKey("body")) {
+            merged.put("method", "POST");
+            if (!isEmpty(link.body)) merged.put("body", link.body);
+        } else if (link.method != null && !merged.containsKey("method")) {
+            merged.put("method", link.method);
+        }
+        if (link.charset != null && !merged.containsKey("charset")) merged.put("charset", link.charset);
+        return merged;
+    }
+
     public static String fetch(String url, Map<String, Object> op) {
         return fetch(url, op, null, (path, toHex) -> false);
     }
@@ -127,6 +160,19 @@ public class HttpHelper {
 
     public static String fetch(String url, Map<String, Object> op, HeadersInterceptor headersInterceptor, RuleFetchDelegate ruleFetchDelegate) {
         if (isEmpty(url)) return "";
+        // 链接后缀：http://x/a?b=1;POST;gbk;{User-Agent@…}
+        // 方法、编码、头表都要真的生效，不能当成地址的一部分发出去（见 LinkOptions 说明）。
+        com.fongmi.hiker.utils.LinkOptions link = com.fongmi.hiker.utils.LinkOptions.parse(url);
+        if (link.hasOptions) {
+            url = link.url;
+            op = mergeOptions(op, link);
+        } else if (url.indexOf('{') < 0) {
+            // 没有后缀时也要还原冲突字符：手册的例子就是
+            // http://qxkkk.cn/movie.php?m=/fyclass/list.php？？rank=fyyear&page=fypage
+            // —— 参数值里要带一个真问号，只能写成全角「？？」。海阔在 HttpParser.get 里统一还原。
+            // 带 { … } 的不动：那是头表，头表内部的分号由 getHeaders 自己还原。
+            url = com.fongmi.hiker.utils.StringUtil.decodeConflictStr(url);
+        }
         throttle(url);
         long start = System.currentTimeMillis();
         try {
@@ -189,6 +235,12 @@ public class HttpHelper {
             }
 
             String contentType = headerMap == null ? null : firstNotEmpty(headerMap.get("content-type"), headerMap.get("Content-Type"), headerMap.get("Content-type"));
+            if (isEmpty(charset) && op != null) {
+                // 链接后缀里的编码段（…;get;gbk;{…}）。content-type 没写 charset 的站点全靠它，
+                // 少了这一段 GBK 页面会被当成 UTF-8 解出满屏乱码，DOM 规则再准也取不到东西。
+                Object cs = op.get("charset");
+                if (cs instanceof String) charset = (String) cs;
+            }
             Request.Builder builder = new Request.Builder().url(fixUrl(url));
             Headers.Builder hb = new Headers.Builder();
             if (headerMap != null) {
@@ -280,16 +332,18 @@ public class HttpHelper {
             return RequestBody.create(body.getBytes(cs == null ? StandardCharsets.UTF_8 : cs), MediaType.parse("application/json;charset=utf-8"));
         }
         // 表单：a=1&b=2
+        // 编码按链接后缀/接口给的 charset（GBK 站点的中文参数得用 GBK 转义），没给才用 UTF-8。
+        Charset form = cs == null ? StandardCharsets.UTF_8 : cs;
         StringBuilder sb = new StringBuilder();
-        for (String form : body.split("&")) {
-            int split = form.indexOf('=');
+        for (String form1 : body.split("&")) {
+            int split = form1.indexOf('=');
             if (split <= 0) continue;
             if (sb.length() > 0) sb.append('&');
-            sb.append(URLEncoder.encode(form.substring(0, split), StandardCharsets.UTF_8));
+            sb.append(URLEncoder.encode(form1.substring(0, split), form));
             sb.append('=');
-            sb.append(URLEncoder.encode(form.substring(split + 1), StandardCharsets.UTF_8));
+            sb.append(URLEncoder.encode(form1.substring(split + 1), form));
         }
-        return RequestBody.create(sb.toString().getBytes(StandardCharsets.UTF_8), MediaType.parse("application/x-www-form-urlencoded"));
+        return RequestBody.create(sb.toString().getBytes(form), MediaType.parse("application/x-www-form-urlencoded"));
     }
 
     private static String decode(byte[] bytes, String charset) {

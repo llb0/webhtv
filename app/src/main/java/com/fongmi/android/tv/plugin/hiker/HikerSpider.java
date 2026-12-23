@@ -35,6 +35,20 @@ public class HikerSpider extends Spider {
     private static final String DIR_ID = "hiker://dir?";
     /** 末层条目（可播放/进详情）的 vod_id 前缀，解码后是 {n:标题,u:地址}。 */
     private static final String VOD_ID = "hiker://vod?";
+    /**
+     * 阅读条目（正文页）的 vod_id 前缀，解码后是 {n:标题,u:页面地址,p:extra}。
+     *
+     * <p>海阔的阅读类规则末层不是播放地址而是正文（rich_text），正文又只在「跑那一页脚本」之后才有，
+     * 所以条目里只带页面地址与 extra，等真正「播放」时再跑一次取正文（见 {@link #readText}）。
+     */
+    private static final String TEXT_ID = "hiker://text?";
+    /** 阅读线路名：一篇文章就是这一条线，不叫「线路1」这种技术名。 */
+    private static final String READ_LINE = "阅读";
+    /**
+     * 正文最短长度。目录页上也有 rich_text（期刊用 {@code '目录'.big().bold()} 做标题），
+     * 只按 col_type 判会把「目录」两个字当正文；正文一律按长度门槛认，短的都是排版标题。
+     */
+    private static final int READ_MIN_CHARS = 200;
     /** 脚本生成的分类（动态分类）条目：解码后是 {n:标题,u:点击脚本}，点它=跑脚本再重算首页。 */
     private static final String CATE_ID = "hiker://cate?";
     /** 动态筛选的 extend key 前缀（后面接脚本里的 json.type）。 */
@@ -209,6 +223,25 @@ public class HikerSpider extends Spider {
             String extra = payload == null ? "" : payload.optString("p");
             String detailRule = payload == null ? "" : payload.optString("r");
             String detailCol = payload == null ? "" : payload.optString("c");
+            // 条目 url 自带的 @rule= 就是「这条内容用哪条规则解析」。只在「hiker://empty?<参数>」这种
+            // 没有页面地址、参数即详情入参的写法上把它当详情规则：剥出来交给详情链路跑，
+            // 地址只留参数部分给规则取 MY_URL。其它形态（hiker://empty##http…、http…@rule=）是目录，
+            // 走不到这里，也不在这里改判层级。
+            if (TextUtils.isEmpty(detailRule) && url != null && url.startsWith("hiker://empty?")
+                    && url.contains("@rule=")) {
+                int at = url.indexOf("@rule=");
+                String js = url.substring(at + "@rule=".length()).trim();
+                if (js.startsWith(".js:")) js = js.substring(4);
+                else if (js.startsWith("js:")) js = js.substring(3);
+                if (!TextUtils.isEmpty(js)) {
+                    detailRule = js;
+                    url = url.substring(0, at);
+                    // 去掉 #immersiveTheme# 这类宿主标记，参数里的 # 都是 encodeURIComponent 过的，不受影响
+                    int hash = url.indexOf('#');
+                    if (hash > 0) url = url.substring(0, hash);
+                    SpiderDebug.log(TAG, "详情条目自带 @rule，按详情规则处理 name=%s url=%s", name, url);
+                }
+            }
             // 条目 url 可能是「伪地址」：https://站点/@lazyRule=.js:(…)()。海阔点这种条目时先执行脚本
             // （常是 putVar 写状态变量），返回值多数只是 toast 提示，真正的详情页由详情规则按状态变量
             // 自己决定（FoFo 这类规则就是 if(tgt)path=tgt）。宿主若不先执行，脚本状态是空的，
@@ -231,7 +264,13 @@ public class HikerSpider extends Spider {
                 }
             }
             List<PlayListParser.Line> lines = new ArrayList<>();
-            if (!TextUtils.isEmpty(detailRule)) {
+            if (id.startsWith(TEXT_ID)) {
+                // 阅读条目：正文要等「播放」时再跑那一页脚本取（这里只给一条「阅读」线路、一集）。
+                PlayListParser.Line readLine = PlayListParser.newLine(READ_LINE,
+                        java.util.Collections.singletonList(PlayListParser.newEpisode(
+                                TextUtils.isEmpty(name) ? "正文" : name, id)));
+                if (readLine != null) lines.add(readLine);
+            } else if (!TextUtils.isEmpty(detailRule)) {
                 ArticleListRule parent = rule();
                 ArticleListRule next = HikerEngine.ruleFromDetail(parent, url, extra);
                 if (next == null) {
@@ -257,7 +296,18 @@ public class HikerSpider extends Spider {
                     engine.beginSourceReuse();
                     try {
                         items = run(next, pageUrl);
-                        lines.addAll(detailLines(next, pageUrl, items));
+                        // 阅读类：详情层直接就是正文（小说这种一页到底）时，别再去找剧集/网页兜底，
+                        // 给一条「阅读」线路，点它就是这篇正文。
+                        String article = isReadRule(next) ? articleText(items) : "";
+                        if (!TextUtils.isEmpty(article)) {
+                            PlayListParser.Line readLine = PlayListParser.newLine(READ_LINE,
+                                    java.util.Collections.singletonList(PlayListParser.newEpisode(name,
+                                            textIdOf(name, pageUrl, extra, payload == null ? "" : payload.optString("pic")))));
+                            if (readLine != null) lines.add(readLine);
+                            SpiderDebug.log(TAG, "detail 正文页 name=%s len=%d，按阅读线路交付", name, article.length());
+                        } else {
+                            lines.addAll(detailLines(next, pageUrl, items));
+                        }
                     } finally {
                         engine.endSourceReuse();
                     }
@@ -541,22 +591,57 @@ public class HikerSpider extends Spider {
         }
     }
 
-    /** 关键词占位符替换：** / %% → 编码后的关键词，fypage 固定第一页。 */
+    /**
+     * 关键词占位符替换：** / %% → 编码后的关键词，fypage 固定第一页。
+     *
+     * <p>编码方式按海阔 {@code HttpParser.parseSearchUrl} 的取法：链接后缀里的编码段（{@code ;get;gbk}、
+     * {@code ;POST;gbk}）决定关键词用什么编码。GET 时用该编码百分号转义（GBK 站点按 UTF-8 编码会搜不到东西）；
+     * POST 时关键词进 body，由请求层按同一编码做表单编码，这里保持原样。
+     */
     private String searchUrl(String template, String key) {
+        String text = template == null ? "" : template;
+        com.fongmi.hiker.utils.LinkOptions options = com.fongmi.hiker.utils.LinkOptions.parse(text);
+        String charset = options.charset;
         String enc;
-        try {
-            enc = java.net.URLEncoder.encode(key == null ? "" : key, "UTF-8").replace("+", "%20");
-        } catch (Throwable e) {
+        boolean utf8 = TextUtils.isEmpty(charset) || "*".equals(charset) || "utf-8".equalsIgnoreCase(charset);
+        if (options.isPost()) {
             enc = key == null ? "" : key;
+        } else if (utf8) {
+            try {
+                enc = java.net.URLEncoder.encode(key == null ? "" : key, "UTF-8").replace("+", "%20");
+            } catch (Throwable e) {
+                enc = key == null ? "" : key;
+            }
+        } else {
+            enc = com.fongmi.hiker.utils.HttpParser.encodeUrl(key == null ? "" : key, charset);
         }
-        String url = template.replace("**", enc).replace("%%", enc);
-        return url.replace("fypage", "1");
+        String url = text.replace("**", enc).replace("%%", enc);
+        url = url.replace("fypage", "1");
+        SpiderDebug.log(TAG, "search url method=%s charset=%s url=%s",
+                options.isPost() ? "POST" : "GET", String.valueOf(charset), url);
+        return url;
     }
 
     @Override
     public String playerContent(String flag, String id, List<String> vipFlags) throws Exception {
         try {
             String url = id == null ? "" : id.trim();
+            // 阅读条目：这一「集」不是播放地址，而是「跑这一页拿正文」。正文进 Result.content，
+            // 宿主按现有 XBPQ 小说那条通道（XbpqContentUtil.novelText → NovelRouter）进阅读器。
+            if (url.startsWith(TEXT_ID)) {
+                String article = readText(url);
+                if (!TextUtils.isEmpty(article)) {
+                    JSONObject root = new JSONObject();
+                    root.put("parse", 0);
+                    root.put("url", "");
+                    root.put("content", article);
+                    root.put("header", playHeader());
+                    SpiderDebug.log(TAG, "player 阅读正文 len=%d", article.length());
+                    return root.toString();
+                }
+                SpiderDebug.log(TAG, "player 阅读条目没取到正文 id=%s", url.substring(0, Math.min(64, url.length())));
+                return "";
+            }
             if (url.contains("@lazyRule=")) {
                 // 用 indexOf 切，不用 split：脚本正文里也可能出现 "@lazyRule="（拼二次解析地址），
                 // split 会把它拆断，只有第一段是地址、其余全部是脚本。
@@ -593,6 +678,24 @@ public class HikerSpider extends Spider {
             // 海阔用 #xxx=true# 这种后缀标记地址属性（isVideo=true 直链、noLoading 不显示加载等），
             // 它们是给海阔自己的 UI 看的，不能带进播放器地址，否则播放器会把 #后面整段当 fragment。
             url = stripMarks(url);
+            // 手册「从二级页面跳转多图模式」：pics://图1&&图2&&…，海阔自己识别成多图/漫画模式，下拉走下一集。
+            // webhtv 对应的通道是 Result.content：一串整页图片交给看图链路，不能当成一条视频地址去嗅探
+            // （m3u8 嗅探对一张 jpg 只会超时，最后报「媒体解析失败」）。
+            if (url.toLowerCase().startsWith("pics://")) {
+                JSONArray pics = picsOf(url);
+                if (pics.length() > 0) {
+                    JSONObject root = new JSONObject();
+                    root.put("parse", 0);
+                    root.put("url", "");
+                    root.put("content", pics);
+                    root.put("header", playHeader());
+                    SpiderDebug.log(TAG, "player pics 多图模式 count=%d first=%s", pics.length(),
+                            String.valueOf(pics.optString(0)));
+                    return root.toString();
+                }
+                SpiderDebug.log(TAG, "player pics 地址里没有可用图片：%s", url);
+                return "";
+            }
             // 海阔对末层有三种处理：直链直接播、网页嗅探、调解析。webhtv 里对应 parse=0 / parse=1，
             // 所以这里不再把认不出的地址（含 hiker:// 私有协议）直接丢掉，统一交给播放器去嗅探，
             // 能嗅到就直接进播放，嗅不到至少日志和播放器会给明确失败，而不是静默无响应。
@@ -647,6 +750,130 @@ public class HikerSpider extends Spider {
             if (e instanceof Exception) throw (Exception) e;
             throw new RuntimeException(e);
         }
+    }
+
+    /**
+     * 解析 {@code pics://图1&&图2&&…}：按 {@code &&} 拆成一组图片地址。
+     *
+     * <p>手册只规定「多张图片地址用 && 连接」，实测规则里还会出现 {@code //} 开头的协议相对地址，
+     * 以及个别站点在单张图上挂 {@code ;{cookie@…}} 后缀的情况；这些都要还原成能直接加载的地址。
+     * 非 http(s) 的项跳过（占位空串、脚本残留都会在这里被滤掉）。
+     */
+    private JSONArray picsOf(String picsUrl) {
+        JSONArray list = new JSONArray();
+        if (TextUtils.isEmpty(picsUrl)) return list;
+        String body = picsUrl.substring("pics://".length());
+        for (String part : body.split("&&")) {
+            String item = part == null ? "" : part.trim();
+            if (item.isEmpty()) continue;
+            if (item.startsWith("//")) item = "https:" + item;
+            item = com.fongmi.hiker.utils.HttpParser.getRealUrlFilterHeaders(HikerEngine.urlOfLink(item)).trim();
+            String lower = item.toLowerCase();
+            if (!lower.startsWith("http://") && !lower.startsWith("https://") && !lower.startsWith("file://")) continue;
+            list.put(item);
+        }
+        return list;
+    }
+
+    // ---------------- 阅读（read/cartoon）通道 ----------------
+
+    /**
+     * 是不是阅读类规则。只有 {@code type=read/cartoon} 才启用正文通道：
+     * 视频站（4K影视、FoFo、YTB）也走同一套 contents/detailLines，没有这个闸门就会被改判。
+     */
+    private boolean isReadRule(ArticleListRule rule) {
+        if (rule == null) return false;
+        String type = rule.getType() == null ? "" : rule.getType().trim().toLowerCase();
+        return "read".equals(type) || "cartoon".equals(type);
+    }
+
+    /** 文本行（text_1 / text_center_1 …）：阅读类规则用它排目录的章节行。 */
+    private boolean isTextCol(String col) {
+        return col != null && col.startsWith("text");
+    }
+
+    /**
+     * 一页 items 里的正文文本；没有正文返回空串。
+     *
+     * <p>只看 {@code rich_text}：海阔把正文放在这个 col_type 里（HTML），标题/分区/按钮不带这个类型。
+     * 再加长度门槛，避免把 {@code '目录'.big().bold()} 这种排版标题当正文。
+     */
+    private String articleText(List<ArticleList> items) {
+        if (items == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (ArticleList item : items) {
+            if (item == null) continue;
+            if (!"rich_text".equals(item.getType())) continue;
+            String text = htmlToText(item.getTitle());
+            if (TextUtils.isEmpty(text)) continue;
+            if (sb.length() > 0) sb.append("\n\n");
+            sb.append(text);
+        }
+        String out = sb.toString().trim();
+        return out.length() >= READ_MIN_CHARS ? out : "";
+    }
+
+    /** 正文页的大标题（规则普遍写成 {@code '““””<h2>标题</h2>'}），取不到返回空串。 */
+    private String articleTitle(List<ArticleList> items) {
+        if (items == null) return "";
+        for (ArticleList item : items) {
+            if (item == null) continue;
+            String title = item.getTitle();
+            if (TextUtils.isEmpty(title)) continue;
+            String lower = title.toLowerCase();
+            if (!lower.contains("<h1") && !lower.contains("<h2")) continue;
+            String text = htmlToText(title);
+            if (!TextUtils.isEmpty(text)) return text.split("\n")[0].trim();
+        }
+        return "";
+    }
+
+    /**
+     * 正文 HTML → 阅读器能排版的纯文本。
+     *
+     * <p>换行按块级标签切；图片保留成「[图片] 地址」一行（阅读器是文本窗，图不会被拉下来，
+     * 但至少要让人知道这里原本有插图、以及它的地址，不要凭空吞掉一整段）。
+     */
+    private String htmlToText(String html) {
+        if (TextUtils.isEmpty(html)) return "";
+        String s = html.replaceAll("(?i)<br\\s*/?>", "\n")
+                .replaceAll("(?i)</p\\s*>", "\n")
+                .replaceAll("(?i)</div\\s*>", "\n")
+                .replaceAll("(?i)</h[1-6]\\s*>", "\n")
+                .replaceAll("(?i)<img[^>]*?src\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>", "\n[图片] $1\n")
+                .replaceAll("<[^>]+>", "");
+        s = decodeEntities(s).replace('\u00a0', ' ');
+        return s.replaceAll("[ \\t]+\\n", "\n")
+                .replaceAll("\\n[ \\t]+", "\n")
+                .replaceAll("\\n{3,}", "\n\n")
+                .trim();
+    }
+
+    /** 正文页条目：把「跑这一页拿正文」所需的地址与 extra 编进 vod_id。 */
+    private String textIdOf(String title, String pageUrl, String extra, String pic) {
+        return encode(TEXT_ID, title, pageUrl, extra, null, null, pic);
+    }
+
+    /**
+     * 跑正文页取正文：{@code hiker://page/xx} 走 pages 表，普通网址走该规则的 {@code detail_find_rule}。
+     * 两者都取不到正文时返回空串（调用方按「没有正文」处理，不会静默给出空阅读页）。
+     */
+    private String readText(String id) {
+        JSONObject payload = decode(id.substring(TEXT_ID.length()));
+        if (payload == null) return "";
+        String pageUrl = payload.optString("u");
+        String extra = payload.optString("p");
+        ArticleListRule base = rule();
+        ArticleListRule next = HikerEngine.nextPage(base, pageUrl, extra);
+        if (next == null) next = HikerEngine.ruleFromDetail(base, pageUrl, extra);
+        if (next == null) {
+            SpiderDebug.log(TAG, "readText 找不到正文页规则 url=%s", pageUrl);
+            return "";
+        }
+        List<ArticleList> items = run(next, pageUrl);
+        String text = articleText(items);
+        SpiderDebug.log(TAG, "readText url=%s items=%d textLen=%d", pageUrl, items == null ? 0 : items.size(), text.length());
+        return text;
     }
 
     /**
@@ -774,7 +1001,10 @@ public class HikerSpider extends Spider {
             String col = item.getType() == null ? "" : item.getType();
             if ("scroll_button".equals(col) || "input".equals(col) || "blank_block".equals(col)
                     || "line".equals(col) || col.startsWith("text_center_")
-                    || col.startsWith("text_left_") || col.startsWith("text_right_")) {
+                    || col.startsWith("text_left_") || col.startsWith("text_right_")
+                    // rich_text 是详情页的「剧情简介」富文本行：它把展开/收起做成标题里的 <a href='…@lazyRule=…'>，
+                    // 列表层没有这种排版，剥标签只会把 href 里的脚本源码当文字露出来（截图那张整块 JS）。
+                    || "rich_text".equals(col)) {
                 skipped++;
                 continue;
             }
@@ -1211,6 +1441,7 @@ public class HikerSpider extends Spider {
         // 解析出来的条目有多少因为「没标题 / 空对象」被丢掉，必须留痕：
         // 之前这类条目静默消失，页面上只表现为「少了几条」，查不出是规则给空了还是我们丢了。
         int emptyItems = 0;
+        int skippedNoUrl = 0;
         for (ArticleList item : items) {
             if (item == null || TextUtils.isEmpty(item.getTitle())) {
                 emptyItems++;
@@ -1231,11 +1462,23 @@ public class HikerSpider extends Spider {
                 list.put(vod);
                 continue;
             }
-            if (com.fongmi.hiker.engine.HikerEngine.isDirUrl(url)) {
+            // 阅读规则的「章节」也是 hiker://page/xx，但它点开是正文、不是又一层列表：
+            // 直接当正文条目（text_id）走详情→阅读，别把它变成目录再多套一层。
+            boolean readLeaf = isReadRule(rule) && isTextCol(item.getType()) && !isBlankUrl(url);
+            if (isReadRule(rule) && !readLeaf && isTextCol(item.getType()) && isBlankUrl(url)) {
+                // 阅读类的分区标题（期刊目录的「▶开卷故事」）与排版行：没有地址，是给人看的标题，
+                // 不是能点开的内容。以前它们会变成一张点了没反应的卡片。
+                skippedNoUrl++;
+                continue;
+            }
+            if (com.fongmi.hiker.engine.HikerEngine.isDirUrl(url) && !readLeaf) {
                 // 目录条目：点开是下一层列表（hiker 的 FilmListActivity / 二级列表），
                 // webhtv 里用 vod_tag=folder 走现有的 openFolder 逐层下潜，返回键自然退回上一层。
                 vod.put("vod_id", encode(DIR_ID, title, url, item.getExtra(), null, null));
                 vod.put("vod_tag", "folder");
+            } else if (readLeaf) {
+                // 期刊这类：目录页的章节行是 text_1 + hiker://page/text，正文在那一页脚本里。
+                vod.put("vod_id", textIdOf(title, url, item.getExtra(), item.getPic()));
             } else if (allowDetail && rule != null && !TextUtils.isEmpty(rule.getDetail_find_rule())) {
                 // 直播盒子这类：条目 url 是普通网页，规则用 detail_find_rule 再出一层列表（平台→主播）。
                 // 海阔里这一层就是「详情页的剧集列表」，所以这里不再当目录多套一层，直接把
@@ -1252,7 +1495,15 @@ public class HikerSpider extends Spider {
             SpiderDebug.log(TAG, "toVodList 跳过无标题/空条目 %d 条，入列表 %d 条（原始 %d）",
                     emptyItems, list.length(), items.size());
         }
+        if (skippedNoUrl > 0) {
+            SpiderDebug.log(TAG, "toVodList 跳过阅读类分区标题/无地址文本行 %d 条，入列表 %d 条", skippedNoUrl, list.length());
+        }
         return list;
+    }
+
+    /** 没有可点地址的行（分区标题、纯排版行）。hiker://empty 是海阔的占位页。 */
+    private boolean isBlankUrl(String url) {
+        return TextUtils.isEmpty(url) || url.startsWith("hiker://empty");
     }
 
     /**
@@ -1406,7 +1657,25 @@ public class HikerSpider extends Spider {
                 next.getFind_rule() == null ? 0 : next.getFind_rule().length(),
                 params == null ? 0 : params.length(), pageUrl);
         List<ArticleList> items = run(next, pageUrl);
-        JSONArray list = toVodList(next, items, false);
+        // 阅读类：这一页本身就是正文（期刊的「章节页」就是这样），没必要再当一层列表——
+        // 直接返回一条可点的阅读条目，点开由详情给「阅读」线路、播放时取正文。
+        String article = isReadRule(next) ? articleText(items) : "";
+        JSONArray list;
+        if (!TextUtils.isEmpty(article)) {
+            String title = articleTitle(items);
+            if (TextUtils.isEmpty(title)) title = data.optString("n");
+            if (TextUtils.isEmpty(title)) title = "正文";
+            JSONObject vod = new JSONObject();
+            vod.put("vod_id", textIdOf(title, url, params, data.optString("pic")));
+            vod.put("vod_name", title);
+            vod.put("vod_pic", data.optString("pic"));
+            vod.put("vod_remarks", "");
+            list = new JSONArray();
+            list.put(vod);
+            SpiderDebug.log(TAG, "dirContent 正文页 url=%s title=%s len=%d", url, title, article.length());
+        } else {
+            list = toVodList(next, items, false);
+        }
         SpiderDebug.log(TAG, "dirContent id=%s url=%s items=%d cost=%dms", siteId, url, list.length(), System.currentTimeMillis() - start);
         if (list.length() == 0) {
             SpiderDebug.log(TAG, "dirContent 第 %d 页为空，按到底处理 url=%s", page, url);
@@ -1560,6 +1829,22 @@ public class HikerSpider extends Spider {
     /** hiker 标题里常带列表高亮标记（''""<strong>…），这里只留纯文本。 */
     private String stripHtml(String text) {
         if (TextUtils.isEmpty(text)) return "";
-        return text.replaceAll("<[^>]+>", "").replace("‘‘’’", "").trim();
+        String s = text.replace("““””", "").replace("‘‘’’", "").replaceAll("<[^>]+>", "");
+        // 阅读类规则的标题几乎都用 &nbsp; 做缩进（目录里的「· 章节名」），不还原会带上实体串
+        return decodeEntities(s).replace('\u00a0', ' ').trim();
+    }
+
+    /**
+     * 还原常见的 HTML 实体。只做「字符引用」这一层，不碰标签结构：
+     * {@code &amp;} 必须最后还原，否则 {@code &amp;lt;} 会被解成 {@code <}。
+     */
+    private String decodeEntities(String text) {
+        if (TextUtils.isEmpty(text)) return "";
+        return text.replace("&nbsp;", " ").replace("&ensp;", " ").replace("&emsp;", " ")
+                .replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'")
+                .replace("&lt;", "<").replace("&gt;", ">")
+                .replace("&ldquo;", "“").replace("&rdquo;", "”")
+                .replace("&hellip;", "…").replace("&mdash;", "—")
+                .replace("&amp;", "&");
     }
 }
