@@ -658,7 +658,7 @@ public class HikerSpider extends Spider {
      * </ul>
      * 只填还没填的字段：真规则里同一个 key 可能出现在多处（封面卡 desc、meta 行），先到先得。
      */
-    private void harvestDetailMeta(JSONObject meta, List<ArticleList> items) {
+    private void harvestDetailMeta(JSONObject meta, List<ArticleList> items) throws Exception {
         if (items == null || items.isEmpty()) return;
         String bestIntro = "";
         for (ArticleList item : items) {
@@ -704,7 +704,7 @@ public class HikerSpider extends Spider {
     }
 
     /** 资料行：{@code 导演：xxx 主演：yyy} 这种一行里塞多个键值的写法，按键切开分别取值。 */
-    private void collectMetaPairs(JSONObject meta, String text) {
+    private void collectMetaPairs(JSONObject meta, String text) throws Exception {
         if (TextUtils.isEmpty(text)) return;
         for (String line : text.split("[\n\r]+")) {
             String rest = line.trim();
@@ -733,7 +733,7 @@ public class HikerSpider extends Spider {
     }
 
     /** 一行「2026 · 内地 · 4K」：第一个 4 位年份给年份，其余按顺序给地区和备注。 */
-    private void collectMetaLine(JSONObject meta, String text) {
+    private void collectMetaLine(JSONObject meta, String text) throws Exception {
         if (TextUtils.isEmpty(text)) return;
         for (String line : text.split("[\n\r]+")) {
             // 带「键：值」的行交给 collectMetaPairs，别让「导演：x 主演：y」里的 · 被当成分隔符
@@ -755,7 +755,7 @@ public class HikerSpider extends Spider {
         }
     }
 
-    private void putMeta(JSONObject meta, String key, String value) {
+    private void putMeta(JSONObject meta, String key, String value) throws Exception {
         String field;
         switch (key) {
             case "导演": field = "vod_director"; break;
