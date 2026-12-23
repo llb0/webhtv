@@ -609,6 +609,20 @@ public class JSEngine {
         varMap.put(map.getString("key"), map.getString("value"));
     }
 
+    /**
+     * 规则变量表快照。详情页为了把「换线路」按钮枚举成宿主线路，会临时代跑这些按钮的点击脚本
+     * （脚本里写状态变量 + refreshPage），跑完必须还原，否则用户回到这一页看到的是最后一条线路。
+     */
+    public Map<String, String> snapshotVars() {
+        return new HashMap<>(varMap);
+    }
+
+    public void restoreVars(Map<String, String> snapshot) {
+        if (snapshot == null) return;
+        varMap.clear();
+        varMap.putAll(snapshot);
+    }
+
     @JSAnnotation
     public void clearVar(@Parameter("o") Object o) {
         Object oo1 = argsNativeObjectAdjust(o);

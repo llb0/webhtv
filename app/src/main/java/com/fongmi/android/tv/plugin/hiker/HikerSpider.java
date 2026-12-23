@@ -15,6 +15,7 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 海阔小程序站点 → catvod Spider 适配（main 源集，双端共用）。
@@ -38,6 +39,10 @@ public class HikerSpider extends Spider {
     private static final String CATE_ID = "hiker://cate?";
     /** 动态筛选的 extend key 前缀（后面接脚本里的 json.type）。 */
     private static final String FILTER_KEY = "dyn:";
+    /** 详情页线路名兜底（规则没写「最快线路：X」这类行时）；不用技术名，免得用户看到 hiker 这种词。 */
+    private static final String DEFAULT_LINE = "线路1";
+    /** 换线路按钮最多枚举几条：每条都要重跑一次详情脚本，太多会拖慢进详情。 */
+    private static final int MAX_PARALLEL_LINES = 8;
 
     private final String siteId;
 
@@ -215,8 +220,7 @@ public class HikerSpider extends Spider {
                     String pageUrl = firstPageUrl(next);
                     long start = System.currentTimeMillis();
                     List<ArticleList> items = run(next, pageUrl);
-                    PlayListParser.Line line = toLine("hiker", items);
-                    if (line != null) lines.add(line);
+                    lines.addAll(detailLines(next, pageUrl, items));
                     SpiderDebug.log(TAG, "detail sub id=%s url=%s items=%d lines=%d cost=%dms", siteId, pageUrl,
                             items == null ? 0 : items.size(), lines.size(), System.currentTimeMillis() - start);
                 }
@@ -245,6 +249,125 @@ public class HikerSpider extends Spider {
             if (e instanceof Exception) throw (Exception) e;
             throw new RuntimeException(e);
         }
+    }
+
+    /**
+     * 详情页 → 宿主线路。
+     *
+     * <p>海阔的详情页把所有线路摊在一个列表里：当前线路的剧集，加上「🔁 其它线路（N 集）」这种
+     * 点了只写状态变量再 refreshPage 的按钮。宿主要的是「线路 + 剧集」，所以：
+     * <ol>
+     *   <li>当前线路：列表里真正的剧集，线路名取规则自己写的「最快线路：X」/「▶ X」那行；</li>
+     *   <li>换线路按钮：按按钮名各开一条线路，做法就是替用户点一下（脚本写状态变量）后
+     *       重跑一次详情脚本，把它那一线路的剧集取回来；</li>
+     *   <li>全程在变量快照上做，跑完还原，用户回到这一页仍是原来那条线路。</li>
+     * </ol>
+     * 取不到剧集的按钮（脚本跑失败/和已有线路完全一样）不占线路位，只记日志。
+     */
+    private List<PlayListParser.Line> detailLines(ArticleListRule rule, String pageUrl, List<ArticleList> items) throws Exception {
+        List<PlayListParser.Line> lines = new ArrayList<>();
+        PlayListParser.Line current = toLine(currentLineName(items), items);
+        if (current != null) lines.add(current);
+        List<ArticleList> switches = lineSwitches(items);
+        if (switches.isEmpty()) return lines;
+        if (switches.size() > MAX_PARALLEL_LINES) {
+            SpiderDebug.log(TAG, "detailLines 换线路按钮 %d 条，只枚举前 %d 条", switches.size(), MAX_PARALLEL_LINES);
+            switches = switches.subList(0, MAX_PARALLEL_LINES);
+        }
+        Map<String, String> snapshot = com.fongmi.hiker.service.parser.JSEngine.getInstance().snapshotVars();
+        long start = System.currentTimeMillis();
+        int added = 0;
+        try {
+            for (ArticleList item : switches) {
+                String name = lineDisplayName(item.getTitle());
+                if (TextUtils.isEmpty(name)) continue;
+                try {
+                    clickRule(item.getUrl());
+                } catch (Throwable e) {
+                    SpiderDebug.log(TAG, "detailLines 线路「%s」点击脚本失败 err=%s", name, e.toString());
+                    continue;
+                }
+                List<ArticleList> lineItems = run(rule, pageUrl);
+                PlayListParser.Line line = toLine(name, lineItems);
+                if (line == null) {
+                    SpiderDebug.log(TAG, "detailLines 线路「%s」重跑后没有剧集，跳过", name);
+                    continue;
+                }
+                if (sameEpisodes(lines, line)) {
+                    SpiderDebug.log(TAG, "detailLines 线路「%s」与已有线路剧集相同，跳过", name);
+                    continue;
+                }
+                lines.add(line);
+                added++;
+            }
+        } finally {
+            com.fongmi.hiker.service.parser.JSEngine.getInstance().restoreVars(snapshot);
+        }
+        SpiderDebug.log(TAG, "detailLines 线路枚举 按钮=%d 新增=%d 合计=%d cost=%dms",
+                switches.size(), added, lines.size(), System.currentTimeMillis() - start);
+        return lines;
+    }
+
+    /** 详情页里「点了只写变量重刷本页」的按钮 → 换线路按钮（排除返回/搜索这类导航）。 */
+    private List<ArticleList> lineSwitches(List<ArticleList> items) {
+        List<ArticleList> out = new ArrayList<>();
+        if (items == null) return out;
+        for (ArticleList item : items) {
+            if (item == null) continue;
+            String url = item.getUrl() == null ? "" : item.getUrl().trim();
+            if (!url.contains("@lazyRule=")) continue;
+            if (url.startsWith("hiker://home") || url.startsWith("hiker://search")) continue;
+            if (!(url.matches("(?s).*refreshPage\\s*\\(.*") || url.contains("refreshX5WebView"))) continue;
+            String title = stripHtml(item.getTitle());
+            // 「⚡ 回到最快线路」也是换线路，但它说的线路已经有入口，跳过免得重复一条。
+            if (title.startsWith("⚡") || title.startsWith("⬅") || title.startsWith("🏠")) continue;
+            out.add(item);
+        }
+        return out;
+    }
+
+    /** 规则写在列表里的「当前线路」名：最快线路：X（点即播） / ▶ X（N 集）。 */
+    private String currentLineName(List<ArticleList> items) {
+        if (items == null) return DEFAULT_LINE;
+        java.util.regex.Pattern fast = java.util.regex.Pattern.compile("⚡\\s*最快线路[：:]\\s*([^（(]+)");
+        java.util.regex.Pattern normal = java.util.regex.Pattern.compile("▶\\s*([^（(]+)");
+        for (ArticleList item : items) {
+            String title = stripHtml(item.getTitle());
+            if (TextUtils.isEmpty(title)) continue;
+            java.util.regex.Matcher m = fast.matcher(title);
+            if (m.find()) return m.group(1).trim();
+        }
+        for (ArticleList item : items) {
+            String title = stripHtml(item.getTitle());
+            if (TextUtils.isEmpty(title)) continue;
+            java.util.regex.Matcher m = normal.matcher(title);
+            if (m.find()) return m.group(1).trim();
+        }
+        return DEFAULT_LINE;
+    }
+
+    /** 按钮标题 → 线路名：去掉前缀图标、「（N 集）」这类后缀与首尾空白。 */
+    private String lineDisplayName(String title) {
+        String name = stripHtml(title);
+        if (TextUtils.isEmpty(name)) return "";
+        name = name.replaceAll("^[\\p{So}\\p{Sk}\\s🔁▶⚡]+", "");
+        name = name.replaceAll("[（(]\\s*\\d+\\s*集\\s*[)）]\\s*$", "");
+        name = name.replaceAll("[（(]\\s*点即播\\s*[)）]\\s*$", "");
+        return name.trim();
+    }
+
+    /** 两条线路是不是同一批剧集地址（换线路按钮常常只是重刷同一张页面）。 */
+    private boolean sameEpisodes(List<PlayListParser.Line> lines, PlayListParser.Line candidate) {
+        if (candidate == null || candidate.episodes.isEmpty()) return true;
+        StringBuilder key = new StringBuilder();
+        for (PlayListParser.Episode episode : candidate.episodes) key.append(episode.url).append('\n');
+        String candidateKey = key.toString();
+        for (PlayListParser.Line line : lines) {
+            StringBuilder other = new StringBuilder();
+            for (PlayListParser.Episode episode : line.episodes) other.append(episode.url).append('\n');
+            if (candidateKey.equals(other.toString())) return true;
+        }
+        return false;
     }
 
     /** 列表条目 → 一条线路；条目 url 里如果再带播放列表文本（含 $ / 换行 / $$$），继续展开成多集。 */
@@ -283,7 +406,7 @@ public class HikerSpider extends Spider {
             return null;
         }
         if (skipped > 0) SpiderDebug.log(TAG, "toLine 线路「%s」丢弃按钮/文本 %d 条，留剧集 %d 条", lineName, skipped, episodes.size());
-        return PlayListParser.newLine(TextUtils.isEmpty(lineName) ? "hiker" : lineName, episodes);
+        return PlayListParser.newLine(TextUtils.isEmpty(lineName) ? DEFAULT_LINE : lineName, episodes);
     }
 
     private List<String> lineNames(List<PlayListParser.Line> lines) {
