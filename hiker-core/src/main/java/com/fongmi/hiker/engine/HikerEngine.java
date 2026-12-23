@@ -591,14 +591,49 @@ public final class HikerEngine {
             HikerLog.e("lazyRule 暂不支持这种规则前缀，已忽略：%s", js.length() > 60 ? js.substring(0, 60) : js);
             return "";
         }
+        long started = System.currentTimeMillis();
         try {
             String result = JSEngine.getInstance().evalJS(code, url == null ? "" : url, rule);
+            long cost = System.currentTimeMillis() - started;
+            if (cost >= 3000L) {
+                // 慢脚本是「点开转圈很久」的唯一线索：规则自己的网络请求都写在这段脚本里，
+                // 它慢多久宿主就等多久，必须留下耗时。
+                HikerLog.w("lazyRule 耗时 %dms script=%s", cost, briefScript(code));
+            } else {
+                HikerLog.d("lazyRule 耗时 %dms script=%s", cost, briefScript(code));
+            }
             if (TextUtils.isEmpty(result) || "undefined".equalsIgnoreCase(result)) return "";
             return result.trim();
         } catch (Throwable e) {
-            HikerLog.e("lazyRule 执行失败：%s", e.getMessage());
+            HikerLog.e("lazyRule 执行失败（耗时 %dms，脚本 %s）：%s",
+                    System.currentTimeMillis() - started, briefScript(code), describeError(e));
             return "";
         }
+    }
+
+    /** 脚本开头一小段，日志里用来认「是哪一条规则在跑」。 */
+    private static String briefScript(String code) {
+        if (code == null) return "";
+        String one = code.replaceAll("\\s+", " ").trim();
+        return one.length() <= 120 ? one : one.substring(0, 120) + "…";
+    }
+
+    /**
+     * 异常原文：规则脚本的错误 message 经常是 null 或只有一句废话，
+     * 只打 {@code e.getMessage()} 等于没打，所以带类名、cause 和栈顶几帧。
+     */
+    public static String describeError(Throwable e) {
+        if (e == null) return "null";
+        StringBuilder sb = new StringBuilder();
+        sb.append(e.getClass().getSimpleName()).append(": ").append(String.valueOf(e.getMessage()));
+        Throwable cause = e.getCause();
+        if (cause != null && cause != e) {
+            sb.append(" <- ").append(cause.getClass().getSimpleName()).append(": ")
+                    .append(String.valueOf(cause.getMessage()));
+        }
+        StackTraceElement[] frames = e.getStackTrace();
+        for (int i = 0; i < frames.length && i < 4; i++) sb.append(" @").append(frames[i]);
+        return sb.toString();
     }
 
     /** 条目 url 是不是「目录」（下一层列表），而不是「一部片」。 */

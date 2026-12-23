@@ -113,6 +113,8 @@ public class HikerPageSession {
         page.signatures.add(signature);
         page.canPage = next.canPage;
         page.raw.addAll(next.raw);
+        // 追加完这一页后，引擎里的表只有刚 load 的那一页，要并回整页，否则点击比对基准是错的。
+        syncEngineItems(page);
         JSONArray items = new JSONArray();
         for (int i = before; i < page.raw.size(); i++) items.put(itemJson(page.raw.get(i), i));
         JSONObject result = state();
@@ -127,7 +129,28 @@ public class HikerPageSession {
             return json("back", true);
         }
         stack.pop();
+        Page page = stack.peek();
+        syncEngineItems(page);
         return state();
+    }
+
+    /**
+     * 让引擎里的「本页条目表」与当前显示的页一致。
+     *
+     * <p>引擎那份表是每次 {@code load} 重建的，所以翻页（more）追加、回退（back）换页之后，
+     * 它指向的其实是别的页。{@link #republishIfChanged} 用这份表判断「脚本改没改本页」，
+     * 基准不一致就会误判：例如从详情返回列表后点分类，表里还是详情页的条目，
+     * 一比就「变了」，界面会被换成上一页的内容。
+     */
+    private void syncEngineItems(Page page) {
+        try {
+            com.fongmi.hiker.service.parser.JSEngine.getInstance()
+                    .setPageItems(page == null ? null : page.raw, null);
+            SpiderDebug.log(TAG, "hikerView 引擎条目表与本页对齐 size=%d", page == null ? 0 : page.raw.size());
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "hikerView 对齐引擎条目表失败 page=%s err=%s",
+                    page == null ? "null" : brief(page.title), describe(e));
+        }
     }
 
     /** 重算当前页（脚本里 refreshPage / refreshX5WebView 的等价动作）。 */
@@ -160,14 +183,46 @@ public class HikerPageSession {
         ArticleList item = page.raw.get(index);
         String url = item.getUrl() == null ? "" : item.getUrl().trim();
         String col = item.getType() == null ? "" : item.getType();
+        String before = signatureOf(page.raw);
+        JSONObject result;
         if ("input".equals(col) || "icon_1_search".equals(col)) {
             // input 的 url 是「拿到输入后要执行的脚本」，输入值就是脚本里 input 变量的值。
             String js = url;
             if (js.startsWith("js:")) js = js.substring("js:".length());
             String resolved = HikerEngine.lazyRule(js, value == null ? "" : value, page.rule);
-            return route(resolved, page, item, 1, index);
+            result = route(resolved, page, item, 1, index);
+        } else {
+            result = route(url, page, item, 0, index);
         }
-        return route(url, page, item, 0, index);
+        return republishIfChanged(page, before, result);
+    }
+
+    /**
+     * 点击脚本常常不返回新地址，而是用 {@code setResult / addItemAfter / deleteItemByCls} 直接改本页条目
+     * （分类切换、局部重绘都是这么写的），最后返回 {@code hiker://empty}。海阔收到这些调用会立刻重绘，
+     * 宿主之前把 {@code hiker://empty} 一律当「什么都不做」，结果就是点分类、点 chip 只有焦点没有反应。
+     *
+     * <p>所以点完比对一次引擎里的条目表：变了就是脚本要求重绘，把新状态推给页面。
+     * 用引擎条目表（{@code JSEngine#getPageItems}）而不是重跑规则：hiker 的 refreshPage 是重绘内存里的
+     * 条目，不会重新请求网络，重跑会多打一次站点、还可能丢掉脚本刚写进去的状态。
+     */
+    private JSONObject republishIfChanged(Page page, String before, JSONObject result) {
+        if (stack.peek() != page) return result;
+        List<ArticleList> latest;
+        try {
+            latest = com.fongmi.hiker.service.parser.JSEngine.getInstance().getPageItems();
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "hikerView 点击后取本页条目失败 site=%s err=%s", siteId, describe(e));
+            return result;
+        }
+        if (latest == null || latest.isEmpty()) return result;
+        String after = signatureOf(latest);
+        if (after.equals(before)) return result;
+        SpiderDebug.log(TAG, "hikerView 点击后条目变化，按 refreshPage 重绘 site=%s before=%s after=%s count=%d",
+                siteId, before, after, latest.size());
+        page.raw.clear();
+        page.raw.addAll(latest);
+        return state();
     }
 
     /**
@@ -186,7 +241,7 @@ public class HikerPageSession {
             if (js.startsWith("js:")) js = js.substring(3);
             HikerEngine.lazyRule(js, value == null ? "" : value, page.rule);
         } catch (Throwable e) {
-            SpiderDebug.log(TAG, "hikerView onChange 执行失败 err=%s", e.toString());
+            SpiderDebug.log(TAG, "hikerView onChange 执行失败 index=%d err=%s", index, describe(e));
         }
         return json("noop", true);
     }
@@ -227,12 +282,22 @@ public class HikerPageSession {
             return error("找不到这条目录对应的页面规则");
         }
         if (url.startsWith("hiker://empty")) {
-            // 选中态 chip / 占位按钮：脚本已经把状态写进去了（refreshPage 已在上面的 lazyRule 里跑过）。
-            return json("noop", true);
+            // 只有「没有 @rule=、也没有参数」的 hiker://empty 才是真正的什么都不做
+            // （选中态 chip、占位按钮：脚本已经把本页条目改完，republishIfChanged 会重绘）。
+            // 带 @rule= 的 `hiker://empty?vod_id=…@rule=js:…detail()` 是海报卡最常用的「用参数进详情」写法，
+            // 之前一律在这里吃掉，表现就是「点海报只有焦点、什么都不发生」。
+            if (!url.contains("@rule=")) {
+                SpiderDebug.log(TAG, "hikerView 点击 hiker://empty 无 @rule=，按空操作返回 index=%d", index);
+                return json("noop", true);
+            }
+            SpiderDebug.log(TAG, "hikerView 点击 hiker://empty 带 @rule=，按详情路由 index=%d url=%s", index, brief(url));
         }
         boolean playable = isPlayableAddress(url);
         if (playable) return play(url, item.getTitle(), index);
-        if (!TextUtils.isEmpty(page.rule.getDetail_find_rule()) && "list".equals(page.kind)) {
+        // 带 @rule= 的条目（海报卡最常见的 `hiker://empty?vod_id=…#@rule=js:…detail()`）也是详情入口：
+        // 它靠地址里的 @rule= 当详情脚本，规则级的 detail_find_rule 可能压根没写。
+        boolean itemRule = url.contains("@rule=");
+        if ((itemRule || !TextUtils.isEmpty(page.rule.getDetail_find_rule())) && "list".equals(page.kind)) {
             return openDetail(url, item.getTitle(), item.getExtra(), item);
         }
         // 详情页上的条目、或规则没有详情层：条目地址本身就是末层播放地址。
@@ -256,8 +321,18 @@ public class HikerPageSession {
 
     private JSONObject openDetail(String url, String title, String extra, ArticleList item) {
         Page page = stack.peek();
-        ArticleListRule detail = HikerEngine.ruleFromDetail(page == null ? rule() : page.rule, url, extra);
-        if (detail == null) return play(url, title, -1);
+        ArticleListRule current = page == null ? rule() : page.rule;
+        // 地址自带的 @rule= 是这一条的详情脚本，优先用它（规则级 detail_find_rule 是兜底）。
+        ArticleListRule detail = HikerEngine.ruleFromItem(current, url, extra);
+        if (detail != null) {
+            SpiderDebug.log(TAG, "hikerView 详情用条目自带 @rule 脚本 url=%s", brief(url));
+        } else {
+            detail = HikerEngine.ruleFromDetail(current, url, extra);
+        }
+        if (detail == null) {
+            SpiderDebug.log(TAG, "hikerView 没有可用的详情规则，按末层播放处理 url=%s", brief(url));
+            return play(url, title, -1);
+        }
         Page next = new Page();
         next.kind = "detail";
         next.title = title;
@@ -277,7 +352,7 @@ public class HikerPageSession {
             List<ArticleList> items = HikerEngine.home(page.rule, page.url);
             if (items != null) page.raw.addAll(items);
         } catch (Throwable e) {
-            SpiderDebug.log(TAG, "hikerView 页面装载失败 site=%s url=%s err=%s", siteId, brief(page.url), e.toString());
+            SpiderDebug.log(TAG, "hikerView 页面装载失败 site=%s kind=%s url=%s err=%s", siteId, page.kind, brief(page.url), describe(e));
         }
         if (page.raw.isEmpty()) {
             SpiderDebug.log(TAG, "hikerView 页面为空 site=%s kind=%s url=%s", siteId, page.kind, brief(page.url));
@@ -298,7 +373,7 @@ public class HikerPageSession {
             HikerSiteStore.touch(siteId);
             return parsed;
         } catch (Throwable e) {
-            SpiderDebug.log(TAG, "hikerView 规则解析失败 id=%s err=%s", siteId, e.toString());
+            SpiderDebug.log(TAG, "hikerView 规则解析失败 id=%s err=%s", siteId, describe(e));
             return null;
         }
     }
@@ -359,7 +434,7 @@ public class HikerPageSession {
             SpiderDebug.log(TAG, "hikerView 播放 url=%s headerCount=%d", brief(playUrl), header == null ? 0 : header.length());
             return result;
         } catch (Throwable e) {
-            SpiderDebug.log(TAG, "hikerView 播放解析失败 url=%s err=%s", brief(url), e.toString());
+            SpiderDebug.log(TAG, "hikerView 播放解析失败 name=%s url=%s err=%s", brief(name), brief(url), describe(e));
             return error("播放解析失败：" + e.getMessage());
         }
     }
@@ -488,7 +563,10 @@ public class HikerPageSession {
     private static void put(JSONObject object, String key, Object value) {
         try {
             object.put(key, value);
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            // 写不进去只可能是 value 是 JSON 不支持的类型：留一条日志，别让字段静默消失。
+            SpiderDebug.log(TAG, "hikerView 状态字段写入失败 key=%s value=%s err=%s", key,
+                    value == null ? "null" : value.getClass().getSimpleName(), describe(e));
         }
     }
 
@@ -502,6 +580,24 @@ public class HikerPageSession {
         JSONObject object = new JSONObject();
         put(object, "error", message == null ? "" : message);
         return object;
+    }
+
+    /**
+     * 异常原文。规则脚本抛的错常常 message 为空或只有一句「null」，
+     * 只记 {@code e.toString()} 等于什么都没记，所以把类名、message、cause 和栈顶几帧一起带上。
+     */
+    static String describe(Throwable e) {
+        if (e == null) return "null";
+        StringBuilder sb = new StringBuilder();
+        sb.append(e.getClass().getSimpleName()).append(": ").append(String.valueOf(e.getMessage()));
+        Throwable cause = e.getCause();
+        if (cause != null && cause != e) {
+            sb.append(" <- ").append(cause.getClass().getSimpleName()).append(": ")
+                    .append(String.valueOf(cause.getMessage()));
+        }
+        StackTraceElement[] frames = e.getStackTrace();
+        for (int i = 0; i < frames.length && i < 4; i++) sb.append(" @").append(frames[i]);
+        return sb.toString();
     }
 
     private static String brief(String text) {

@@ -548,12 +548,16 @@ public class HikerSpider extends Spider {
      */
     private List<PlayListParser.Line> detailLines(ArticleListRule rule, String pageUrl, List<ArticleList> items) throws Exception {
         List<PlayListParser.Line> lines = new ArrayList<>();
-        PlayListParser.Line current = toLine(currentLineName(items), items);
+        // 先把详情页的控件结构读出来（海阔的线路/排序按钮全是 scroll_button，
+        // 靠 extra.backgroundColor 区分选中态、靠「有没有 @lazyRule」区分 tag 与可点 chip）。
+        DetailChips chips = scanChips(items);
+        String currentName = TextUtils.isEmpty(chips.selected) ? DEFAULT_LINE : chips.selected;
+        PlayListParser.Line current = toLine(currentName, items);
         if (current != null) lines.add(current);
-        List<ArticleList> switches = lineSwitches(items);
+        List<ArticleList> switches = chips.clickable;
         if (switches.isEmpty()) return lines;
         if (switches.size() > MAX_PARALLEL_LINES) {
-            SpiderDebug.log(TAG, "detailLines 换线路按钮 %d 条，只枚举前 %d 条", switches.size(), MAX_PARALLEL_LINES);
+            SpiderDebug.log(TAG, "detailLines 可点 chip %d 条，只枚举前 %d 条", switches.size(), MAX_PARALLEL_LINES);
             switches = switches.subList(0, MAX_PARALLEL_LINES);
         }
         Map<String, String> snapshot = com.fongmi.hiker.service.parser.JSEngine.getInstance().snapshotVars();
@@ -561,9 +565,16 @@ public class HikerSpider extends Spider {
         int added = 0;
         int consecutiveEmpty = 0;
         try {
-            for (ArticleList item : switches) {
-                String name = lineDisplayName(item.getTitle());
+            for (int i = 0; i < switches.size(); i++) {
+                ArticleList item = switches.get(i);
+                String name = chipName(item.getTitle());
                 if (TextUtils.isEmpty(name)) continue;
+                if (chips.kindOf(item) == GRP_SORT) {
+                    // 选集/排序组里的 chip 只改顺序、不改线路：海阔详情页把它们和线路 chip
+                    // 用同一个 col_type 画出来，只能靠它前面那个 tag 分组名认，不靠「正序/倒序」字样。
+                    SpiderDebug.log(TAG, "detailLines 「%s」在排序分组里，当排序控件跳过", name);
+                    continue;
+                }
                 try {
                     clickRule(item.getUrl(), rule);
                 } catch (Throwable e) {
@@ -594,88 +605,129 @@ public class HikerSpider extends Spider {
         } finally {
             com.fongmi.hiker.service.parser.JSEngine.getInstance().restoreVars(snapshot);
         }
-        SpiderDebug.log(TAG, "detailLines 线路枚举 按钮=%d 新增=%d 合计=%d cost=%dms",
-                switches.size(), added, lines.size(), System.currentTimeMillis() - start);
+        SpiderDebug.log(TAG, "detailLines 控件 tag=%s 选中线路=%s 可点chip=%d 新增=%d 合计=%d cost=%dms",
+                chips.tagName, chips.selected, switches.size(), added, lines.size(), System.currentTimeMillis() - start);
         return lines;
     }
 
-    /** 详情页里「点了只写变量重刷本页」的按钮 → 换线路按钮（排除返回/搜索这类导航）。 */
-    private List<ArticleList> lineSwitches(List<ArticleList> items) {
-        List<ArticleList> out = new ArrayList<>();
-        if (items == null) return out;
+    // ---------------- 详情页控件结构（align ArticleListAdapter 的 scroll_button 绑定逻辑） ----------------
+
+    /** 线路分组：tag 名里带「线路/源」。 */
+    private static final int GRP_LINE = 1;
+    /** 选集/排序分组：tag 名里带「选集/排序/集数/顺序」。 */
+    private static final int GRP_SORT = 2;
+    /** 没有 tag、或 tag 名认不出来：仍当候选，靠「跑出来的剧集集合是否相同」判定是不是真线路。 */
+    private static final int GRP_OTHER = 3;
+
+    /** 详情页控件结构：分组 tag、选中的 chip、可点的 chip 及其所属分组。 */
+    private static final class DetailChips {
+        String tagName = "";
+        int tagKind = GRP_OTHER;
+        String selected = "";
+        final List<ArticleList> clickable = new ArrayList<>();
+        private final java.util.Map<ArticleList, Integer> kinds = new java.util.IdentityHashMap<>();
+
+        int kindOf(ArticleList item) {
+            Integer kind = kinds.get(item);
+            return kind == null ? GRP_OTHER : kind;
+        }
+    }
+
+    /**
+     * 按海阔自己的渲染规则读详情页控件：{@code ArticleListAdapter} 绑定 scroll_button 时
+     * 只看 {@code extra} 里有没有 {@code backgroundColor} —— 有就画底色（这就是「选中」），
+     * 没有就是普通按钮。而 {@code UI.chip} 会把选中项的 url 改写成 {@code hiker://empty}、
+     * {@code UI.tag} 的分组标题本身就是 {@code hiker://empty}，两者靠这个字段分开。
+     */
+    private DetailChips scanChips(List<ArticleList> items) {
+        DetailChips chips = new DetailChips();
+        if (items == null) return chips;
         for (ArticleList item : items) {
             if (item == null) continue;
+            String col = item.getType() == null ? "" : item.getType().trim().toLowerCase();
+            if (!col.startsWith("scroll_button") && !col.startsWith("flex_button")) continue;
             String url = item.getUrl() == null ? "" : item.getUrl().trim();
-            if (!url.contains("@lazyRule=")) continue;
+            boolean clickable = url.contains("@lazyRule=");
+            String name = chipName(item.getTitle());
+            if (!clickable) {
+                if (isChipSelected(item)) {
+                    if (!TextUtils.isEmpty(name)) chips.selected = name;
+                } else if (!TextUtils.isEmpty(name)) {
+                    chips.tagName = name;
+                    chips.tagKind = groupKind(name);
+                }
+                continue;
+            }
             if (url.startsWith("hiker://home") || url.startsWith("hiker://search")) continue;
-            if (!(url.matches("(?s).*refreshPage\\s*\\(.*") || url.contains("refreshX5WebView"))) continue;
-            String title = stripHtml(item.getTitle());
-            // 「⚡ 回到最快线路」也是换线路，但它说的线路已经有入口，跳过免得重复一条。
-            if (title.startsWith("⚡") || title.startsWith("⬅") || title.startsWith("🏠")) continue;
-            // 同一排按钮里还混着「正序/倒序」「1-20 / 21-35」这类排序、分集页码控件：
-            // 它们也是「写状态变量 + refreshPage」，但不是一条线路，进线路表就成了假线路。
-            if (isOrderOrPager(title)) continue;
-            out.add(item);
+            if (TextUtils.isEmpty(name)) continue;
+            chips.clickable.add(item);
+            chips.kinds.put(item, chips.tagKind);
         }
-        return out;
+        // 把读到的控件结构整体记一条：线路名/当前线路不对时，先看这里跟海阔页面上显示的差在哪。
+        StringBuilder detail = new StringBuilder();
+        for (ArticleList item : chips.clickable) {
+            detail.append('[').append(chips.kindOf(item) == GRP_SORT ? "排序" : "候选")
+                    .append(']').append(chipName(item.getTitle())).append(' ');
+        }
+        SpiderDebug.log(TAG, "detail 控件结构 tag=%s 选中=%s 可点=%d %s",
+                chips.tagName, chips.selected, chips.clickable.size(), detail);
+        return chips;
     }
 
-    /** 排序/分集页码这类按钮：点它只换排序或换一批集数，不是一条线路。 */
-    private boolean isOrderOrPager(String title) {
-        if (TextUtils.isEmpty(title)) return false;
-        String t = title.trim();
-        if (t.matches("^(正序|倒序|顺序|默认|升序|降序|最新|最热|评分|排序|更多)$")) return true;
-        return t.matches("^\\d{1,4}\\s*[-–~至]\\s*\\d{1,4}$");
+    /** 分组的含义只看 tag 文案：线路组、选集/排序组，其余归 OTHER 交给去重判定。 */
+    private static int groupKind(String tag) {
+        if (TextUtils.isEmpty(tag)) return GRP_OTHER;
+        String t = tag.replace(" ", "");
+        if (t.contains("线路") || t.contains("線路") || t.contains("源")) return GRP_LINE;
+        if (t.contains("选集") || t.contains("選集") || t.contains("排序") || t.contains("集数") || t.contains("顺序"))
+            return GRP_SORT;
+        return GRP_OTHER;
     }
 
-    /** 规则写在列表里的「当前线路」名：最快线路：X（点即播） / ▶ X（N 集）。 */
-    private String currentLineName(List<ArticleList> items) {
-        if (items == null) return DEFAULT_LINE;
-        java.util.regex.Pattern fast = java.util.regex.Pattern.compile("⚡\\s*最快线路[：:]\\s*([^（(]+)");
-        java.util.regex.Pattern normal = java.util.regex.Pattern.compile("▶\\s*([^（(]+)");
-        for (ArticleList item : items) {
-            String title = stripHtml(item.getTitle());
-            if (TextUtils.isEmpty(title)) continue;
-            java.util.regex.Matcher m = fast.matcher(title);
-            if (m.find()) return m.group(1).trim();
-        }
-        for (ArticleList item : items) {
-            String title = stripHtml(item.getTitle());
-            if (TextUtils.isEmpty(title)) continue;
-            java.util.regex.Matcher m = normal.matcher(title);
-            if (m.find()) return m.group(1).trim();
-        }
-        return DEFAULT_LINE;
+    /** 海阔判定「这个 chip 是选中项」的唯一依据：extra 里出现 backgroundColor。 */
+    private static boolean isChipSelected(ArticleList item) {
+        String extra = item.getExtra();
+        return extra != null && extra.length() > 0 && extra.contains("backgroundColor");
     }
 
-    /** 按钮标题 → 线路名：去掉前缀图标、「（N 集）」这类后缀与首尾空白。 */
-    private String lineDisplayName(String title) {
+    /**
+     * chip 的显示名：只剥规则加的标记（{@code UI.chip}/{@code UI.tag} 用 {@code ““””} 包选中态、
+     * 用 {@code <b><font color=…>} 上色），不改写业务文字——海阔页面上显示什么，宿主线路名就是什么。
+     */
+    private static String chipName(String title) {
         String name = stripHtml(title);
         if (TextUtils.isEmpty(name)) return "";
-        name = name.replaceAll("^[\\p{So}\\p{Sk}\\s🔁▶⚡]+", "");
-        name = name.replaceAll("[（(]\\s*\\d+\\s*集\\s*[)）]\\s*$", "");
-        name = name.replaceAll("[（(]\\s*点即播\\s*[)）]\\s*$", "");
+        name = name.replaceAll("^[“”\\s]+", "").replaceAll("[“”\\s]+$", "");
         return name.trim();
     }
 
-    /** 两条线路是不是同一批剧集地址（换线路按钮常常只是重刷同一张页面）。 */
+    /**
+     * 两条线路是不是同一批剧集。
+     *
+     * <p>按「地址集合」比，不比顺序：海阔的选集排序（正序/倒序）也是同一批 {@code scroll_button} chip，
+     * 点一下只是把同一批剧集按另一种顺序重排。用序列比会把倒序当成一条新线路，
+     * 用集合比则自然判定为同一批——这就是识别排序控件的依据，不需要维护「正序/倒序」这种字样表。
+     */
     private boolean sameEpisodes(List<PlayListParser.Line> lines, PlayListParser.Line candidate) {
         if (candidate == null || candidate.episodes.isEmpty()) return true;
-        StringBuilder key = new StringBuilder();
-        for (PlayListParser.Episode episode : candidate.episodes) key.append(episode.url).append('\n');
-        String candidateKey = key.toString();
+        java.util.Set<String> candidateSet = episodeUrls(candidate);
         for (PlayListParser.Line line : lines) {
-            StringBuilder other = new StringBuilder();
-            for (PlayListParser.Episode episode : line.episodes) other.append(episode.url).append('\n');
-            if (candidateKey.equals(other.toString())) return true;
+            if (episodeUrls(line).equals(candidateSet)) return true;
         }
         return false;
+    }
+
+    private java.util.Set<String> episodeUrls(PlayListParser.Line line) {
+        java.util.Set<String> urls = new java.util.TreeSet<>();
+        for (PlayListParser.Episode episode : line.episodes) urls.add(episode.url == null ? "" : episode.url);
+        return urls;
     }
 
     /** 列表条目 → 一条线路；条目 url 里如果再带播放列表文本（含 $ / 换行 / $$$），继续展开成多集。 */
     private PlayListParser.Line toLine(String lineName, List<ArticleList> items) {
         if (items == null || items.isEmpty()) return null;
         List<PlayListParser.Episode> episodes = new ArrayList<>();
+        List<PlayListParser.Episode> toastEpisodes = new ArrayList<>();
         int skipped = 0;
         for (ArticleList item : items) {
             if (item == null) continue;
@@ -696,6 +748,12 @@ public class HikerSpider extends Spider {
             if (isActionUrl(itemUrl)) {
                 // toast:// / copy:// / share:// / x5:// 这些是动作，点一下只提示或开网页，
                 // 列表里走动作卡没问题，但绝不能当成一集塞进播放列表。
+                // 唯一的例外是 toast 占位：规则没片源时会 push 一条 {@code toast://暂无播放线路} 当「线路」，
+                // 海阔详情页上这条线路是看得见的（点了才提示）。先收着，等确认整条线路没有真剧集时再保留它，
+                // 这样线路表不会凭空少一条，正常线路也不会混进假集。
+                if (itemUrl.startsWith("toast://") && !TextUtils.isEmpty(title)) {
+                    toastEpisodes.add(PlayListParser.newEpisode(title, itemUrl));
+                }
                 if (!TextUtils.isEmpty(title)) skipped++;
                 continue;
             }
@@ -713,6 +771,12 @@ public class HikerSpider extends Spider {
             episodes.add(PlayListParser.newEpisode(title, itemUrl));
         }
         if (episodes.isEmpty()) {
+            if (!toastEpisodes.isEmpty()) {
+                // 整条线路只有 toast 占位：海阔里这条线路确实存在（页面上是一条可点的线路，
+                // 点下去才提示「暂无片源」），照着保留，别让线路表比海阔少一条。
+                SpiderDebug.log(TAG, "toLine 线路「%s」没有真剧集，保留 %d 条 toast 占位", lineName, toastEpisodes.size());
+                return PlayListParser.newLine(TextUtils.isEmpty(lineName) ? DEFAULT_LINE : lineName, toastEpisodes);
+            }
             if (skipped > 0) SpiderDebug.log(TAG, "toLine 线路「%s」全是按钮/文本，丢弃 %d 条", lineName, skipped);
             return null;
         }
@@ -962,6 +1026,13 @@ public class HikerSpider extends Spider {
         return u.startsWith("http://") || u.startsWith("https://");
     }
 
+    /** 日志里截一段看：规则脚本可能几 KB，整条打进日志会把后面的行全淹掉。 */
+    private static String briefForLog(String text) {
+        if (text == null) return "";
+        String one = text.replaceAll("\\s+", " ").trim();
+        return one.length() <= 160 ? one : one.substring(0, 160) + "…";
+    }
+
     private static boolean isImageUrl(String url) {
         if (TextUtils.isEmpty(url)) return false;
         // 封面卡把图片地址当 url（pic#.jpg# / pic?x=1），图片不是一集、也不是线路
@@ -1100,8 +1171,28 @@ public class HikerSpider extends Spider {
                 // split 会把它拆断，只有第一段是地址、其余全部是脚本。
                 int at = url.indexOf("@lazyRule=");
                 String base = url.substring(0, at);
-                String resolved = com.fongmi.hiker.engine.HikerEngine.lazyRule(
-                        url.substring(at + "@lazyRule=".length()), base, rule());
+                String script = url.substring(at + "@lazyRule=".length());
+                // 末层解析慢是「点了转圈几十秒」的唯一线索：规则脚本里的网络请求（站点接口）
+                // 全都跑在 lazyRule 里，宿主只能等。开始/结束各留一条，配上脚本长度与耗时，
+                // 才能区分「脚本慢」和「嗅探慢」。
+                SpiderDebug.log(TAG, "player lazyRule 开始 flag=%s base=%s scriptLen=%d script=%s",
+                        flag, briefForLog(base), script.length(), briefForLog(script));
+                long started = System.currentTimeMillis();
+                String resolved;
+                try {
+                    resolved = com.fongmi.hiker.engine.HikerEngine.lazyRule(script, base, rule());
+                } catch (Throwable e) {
+                    // lazyRule 内部已经兜了一层并返回空；能漏到这里的都是它自己没挡住的运行时错误，
+                    // 一定要把原文记下来，不能再让异常变一句无内容的 toast。
+                    SpiderDebug.log(TAG, "player lazyRule 抛错 耗时=%dms base=%s err=%s",
+                            System.currentTimeMillis() - started, briefForLog(base),
+                            com.fongmi.hiker.engine.HikerEngine.describeError(e));
+                    resolved = "";
+                }
+                long cost = System.currentTimeMillis() - started;
+                SpiderDebug.log(TAG, "player lazyRule 结束 耗时=%dms base=%s 结果长度=%d",
+                        cost, briefForLog(base), resolved == null ? 0 : resolved.length());
+                if (resolved == null) resolved = "";
                 if (TextUtils.isEmpty(resolved)) {
                     // 脚本什么都没给。base 若是 #noLoading# 这种纯标记（规则常把整条地址放在脚本里算），
                     // 拿它去嗅探只会白等一次超时，直接按解析失败收场并留下原因。
@@ -1166,7 +1257,20 @@ public class HikerSpider extends Spider {
         playUrl = HikerEngine.urlOfLink(playUrl);
             // hiker 把请求头挂在地址末尾：http://x/a.m3u8;{cookie@k=v&&referer@http://y}
             java.util.Map<String, String> suffixHeaders = com.fongmi.hiker.utils.HttpParser.getHeaders(playUrl);
-            String sniffUrl = com.fongmi.hiker.utils.HttpParser.getRealUrlFilterHeaders(playUrl);
+            String sniffUrl = com.fongmi.hiker.utils.HttpParser.getPlayUrl(playUrl);
+            // 对齐 hiker HttpParser.getPlayData：播放用的地址只取第一个 ; 之前那段（不是「末段是 {…} 才截」），
+            // 否则 http://x/a.m3u8;get;UTF-8 这种写法会把 ;get;UTF-8 一起交给播放器，请求必然取不到流。
+            if (!TextUtils.equals(sniffUrl, com.fongmi.hiker.utils.HttpParser.getRealUrlFilterHeaders(playUrl))) {
+                SpiderDebug.log(TAG, "player 地址按 hiker 语义取第一段 raw=%s real=%s",
+                        briefForLog(playUrl), briefForLog(sniffUrl));
+            }
+            String meth = com.fongmi.hiker.utils.HttpParser.getMethod(playUrl);
+            String charset = com.fongmi.hiker.utils.HttpParser.getCharset(playUrl);
+            if (!TextUtils.isEmpty(meth) || !TextUtils.isEmpty(charset)) {
+                // 方法/编码段只对「抓取」有意义：宿主播放器只发 GET，也不改编码，
+                // 所以这里只记事实，不据此改播放行为（改行为属于功能变更，要单独确认）。
+                SpiderDebug.log(TAG, "player 地址带请求段 method=%s charset=%s flag=%s", meth, charset, flag);
+            }
             if (!isHttpUrl(sniffUrl)) {
                 SpiderDebug.log(TAG, "player 取到的不是 http(s) 地址，不做嗅探兜底 flag=%s url=%s", flag,
                         sniffUrl == null ? "" : sniffUrl.substring(0, Math.min(120, sniffUrl.length())));
@@ -1174,6 +1278,12 @@ public class HikerSpider extends Spider {
             }
             boolean direct = !sniffUrl.startsWith("hiker://") && com.fongmi.android.tv.utils.Sniffer.isVideoFormat(sniffUrl);
             JSONObject header = playHeader();
+            // 两种头来源命中与否要记下来：规则作者常把 Referer/Cookie 写在地址上，
+            // 一旦取不到流，先看这里就能分出「规则没给头」还是「给了没解析出来」。
+            SpiderDebug.log(TAG, "player 头来源 @headers=%d 个 %s；地址尾段头表=%d 个 %s", linkHeaders.size(),
+                    linkHeaders.keySet().toString(),
+                    suffixHeaders == null ? 0 : suffixHeaders.size(),
+                    suffixHeaders == null ? "" : suffixHeaders.keySet().toString());
             for (java.util.Map.Entry<String, String> entry : linkHeaders.entrySet()) {
             try {
                 header.put(entry.getKey(), entry.getValue());
@@ -1204,6 +1314,15 @@ public class HikerSpider extends Spider {
             }
             SpiderDebug.log(TAG, "player flag=%s direct=%s headerCount=%d ua=%s url=%s", flag, String.valueOf(direct),
                     header.length(), header.optString("User-Agent"), sniffUrl);
+            // 把真正交给播放器的头逐项记下来：取不到流时能一眼看出是缺 Referer/Cookie，
+            // 还是地址本身被判成了「需要嗅探」（parse=1）却拿不到播放列表。
+            StringBuilder hdr = new StringBuilder();
+            java.util.Iterator<String> keys = header.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                hdr.append(k).append('=').append(header.optString(k)).append("; ");
+            }
+            SpiderDebug.log(TAG, "player 交付 parse=%d url=%s headers=[%s]", direct ? 0 : 1, sniffUrl, hdr);
             JSONObject root = new JSONObject();
             root.put("parse", direct ? 0 : 1);
             root.put("url", sniffUrl);
@@ -2528,6 +2647,9 @@ public class HikerSpider extends Spider {
         try {
             String ua = com.fongmi.hiker.constants.UAEnum.getByCode(rule.getUa()).getContent();
             if (!TextUtils.isEmpty(ua)) header.put("User-Agent", ua);
+            // 站点对 UA 敏感时（api.hclyz 这类）这是唯一的线索：规则 ua 是 pc/mobile/auto 哪一个、
+            // 换算出来是否为空。只记事实，不改取值。
+            SpiderDebug.log(TAG, "playHeader uaCode=%s ua=%s", rule.getUa(), TextUtils.isEmpty(ua) ? "(空)" : ua);
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "playHeader ua fail msg=%s", e.getMessage());
         }

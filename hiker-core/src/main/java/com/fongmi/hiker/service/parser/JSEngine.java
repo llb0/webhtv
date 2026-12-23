@@ -16,6 +16,7 @@ import com.fongmi.hiker.compat.HikerLog;
 import com.fongmi.hiker.constants.ArticleColTypeEnum;
 import com.fongmi.hiker.constants.JSONPreFilter;
 import com.fongmi.hiker.constants.UAEnum;
+import com.fongmi.hiker.engine.HikerEngine;
 import com.fongmi.hiker.model.MovieRule;
 import com.fongmi.hiker.ui.home.model.ArticleList;
 import com.fongmi.hiker.ui.home.model.ArticleListRule;
@@ -1599,8 +1600,9 @@ public class JSEngine {
         HikerLog.d("require url=%s rule=%s", url, getString(r));
         if (StringUtil.isEmpty(url)) throw new Exception("require 地址为空");
         String code;
+        boolean pageRequire = url.startsWith("hiker://page/") || url.indexOf("://") < 0;
         if (url.startsWith("hiker://page/")) {
-            code = pageRule(getRuleTitle(getString(r)), url);
+            code = pageRuleSoft(getRuleTitle(getString(r)), url);
         } else if (url.startsWith("hiker://") || url.startsWith("file://")) {
             Object fetched = fetchByHiker(url, null, false);
             code = fetched instanceof String ? (String) fetched : "";
@@ -1613,11 +1615,20 @@ public class JSEngine {
             // 手册「$.require」：支持不写 hiker://page/，直接传子页面名称。
             // 规则里大量写成 $.require("gz70").home()，按地址处理会直接抛「地址不支持」，
             // 异常被规则的 try/catch 吞掉，页面就只剩「正在加载」。
-            code = pageRule(getRuleTitle(getString(r)), "hiker://page/" + url);
+            code = pageRuleSoft(getRuleTitle(getString(r)), "hiker://page/" + url);
         } else {
             throw new Exception("require 地址不支持：" + url);
         }
-        if (StringUtil.isEmpty(code)) throw new Exception("require 内容为空：" + url);
+        if (StringUtil.isEmpty(code)) {
+            if (pageRequire) {
+                // hiker 的 $.require 找不到页面时不会抛错，脚本拿到 undefined 自己处理
+                // （规则普遍写成 try{…}catch(e){} 兜底，或者先判空）。这里原来直接抛异常，
+                // 异常又被规则的 catch 吞掉，页面上只表现为「组件少一块」，看不出原因。
+                HikerLog.w("require 取不到页面内容，按海阔语义返回 undefined url=%s", url);
+                return Undefined.instance;
+            }
+            throw new Exception("require 内容为空：" + url);
+        }
         if (code.startsWith("js:")) code = code.substring(3);
         // 手册「$工具」：页面可以用 $.exports 导出模块，$.require 拿到的就是它；
         // 没导出时仍然返回 eval 完成值（老规则的写法）。
@@ -1643,6 +1654,19 @@ public class JSEngine {
         Context context = Context.getCurrentContext();
         Scriptable scope = ((IdFunctionObject) evalObj).getParentScope();
         return ((IdFunctionObject) evalObj).call(context, scope, scope, new Object[]{code});
+    }
+
+    /**
+     * {@code require} 用的宽松版：页面不存在时返回空串（后续按 undefined 交给脚本），不抛异常。
+     * 抛异常在规则侧会被 try/catch 吞成「少一块 UI」，拿不到任何提示，所以诊断信息留在日志里。
+     */
+    private String pageRuleSoft(String ruleTitle, String url) {
+        try {
+            return pageRule(ruleTitle, url);
+        } catch (Throwable e) {
+            HikerLog.w("require 取页面失败（按 undefined 继续）url=%s err=%s", url, HikerEngine.describeError(e));
+            return "";
+        }
     }
 
     /** 从规则的 pages 表里按 path 取子规则体（对应 hiker 的 PageParser.parsePageRule）。 */

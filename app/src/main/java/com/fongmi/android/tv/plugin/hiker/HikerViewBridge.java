@@ -73,7 +73,8 @@ public class HikerViewBridge {
         JSONObject playing = new JSONObject();
         try {
             playing.put("playing", true);
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "hikerView playing 标记写入失败 err=%s", HikerPageSession.describe(e));
         }
         return playing;
     }
@@ -101,7 +102,8 @@ public class HikerViewBridge {
             try {
                 result = dispatch(method, payload == null ? "" : payload);
             } catch (Throwable e) {
-                SpiderDebug.log(TAG, "hikerView 调用失败 method=%s err=%s", method, e.toString());
+                SpiderDebug.log(TAG, "hikerView 调用失败 method=%s payloadLen=%d err=%s",
+                        method, payload == null ? 0 : payload.length(), HikerPageSession.describe(e));
                 result = error("规则执行失败：" + e.getMessage());
             }
             String vod = result.optString("vod");
@@ -191,7 +193,8 @@ public class HikerViewBridge {
         JSONObject object = new JSONObject();
         try {
             object.put("error", message == null ? "" : message);
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "hikerView 错误字段写入失败 msg=%s err=%s", message, HikerPageSession.describe(e));
         }
         return object;
     }

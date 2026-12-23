@@ -163,6 +163,39 @@ public final class HttpParser {
         return headers;
     }
 
+    /**
+     * hiker 播放时取地址的方式：{@code HttpParser.getPlayData} 的非播放列表分支里，
+     * 地址只取第一个 {@code ;} 之前的部分（{@code url.split(";")[0]}），头表另由
+     * {@link #getHeaders(String)} 解析。
+     *
+     * <p>别拿 {@link #getRealUrlFilterHeaders(String)} 代替：那个只在「末段是 {@code {…}} 头表」时
+     * 才截断，规则写成 {@code http://x/a.m3u8;get;UTF-8}（无头表）时会把 {@code ;get;UTF-8}
+     * 留在地址里，播放器请求的就是一个不存在的地址——海阔能播、我们取不到流的分歧就在这。
+     */
+    public static String getPlayUrl(String sourceUrl) {
+        if (TextUtils.isEmpty(sourceUrl)) return "";
+        int cut = sourceUrl.indexOf(';');
+        return cut < 0 ? sourceUrl : sourceUrl.substring(0, cut);
+    }
+
+    /** 地址上的请求方式段（hiker {@code getUrlAppendUA} 写入 {@code ;get} / {@code ;post}），缺省返回空。 */
+    public static String getMethod(String sourceUrl) {
+        String[] d = TextUtils.isEmpty(sourceUrl) ? new String[0] : sourceUrl.split(";");
+        if (d.length < 2) return "";
+        String m = d[1] == null ? "" : d[1].trim();
+        if ("*".equals(m)) return "";
+        return m;
+    }
+
+    /** 地址上的编码段（hiker {@code getCode}：第 3 段，{@code *} 视为 UTF-8），缺省返回空。 */
+    public static String getCharset(String sourceUrl) {
+        String[] d = TextUtils.isEmpty(sourceUrl) ? new String[0] : sourceUrl.split(";");
+        if (d.length < 3) return "";
+        String c = d[2] == null ? "" : d[2].trim();
+        if ("*".equals(c)) return "UTF-8";
+        return c;
+    }
+
     /** 去掉末尾那段头表，拿真正可以请求/播放的地址。 */
     public static String getRealUrlFilterHeaders(String sourceUrl) {
         if (TextUtils.isEmpty(sourceUrl)) return "";
