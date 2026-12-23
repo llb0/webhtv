@@ -82,6 +82,8 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
     /** 图集/正文自带的请求头（规则给的 Referer/Cookie）：页面里的图片要按它去取，否则多半 403。 */
     private volatile Map<String, String> mediaHeaders = new LinkedHashMap<>();
     private int delivered;
+    /** 焦点注入日志只打前几次：一直打会把日志刷满，注入本身每次都要做。 */
+    private int focusInjected;
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
@@ -90,15 +92,75 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
         String api = getIntent().getStringExtra(EXTRA_API);
         String name = getIntent().getStringExtra(EXTRA_NAME);
         setTitle(TextUtils.isEmpty(name) ? getString(com.fongmi.android.tv.R.string.hiker_view_title) : name);
+        applyWindowTheme();
         session = new HikerPageSession(siteKey, api);
         ruleUa = ruleUa();
         setContentView(build());
         setupWeb();
     }
 
+    /** 当前是不是系统/宿主的深色模式：海阔视界自己跟随它，海阔视图也要跟着走。 */
+    private boolean isNightMode() {
+        try {
+            return (getResources().getConfiguration().uiMode
+                    & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                    == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "hikerView 读取深色模式失败，按深色处理 err=%s", HikerPageSession.describe(e));
+            return true;
+        }
+    }
+
+    /**
+     * 窗口与状态栏跟着深色/浅色走，别让两者打架。
+     *
+     * <p>海阔视界本身跟随系统深色/浅色，页面底色也必须跟着变（浅色系统上刷深色页面，
+     * 状态栏、滚动条、手势区都会对不上）。这里按同一套判断给窗口底色，并把系统栏图标的明暗
+     * 调到与底色相反：深底配浅色图标、浅底配深色图标。
+     */
+    private void applyWindowTheme() {
+        try {
+            android.view.Window window = getWindow();
+            boolean night = isNightMode();
+            int barColor = Color.parseColor(night ? "#0F1115" : "#FFFFFF");
+            window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(barColor));
+            window.setStatusBarColor(barColor);
+            window.setNavigationBarColor(barColor);
+            boolean lightIcons = night;
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                android.view.WindowInsetsController controller = window.getInsetsController();
+                if (controller != null) {
+                    // APPEARANCE_LIGHT_* = 深色图标（配浅底）；深色底必须把它清掉。
+                    int mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    controller.setSystemBarsAppearance(lightIcons ? 0 : mask, mask);
+                }
+            } else {
+                int flags = window.getDecorView().getSystemUiVisibility();
+                if (lightIcons) {
+                    flags &= ~(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                        flags &= ~(View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+                    }
+                } else {
+                    flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                        flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                    }
+                }
+                window.getDecorView().setSystemUiVisibility(flags);
+            }
+            SpiderDebug.log(TAG, "hikerView 窗口跟随主题 night=%s status=%s",
+                    String.valueOf(night), night ? "#0F1115" : "#FFFFFF");
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "hikerView 窗口主题设置失败 err=%s", HikerPageSession.describe(e));
+        }
+    }
+
     private View build() {
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#0F1115"));
+        // 容器底色跟着主题：页面还没画出来、或者表层滚动回弹时露的是它，写死深色在浅色模式下会闪黑。
+        root.setBackgroundColor(Color.parseColor(isNightMode() ? "#0F1115" : "#FFFFFF"));
         web = new WebView(this);
         root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         hint = new TextView(this);
@@ -130,7 +192,7 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
         settings.setBuiltInZoomControls(false);
         settings.setTextZoom(100);
         if (!TextUtils.isEmpty(ruleUa)) settings.setUserAgentString(ruleUa);
-        web.setBackgroundColor(Color.parseColor("#0F1115"));
+        web.setBackgroundColor(Color.parseColor(isNightMode() ? "#0F1115" : "#FFFFFF"));
         web.setFocusable(true);
         web.setFocusableInTouchMode(true);
         web.setVerticalScrollBarEnabled(false);
@@ -152,7 +214,10 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
                 // 电视上不给 WebView 焦点，方向键就落不到网页里
                 view.requestFocus();
                 boolean tv = com.fongmi.android.tv.utils.Util.isLeanback();
-                String script = "window.HikerView && window.HikerView.start({tv:" + tv + ",ua:" + JSONObject.quote(ruleUa) + "})";
+                // 深色/浅色与宿主保持一致：页面里的 CSS 变量整套切换，不是只改个背景色。
+                String script = "window.HikerView && window.HikerView.start({tv:" + tv
+                        + ",ua:" + JSONObject.quote(ruleUa)
+                        + ",theme:" + JSONObject.quote(isNightMode() ? "dark" : "light") + "})";
                 view.evaluateJavascript(script, null);
             }
 
@@ -248,8 +313,41 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
             if (TextUtils.isEmpty(ua)) ua = rule.optString("ua", "");
             return ua;
         } catch (Throwable e) {
+            SpiderDebug.log(TAG, "hikerView 取规则 UA 失败 site=%s err=%s", siteKey, HikerPageSession.describe(e));
             return "";
         }
+    }
+
+    // ------------------------------------------------------------------ 焦点注入
+
+    /**
+     * 遥控方向键的兜底注入。
+     *
+     * <p>页面里的焦点导航（assets/hiker-view/focus.js）只在 WebView 自己持有 Android 焦点时才收得到按键。
+     * 有的盒子上焦点会停在 Activity 根布局（WebView 加载完、或者从播放页回来之后），
+     * 这时按方向键整页毫无反应，看着像「页面卡死」。这里在 Activity 层截一道：
+     * 方向/确定键到达而 WebView 没焦点时，先把焦点注入 WebView，再让它自己处理。
+     */
+    @Override
+    public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        if (event.getAction() == android.view.KeyEvent.ACTION_DOWN && web != null && !web.hasFocus()) {
+            switch (event.getKeyCode()) {
+                case android.view.KeyEvent.KEYCODE_DPAD_UP:
+                case android.view.KeyEvent.KEYCODE_DPAD_DOWN:
+                case android.view.KeyEvent.KEYCODE_DPAD_LEFT:
+                case android.view.KeyEvent.KEYCODE_DPAD_RIGHT:
+                case android.view.KeyEvent.KEYCODE_DPAD_CENTER:
+                case android.view.KeyEvent.KEYCODE_ENTER:
+                    if (focusInjected++ < 3) {
+                        SpiderDebug.log(TAG, "hikerView 焦点注入 WebView keyCode=%d", event.getKeyCode());
+                    }
+                    web.requestFocus();
+                    break;
+                default:
+                    break;
+            }
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     // ------------------------------------------------------------------ 返回
@@ -265,6 +363,7 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
             try {
                 result = session.back();
             } catch (Throwable e) {
+                SpiderDebug.log(TAG, "hikerView 返回上一页失败 err=%s", HikerPageSession.describe(e));
                 result = null;
             }
             JSONObject finalResult = result;

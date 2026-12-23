@@ -15,13 +15,23 @@
     var HOST = global.hikerHost;
     var pending = new Map();
     var seq = 0;
-    var state = {title: '', kind: 'list', canBack: false, canPage: false, tv: false, busy: false};
+    // focusIndex 记「用户点的是第几条」：整页重绘后 DOM 全换，靠它把焦点放回原处（电视端必须）。
+    var state = {title: '', kind: 'list', canBack: false, canPage: false, tv: false, busy: false, focusIndex: -1, theme: 'dark',
+        // 已渲染的条目和当前横竖屏：横竖屏一换，列数（landSpanCount）就变，整页得按新跨度重排。
+        items: [], land: isLand()};
+
+    function isLand() {
+        return window.innerWidth > window.innerHeight;
+    }
 
     var page = document.getElementById('page');
     var sentinel = document.getElementById('sentinel');
     var titleEl = document.getElementById('title');
     var statusEl = document.getElementById('status');
     var toastEl = document.getElementById('toast');
+    var pickerEl = document.getElementById('picker');
+    var pickerGrid = document.getElementById('picker-grid');
+    var pickerIndex = [];
     var toastTimer = 0;
 
     // ------------------------------------------------------------------ 与宿主通信
@@ -74,6 +84,50 @@
         statusEl.textContent = busy ? (text || '加载中…') : '';
     }
 
+    /** chip 行放不下时才露右侧展开按钮（和本体一致：裁切 + 圆形箭头）。 */
+    function measureChips() {
+        var wraps = page.querySelectorAll('.chipswrap');
+        for (var i = 0; i < wraps.length; i++) {
+            var row = wraps[i].querySelector('.chips');
+            var over = global.HikerRender.overflowOf(row);
+            wraps[i].classList.toggle('overflow', over);
+        }
+    }
+
+    function closePicker() {
+        pickerEl.classList.add('hidden');
+        pickerGrid.innerHTML = '';
+        pickerIndex = [];
+    }
+
+    /** 展开一行 chip：把这一行的项原样铺成网格，点哪项就等于点哪个 chip。 */
+    function openPicker(wrap) {
+        if (!wrap) return;
+        var chips = wrap.querySelectorAll('.chip');
+        if (!chips.length) return;
+        var html = '';
+        pickerIndex = [];
+        for (var i = 0; i < chips.length; i++) {
+            pickerIndex.push(chips[i].getAttribute('data-i'));
+            html += '<div class="pick focusable" tabindex="0" role="button" data-p="' + i + '">' +
+                chips[i].innerHTML + '</div>';
+        }
+        pickerGrid.innerHTML = html;
+        pickerEl.classList.remove('hidden');
+        var first = pickerGrid.querySelector('.pick');
+        if (first && state.tv) {
+            try { first.focus({preventScroll: true}); } catch (e) { }
+        }
+    }
+
+    function pick(value) {
+        var index = parseInt(value, 10);
+        var target = pickerIndex[index];
+        closePicker();
+        if (target === undefined || target === null || target === '') return;
+        click(parseInt(target, 10), '');
+    }
+
     function setTitle(text) {
         if (text === undefined || text === null) return;
         state.title = text;
@@ -116,15 +170,24 @@
         if (result.kind) state.kind = result.kind;
 
         var list = append ? (result.append || []) : (result.items || []);
+        // 留一份已渲染数据：转屏时要按另一套 spans 重排，不能只改 CSS。
+        if (!append) state.items = [];
+        for (var k = 0; k < list.length; k++) state.items.push(list[k]);
         if (!append) page.innerHTML = '';
         if (list.length) {
             page.insertAdjacentHTML('beforeend', global.HikerRender.render(list, state.tv));
         }
         if (!append) {
             window.scrollTo(0, 0);
-            if (state.tv) global.HikerFocus.focusFirst();
+            if (state.tv) {
+                // 整页重绘把 DOM 换掉了，焦点也随之丢失：先按原下标放回同一条
+                // （分类切换后用户还要接着往下走），找不到再落到第一条。
+                var restored = global.HikerFocus.focusByIndex(state.focusIndex);
+                if (!restored) global.HikerFocus.focusFirst();
+            }
             if (!list.length) page.innerHTML = '<div class="loading">这一页没有内容</div>';
         }
+        measureChips();
         fillIfShort();
     }
 
@@ -173,6 +236,7 @@
 
     function click(index, value) {
         if (state.busy) return;
+        state.focusIndex = index;
         setBusy(true, '正在打开…');
         call('click', {index: index, value: value || ''}).then(function (result) {
             setBusy(false);
@@ -184,6 +248,11 @@
     }
 
     function back() {
+        // 浮层开着的时候，返回键先关浮层，不要直接把整页退掉。
+        if (pickerEl && !pickerEl.classList.contains('hidden')) {
+            closePicker();
+            return;
+        }
         if (!state.canBack) {
             HOST && HOST.action('exit');
             return;
@@ -367,10 +436,24 @@
         document.getElementById('back').addEventListener('click', back);
         document.getElementById('refresh').addEventListener('click', refresh);
 
+        pickerEl.addEventListener('click', function (event) {
+            var cell = event.target.closest ? event.target.closest('[data-p]') : null;
+            if (cell) {
+                pick(cell.getAttribute('data-p'));
+                return;
+            }
+            closePicker();
+        });
+
         page.addEventListener('click', function (event) {
             var box = event.target.closest ? event.target.closest('.inputbox') : null;
             if (box) {
                 if (event.target.closest('.go')) submitInput(box);
+                return;
+            }
+            var more = event.target.closest ? event.target.closest('.chip-more') : null;
+            if (more) {
+                openPicker(more.closest('.chipswrap'));
                 return;
             }
             var el = event.target.closest ? event.target.closest('[data-i]') : null;
@@ -409,6 +492,17 @@
 
     // ------------------------------------------------------------------ 翻页触发
 
+    // 字号/图片加载完宽度会变，chip 行是否溢出要重算一次，否则展开按钮会不出现或白占位。
+    window.addEventListener('resize', function () {
+        var land = isLand();
+        if (land !== state.land) {
+            state.land = land;
+            relayout();
+        }
+        measureChips();
+    });
+    window.addEventListener('load', function () { measureChips(); });
+
     function watchPaging() {
         if (typeof IntersectionObserver === 'function') {
             var observer = new IntersectionObserver(function (entries) {
@@ -425,6 +519,16 @@
         }, {passive: true});
     }
 
+    /** 转屏重排：整页按新的 span 表重画，滚动位置和电视焦点原样还回去。 */
+    function relayout() {
+        if (!state.items.length) return;
+        var y = window.scrollY;
+        page.innerHTML = global.HikerRender.render(state.items, state.tv);
+        measureChips();
+        window.scrollTo(0, y);
+        if (state.tv && state.focusIndex >= 0) global.HikerFocus.focusByIndex(state.focusIndex);
+    }
+
     // ------------------------------------------------------------------ 启动
 
     global.HikerView = {
@@ -432,6 +536,10 @@
             opts = opts || {};
             state.tv = !!opts.tv;
             document.documentElement.classList.toggle('tv-mode', state.tv);
+            // 深色/浅色跟宿主保持一致（海阔视界自己也是跟随系统）：
+            // 只切 html 上的 class，颜色全在 CSS 变量里，两种模式共用同一套布局。
+            state.theme = opts.theme === 'light' ? 'light' : 'dark';
+            document.documentElement.classList.toggle('theme-light', state.theme === 'light');
             if (state.tv) {
                 // 电视上输入框默认只读，按确定才进入编辑
                 document.addEventListener('focusin', function (event) {

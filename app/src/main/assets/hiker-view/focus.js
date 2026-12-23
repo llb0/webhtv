@@ -55,6 +55,9 @@
         if (!el || el.disabled) return false;
         if (el.tabIndex < 0) return false;
         if (el.getAttribute('aria-hidden') === 'true') return false;
+        // 「请选择」这类浮层打开时，背后的条目不该还能被遥控选中。
+        var cover = document.getElementById('picker');
+        if (cover && !cover.classList.contains('hidden') && !cover.contains(el)) return false;
         var style = window.getComputedStyle(el);
         if (!style || style.visibility === 'hidden' || style.display === 'none') return false;
         if (style.pointerEvents === 'none' && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') return false;
@@ -257,6 +260,16 @@
             return el.closest && el.closest('#page');
         });
         focusTo(content.length ? content[0] : list[0]);
+    };
+
+    /** 按条目下标注入焦点：整页重绘后 DOM 全换了，得把焦点放回用户刚才那一条。 */
+    api.focusByIndex = function (index) {
+        if (index === undefined || index === null || index < 0) return false;
+        var nodes = document.querySelectorAll('[data-i="' + index + '"]');
+        for (var i = 0; i < nodes.length; i++) {
+            if (isShown(nodes[i])) return focusTo(nodes[i]);
+        }
+        return false;
     };
 
     api.focusables = focusables;

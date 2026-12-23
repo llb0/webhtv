@@ -10,43 +10,71 @@
 (function (global) {
     'use strict';
 
-    /** 列数表：值 = 一行几列。 */
-    var COLS = {
-        movie_3: 3, movie_3_marquee: 3, movie_2: 2, movie_1: 1,
-        movie_1_left_pic: 1, movie_1_vertical_pic: 1, movie_1_vertical_pic_blur: 1,
-        text_1: 1, text_center_1: 1, text_2: 2, text_3: 3, text_4: 4, text_5: 5,
-        long_text: 1, rich_text: 1,
-        pic_3: 3, pic_3_square: 1, pic_2: 2, pic_2_card: 2,
-        pic_1: 1, pic_1_full: 1, pic_1_center: 1, pic_1_card: 1,
-        icon_4: 4, icon_4_card: 4, icon_small_4: 4, icon_small_3: 3,
-        icon_3_round_fill: 3, icon_3_fill: 3, icon_round_4: 4, icon_round_small_4: 4,
-        icon_2: 2, icon_2_round: 2,
-        line: 1, line_blank: 1, avatar: 1, text_icon: 1,
-        blank_block: 1, big_blank_block: 1, header: 1, footer: 1,
-        x5_webview_single: 1, input: 1, icon_1_search: 1,
-        card_pic_1: 1, card_pic_2: 2, card_pic_3: 3, card_pic_3_center: 3,
-        card_pic_2_2: 2, card_pic_2_2_left: 2
+    /**
+     * 海阔原生列表的栅格：GridLayoutManager(context, 60)，ItemDecoration 的 spanCount 就是 60。
+     * 每个 col_type 占几格由 ArticleColTypeEnum.getSpanCountByItemType 给，竖屏取 spanCount、横屏取 landSpanCount。
+     * 所以「一行几列」= 60 / span，别再拿 12 或别的基数去换算。
+     */
+    var GRID = 60;
+
+    /**
+     * code → [竖屏 span, leftRight, 横屏 span]，逐条从 ArticleColTypeEnum 的
+     * <init>(name, ordinal, itemType, code, leftRight, spanCount, landSpanCount) 抄来。
+     * leftRight 只有一份，横竖屏共用；变的只有 span（横屏列数变多）。
+     */
+    var COLTYPE = {
+        movie_3: [20, 12, 10], header: [60, 0, 60], footer: [60, 0, 60],
+        movie_1: [60, 0, 60], text_1: [60, 0, 60], text_2: [30, 10, 15],
+        pic_1: [60, 0, 60], pic_2: [30, 12, 15], movie_2: [30, 12, 15],
+        pic_3: [20, 3, 20], text_3: [20, 10, 20], text_4: [15, 10, 15],
+        icon_4: [15, 10, 10], icon_small_4: [15, 10, 10], icon_round_4: [15, 10, 10],
+        icon_round_small_4: [15, 10, 10], icon_2: [30, 10, 15], text_center_1: [60, 0, 60],
+        pic_1_full: [60, 0, 60], movie_1_left_pic: [60, 0, 60], movie_1_vertical_pic: [60, 0, 60],
+        long_text: [60, 0, 60], line: [60, 0, 60], rich_text: [60, 0, 60],
+        icon_small_3: [20, 10, 20], line_blank: [60, 0, 60], movie_3_marquee: [20, 12, 10],
+        avatar: [60, 0, 60], blank_block: [60, 0, 60], pic_3_square: [20, 0, 20],
+        big_blank_block: [60, 0, 60], pic_1_card: [60, 0, 60], icon_1_search: [60, 0, 60],
+        x5_webview_single: [60, 0, 60], icon_2_round: [30, 10, 15], icon_4_card: [15, 10, 10],
+        flex_button: [60, 2, 60], scroll_button: [60, 2, 60], card_pic_2: [30, 15, 15],
+        card_pic_2_2: [30, 15, 15], card_pic_2_2_left: [30, 15, 15], card_pic_1: [60, 15, 60],
+        input: [60, 12, 60], text_5: [12, 5, 12], movie_1_vertical_pic_blur: [60, 0, 60],
+        big_big_blank_block: [60, 0, 60], pic_2_card: [30, 10, 15], card_pic_3: [20, 15, 10],
+        icon_5: [12, 10, 12], text_icon: [60, 0, 60], pic_1_center: [60, 0, 60],
+        card_pic_3_center: [20, 15, 10], icon_3_round_fill: [20, 10, 20], icon_3_fill: [20, 10, 20],
+        video: [60, 0, 60], icon_1_left_pic: [60, 0, 60], icon_5_no_crop: [12, 10, 12],
     };
 
-    /** 左右留白（ArticleColTypeEnum 的 leftRight）。 */
-    var PAD = {
-        3: 'pad-3', 4: 'pad-4', 6: 'pad-6', 10: 'pad-10', 12: 'pad-12', 2: 'pad-2', 0: 'pad-0'
-    };
+    /** 当前行的已用格数，用来还原 GridLayoutManager 的 spanIndex。 */
+    var flowUsed = 0;
 
-    var PAD_OF = {
-        movie_3: 4, movie_3_marquee: 4, movie_2: 6, movie_1: 12,
-        movie_1_left_pic: 12, movie_1_vertical_pic: 12, movie_1_vertical_pic_blur: 12,
-        text_1: 12, text_center_1: 12, text_2: 10, text_3: 10, text_4: 10, text_5: 10,
-        long_text: 12, rich_text: 12,
-        pic_3: 4, pic_3_square: 4, pic_2: 6, pic_2_card: 6, pic_1: 12, pic_1_full: 12,
-        pic_1_center: 12, pic_1_card: 12,
-        icon_4: 3, icon_4_card: 3, icon_small_4: 3, icon_small_3: 4,
-        icon_3_round_fill: 4, icon_3_fill: 4, icon_round_4: 3, icon_round_small_4: 3,
-        icon_2: 6, icon_2_round: 6,
-        card_pic_1: 12, card_pic_2: 6, card_pic_2_2: 6, card_pic_2_2_left: 6,
-        card_pic_3: 4, card_pic_3_center: 4,
-        avatar: 12, text_icon: 12, header: 12, footer: 12
-    };
+    /** 海阔用 Configuration.orientation == ORIENTATION_LANDSCAPE 判横屏，取 landSpanCount。 */
+    function isLand() {
+        return window.innerWidth > window.innerHeight;
+    }
+
+    /**
+     * 还原 BaseDividerItem.getItemOffsets（ArticleListAdapter$MyDividerItem 只覆写了 getLeftRight，
+     * 即 dp(ArticleColTypeEnum.leftRight)，noBorder 恒 false，走的是常规分支）：
+     *
+     * <pre>
+     * left  = (spanCount - spanIndex) / spanCount * lr
+     * right = (spanCount + 1) * lr / spanCount - left
+     * </pre>
+     *
+     * 独占整行（span == spanCount）时 left = right = lr。结果就是「外侧 lr、列间也是 lr」。
+     */
+    function offsets(type) {
+        var v = COLTYPE[type] || [GRID, 0, GRID];
+        var span = isLand() ? v[2] : v[0], lr = v[1];
+        var spanIndex = flowUsed;
+        flowUsed += span;
+        if (flowUsed >= GRID - 1) flowUsed = 0;
+        if (!lr) return { span: span, left: 0, right: 0 };
+        if (span >= GRID) return { span: span, left: lr, right: lr };
+        var left = Math.round(lr * (GRID - spanIndex) / GRID * 10) / 10;
+        var right = Math.round((lr * (GRID + 1) / GRID - left) * 10) / 10;
+        return { span: span, left: left, right: Math.max(0, right) };
+    }
 
     function esc(text) {
         return String(text == null ? '' : text)
@@ -54,12 +82,126 @@
             .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     }
 
-    /** 海阔的文本着色约定：“红色” ‘橙色’。 */
+    /**
+     * 富文本白名单：海阔的标题/简介里带 <font color="#00CED1"><b>热门电影</b></font> 这类标签，
+     * 海阔按 Html.fromHtml 渲染，宿主要是一律 esc，页面上就直接露出标签源码。
+     *
+     * <p>只放行排版类标签：脚本/图片/链接一律拆成纯文本（<a> 不给，避免页内跳转框住用户）。
+     * 属性也只留颜色，且颜色值要过格式白名单，别的属性（onclick、style 里的 url()）全删。
+     */
+    var RICH_TAGS = {
+        B: 1, STRONG: 1, I: 1, EM: 1, U: 1, S: 1, STRIKE: 1, BR: 1,
+        FONT: 1, SPAN: 1, SMALL: 1, BIG: 1, P: 1, DIV: 1
+    };
+
+    /** 颜色值白名单：#rgb/#rrggbb/#rrggbbaa、颜色名、rgb()/rgba()。 */
+    function safeColor(value) {
+        var v = String(value == null ? '' : value).trim();
+        if (!v) return '';
+        if (/^#[0-9a-f]{3,8}$/i.test(v)) return v;
+        if (/^[a-z]{3,20}$/i.test(v)) return v;
+        if (/^rgba?\(\s*[\d.%\s,]+\)$/i.test(v)) return v;
+        return '';
+    }
+
+    /** 只保留白名单属性：font[color]、span/p/div 的 style 里只留 color。 */
+    function stripAttrs(el) {
+        var tag = (el.tagName || '').toUpperCase();
+        var keepColor = '';
+        if (tag === 'FONT') {
+            keepColor = safeColor(el.getAttribute('color'));
+        } else if (tag === 'SPAN' || tag === 'P' || tag === 'DIV') {
+            var style = el.getAttribute('style') || '';
+            var match = /(?:^|;)\s*color\s*:\s*([^;]+)/i.exec(style);
+            if (match) keepColor = safeColor(match[1]);
+        }
+        var names = [];
+        for (var i = 0; i < el.attributes.length; i++) names.push(el.attributes[i].name);
+        for (var j = 0; j < names.length; j++) el.removeAttribute(names[j]);
+        if (keepColor) {
+            if (tag === 'FONT') el.setAttribute('color', keepColor);
+            else el.setAttribute('style', 'color:' + keepColor);
+        }
+    }
+
+    /** 逐个节点清洗：不认识的标签拆成它的子节点，认识的标签只留颜色。 */
+    function cleanNode(node) {
+        var child = node.firstChild;
+        while (child) {
+            var next = child.nextSibling;
+            if (child.nodeType === 8) {
+                node.removeChild(child);
+            } else if (child.nodeType === 1) {
+                if (!RICH_TAGS[(child.tagName || '').toUpperCase()]) {
+                    // 不认识的标签剥壳保留文字，然后从头再走一遍（插入的子节点还没检查过）。
+                    while (child.firstChild) node.insertBefore(child.firstChild, child);
+                    node.removeChild(child);
+                    cleanNode(node);
+                    return;
+                }
+                cleanNode(child);
+                stripAttrs(child);
+            }
+            child = next;
+        }
+    }
+
+    /** 逐段文字套“红色”/‘橙色’着色（标签内部也照做，但不会破坏标签结构）。 */
+    function paintText(node) {
+        var child = node.firstChild;
+        while (child) {
+            var next = child.nextSibling;
+            if (child.nodeType === 3) {
+                var text = child.nodeValue || '';
+                if (text.indexOf('“') >= 0 || text.indexOf('‘') >= 0) {
+                    var span = document.createElement('span');
+                    span.innerHTML = esc(text)
+                        .replace(/“([^”]{0,80})”/g, '<span class="c-red">$1</span>')
+                        .replace(/‘([^’]{0,80})’/g, '<span class="c-orange">$1</span>');
+                    node.replaceChild(span, child);
+                }
+            } else if (child.nodeType === 1) {
+                paintText(child);
+            }
+            child = next;
+        }
+    }
+
+    /** 海阔的文本着色约定：“红色” ‘橙色’，同时按白名单解析内嵌的排版标签。 */
     function colorize(text) {
-        var out = esc(text);
-        out = out.replace(/“([^”]{0,80})”/g, '<span class="c-red">$1</span>');
-        out = out.replace(/‘([^’]{0,80})’/g, '<span class="c-orange">$1</span>');
-        return out;
+        var raw = stripCap(text);
+        if (!raw) return '';
+        if (raw.indexOf('<') < 0) {
+            // 没有标签就按纯文本走，省掉建 DOM 的开销（列表里绝大多数条目都是这种）。
+            return esc(raw)
+                .replace(/“([^”]{0,80})”/g, '<span class="c-red">$1</span>')
+                .replace(/‘([^’]{0,80})’/g, '<span class="c-orange">$1</span>');
+        }
+        // 用 DOMParser 而不是 createElement+innerHTML：解析出来的是惰性文档，
+        // 里面的 <img onerror>、<script> 不会加载也不会执行，清理前就等于安全。
+        var doc = new DOMParser().parseFromString('<div id="rt">' + raw + '</div>', 'text/html');
+        var box = doc ? doc.getElementById('rt') : null;
+        if (!box) return esc(raw);
+        cleanNode(box);
+        paintText(box);
+        return box.innerHTML;
+    }
+
+    /** 去掉标签后的可见文字（判断空 chip / 空标题用）。 */
+    /**
+     * 海阔给「纯文字胶囊」打的标记：title 前后包一对 ““ ”” 双引号。
+     * 它只是告诉客户端「这段按纯文字排、不要当按钮」，标记本身不能显示出来。
+     */
+    function stripCap(text) {
+        var s = String(text || '');
+        if (s.charCodeAt(0) === 8220 && s.charCodeAt(1) === 8220) s = s.slice(2);
+        var n = s.length;
+        if (n >= 2 && s.charCodeAt(n - 1) === 8221 && s.charCodeAt(n - 2) === 8221) s = s.slice(0, n - 2);
+        return s;
+    }
+
+    function plainText(html) {
+        return String(html == null ? '' : html).replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
     }
 
     function extraOf(item) {
@@ -94,11 +236,11 @@
         return ' data-i="' + index + '" tabindex="0" role="button"';
     }
 
-    function wrap(inner, cls, span, pad, index, extraStyle) {
-        var style = '--span:' + span + ';' + (extraStyle || '');
+    function wrap(inner, cls, off, index, extraStyle) {
+        var style = '--span:' + off.span + ';--ol:' + off.left + 'px;--or:' + off.right + 'px;' + (extraStyle || '');
         var clickable = index === undefined || index === null ? '' : openAttr(index);
         var focus = index === undefined || index === null ? '' : ' focusable';
-        return '<div class="item ' + (cls || '') + ' ' + (PAD[pad] || '') + focus + '" style="' + style + '"' + clickable + '>' + inner + '</div>';
+        return '<div class="item ' + (cls || '') + focus + '" style="' + style + '"' + clickable + '>' + inner + '</div>';
     }
 
     function pic(url, shape, alt) {
@@ -114,9 +256,7 @@
 
     function renderOne(item, index, tv) {
         var t = typeOf(item);
-        var cols = COLS[t] || 1;
-        var span = Math.round(60 / cols);
-        var pad = PAD_OF[t] === undefined ? 6 : PAD_OF[t];
+        var off = offsets(t);
         var title = titleOf(item);
         var desc = item && item.desc ? String(item.desc) : '';
         var url = (item && item.url) || '';
@@ -127,25 +267,35 @@
 
             // ---------------------------------------------------------- 影视卡片
 
+            // 海阔的 desc 是海报底部的角标（「蓝光超清」「更新至第8集」），不是图下的一行说明。
+            // 三列 item_movie_tools：图 150dip、角标 14sp 居中；两列 item_movie_two_col：图 120dip、角标 12sp 右对齐。
             case 'movie_3':
+                return wrap('<div class="card">' +
+                    '<div class="poswrap">' + pic(img, 'poster round') +
+                    (desc ? '<div class="badge">' + colorize(desc) + '</div>' : '') + '</div>' +
+                    '<div class="name">' + colorize(stripCap(title)) + '</div></div>',
+                    'movie poster-card', off, index);
+
             case 'movie_2':
-                return wrap('<div class="card">' + pic(img, 'poster round') +
-                    '<div class="name">' + colorize(title) + '</div>' +
-                    (desc ? '<div class="desc">' + colorize(desc) + '</div>' : '') + '</div>',
-                    'movie', span, pad, index);
+                return wrap('<div class="card">' +
+                    '<div class="poswrap">' + pic(img, 'poster round') +
+                    (desc ? '<div class="badge">' + colorize(desc) + '</div>' : '') + '</div>' +
+                    '<div class="name">' + colorize(stripCap(title)) + '</div></div>',
+                    'movie poster-card poster-2', off, index);
 
             case 'movie_3_marquee':
-                return wrap('<div class="card marquee">' + pic(img, 'poster round') +
-                    '<div class="name"><span>' + colorize(title) + '</span></div>' +
-                    (desc ? '<div class="desc">' + colorize(desc) + '</div>' : '') + '</div>',
-                    'movie', span, pad, index);
+                return wrap('<div class="card marquee">' +
+                    '<div class="poswrap">' + pic(img, 'poster round') +
+                    (desc ? '<div class="badge">' + colorize(desc) + '</div>' : '') + '</div>' +
+                    '<div class="name"><span>' + colorize(stripCap(title)) + '</span></div></div>',
+                    'movie poster-card', off, index);
 
             case 'movie_1':
                 return wrap('<div class="card one">' + pic(img, 'wide round') +
                     (title ? '<div class="name">' + colorize(title) + '</div>' : '') +
                     (desc ? '<div class="desc">' + colorize(desc) + '</div>' : '') + '</div>' +
                     (extra.lineVisible === false ? '' : '<div class="hr"></div>'),
-                    'movie', span, pad, index);
+                    'movie', off, index);
 
             case 'movie_1_left_pic':
                 return wrap('<div class="card one">' +
@@ -153,7 +303,7 @@
                     '<div class="body">' + (title ? '<div class="name">' + colorize(title) + '</div>' : '') +
                     (desc ? '<div class="desc">' + colorize(desc) + '</div>' : '') + '</div></div>' +
                     (extra.lineVisible === false ? '' : '<div class="hr"></div>') + '</div>',
-                    'movie', span, pad, index);
+                    'movie', off, index);
 
             case 'movie_1_vertical_pic':
                 return wrap('<div class="card one">' +
@@ -161,7 +311,7 @@
                     '<div class="body">' + (title ? '<div class="name">' + colorize(title) + '</div>' : '') +
                     (desc ? '<div class="desc">' + colorize(desc) + '</div>' : '') + '</div></div>' +
                     (extra.lineVisible === false ? '' : '<div class="hr"></div>') + '</div>',
-                    'movie', span, pad, index);
+                    'movie', off, index);
 
             case 'movie_1_vertical_pic_blur':
                 return wrap('<div class="blurwrap' + (extra.gradient ? ' gradient' : '') + '">' +
@@ -169,7 +319,7 @@
                     '<div class="fg row"><div class="thumb vert">' + pic(img, 'poster round') + '</div>' +
                     '<div class="body">' + (title ? '<div class="name">' + colorize(title) + '</div>' : '') +
                     (desc ? '<div class="desc">' + colorize(desc) + '</div>' : '') + '</div></div></div>',
-                    'movie', span, pad, index);
+                    'movie', off, index);
 
             // ---------------------------------------------------------- 文本
 
@@ -180,49 +330,51 @@
             case 'text_5':
                 return wrap('<div class="txt' + (extra.textAlign === 'left' ? ' left' : '') + '"' +
                     sizeStyle(extra) + '>' + colorize(title) + '</div>',
-                    'text', span, pad, index);
+                    'text', off, index);
 
             case 'text_center_1':
                 return wrap('<div class="txt center"' + sizeStyle(extra) + '>' + colorize(title) + '</div>',
-                    'text', span, pad, index);
+                    'text', off, index);
 
             case 'long_text':
                 return wrap('<div class="txt long"' + sizeStyle(extra) + '>' + colorize(title) + '</div>',
-                    'text', span, pad, index);
+                    'text', off, index);
 
             case 'rich_text':
                 return wrap('<div class="rich"' + richStyle(extra) + '>' + richHtml(title) + '</div>',
-                    'rich', span, pad, index);
+                    'rich', off, index);
 
             // ---------------------------------------------------------- 图片
 
             case 'pic_3':
-                return wrap(pic(img, 'poster round'), 'picitem', span, pad, index);
+                return wrap(pic(img, 'poster round'), 'picitem', off, index);
 
             case 'pic_3_square':
-                return wrap(pic(img, 'square round'), 'picitem', span, pad, index);
+                return wrap(pic(img, 'square round'), 'picitem', off, index);
 
             case 'pic_2':
-                return wrap(pic(img, 'poster round'), 'picitem', span, pad, index);
+                return wrap(pic(img, 'poster round'), 'picitem', off, index);
 
             case 'pic_2_card':
-                return wrap(pic(img, 'vertical round'), 'picitem', span, pad, index);
+                return wrap(pic(img, 'vertical round'), 'picitem', off, index);
 
             case 'pic_1':
-                return wrap(pic(img, 'wide round'), 'picitem', span, pad, index);
+                return wrap(pic(img, 'wide round'), 'picitem', off, index);
 
             case 'pic_1_full':
-                return wrap(pic(img, 'natural'), 'picitem', span, pad, index);
+                return wrap(pic(img, 'natural'), 'picitem', off, index);
 
             case 'pic_1_center':
                 return wrap('<div style="display:flex;justify-content:center">' +
                     '<div style="max-width:100%;max-height:45vh">' + pic(img, 'natural') + '</div></div>',
-                    'picitem', span, pad, index);
+                    'picitem', off, index);
 
             case 'pic_1_card':
-                return wrap('<div class="card">' + pic(img, 'wide round') +
-                    (title ? '<div class="name">' + colorize(title) + '</div>' : '') + '</div>',
-                    'picitem', span, pad, index);
+                // item_pic_one_card_col：图 150dip + 标题 18sp 粗体 + 简介 3 行（简介里的 \n 要保留换行）
+                return wrap('<div class="card one">' + pic(img, 'wide round') +
+                    (title ? '<div class="name">' + colorize(title) + '</div>' : '') +
+                    (desc ? '<div class="desc">' + colorize(desc) + '</div>' : '') + '</div>',
+                    'picitem', off, index);
 
             // ---------------------------------------------------------- 图标格
 
@@ -233,28 +385,30 @@
             case 'icon_round_small_4':
             case 'icon_3_round_fill':
             case 'icon_3_fill':
-            case 'icon_small_3': {
+            case 'icon_small_3':
+            case 'icon_5':
+            case 'icon_5_no_crop': {
                 var small = t.indexOf('small') >= 0;
                 var circle = t.indexOf('round') >= 0;
                 return wrap('<div class="iconcell' + (small ? ' small' : '') + '">' +
                     pic(img, circle ? 'circle' : 'square round') +
                     '<div class="label">' + colorize(title) + '</div></div>',
-                    'iconitem', span, pad, index);
+                    'iconitem', off, index);
             }
 
             case 'icon_2':
             case 'icon_2_round':
                 return wrap('<div class="iconrow">' + pic(img, t === 'icon_2_round' ? 'circle' : 'square round') +
                     '<div class="label">' + colorize(title) + '</div></div>',
-                    'iconitem', span, pad, index);
+                    'iconitem', off, index);
 
             // ---------------------------------------------------------- 杂项
 
             case 'line':
-                return wrap('<div class="hr"></div>', 'lineitem', 60, 12);
+                return wrap('<div class="hr"></div>', 'lineitem', off);
 
             case 'line_blank':
-                return wrap('<div class="hr blank"></div>', 'lineitem', 60, 12);
+                return wrap('<div class="hr blank"></div>', 'lineitem', off);
 
             case 'blank_block':
                 return wrap('<div class="gap"></div>', 'lineitem', 60, 0);
@@ -264,37 +418,41 @@
 
             case 'header':
             case 'footer':
-                return wrap('<div class="txt center">' + colorize(title) + '</div>', 'text', 60, 12, index);
+                return wrap('<div class="txt center">' + colorize(title) + '</div>', 'text', off, index);
 
             case 'avatar':
                 return wrap('<div class="avatar">' + pic(img, 'circle') +
                     '<div class="name">' + colorize(title) + '</div>' +
-                    (desc ? '<div class="extra">' + desc + '</div>' : '') + '</div>',
-                    'avataritem', 60, 12, index);
+                    (desc ? '<div class="extra">' + colorize(desc) + '</div>' : '') + '</div>',
+                    'avataritem', off, index);
 
             case 'text_icon':
-                return wrap('<div class="texticon"><div>' + colorize(title) + '</div>' +
-                    (img ? '<div class="pic"><img src="' + esc(img) + '" alt=""></div>' : '<div class="arrow"></div>') +
-                    '</div>', 'texticonitem', 60, 12, index);
+                // item_text_icon.xml：整行上下 10dip，左标题 15sp 单行、左缩进 14dip，
+                // 右侧图标 28dip、左右各 14dip。（规则里的 icon_right5 是海阔内置图，这里画成箭头）
+                return wrap('<div class="texticon"><div class="label">' + colorize(title) + '</div>' +
+                    (img && img.indexOf('hiker://') !== 0
+                        ? '<div class="pic"><img src="' + esc(img) + '" alt=""></div>'
+                        : '<div class="arrow"></div>') +
+                    '</div>', 'texticonitem', off, index);
 
             // ---------------------------------------------------------- 网页块
 
             case 'x5_webview_single':
-                return wrap(x5(item, url), 'x5item', 60, 12);
+                return wrap(x5(item, url), 'x5item', off);
 
             // ---------------------------------------------------------- 输入
 
             case 'input':
                 // 输入框整体不是一个可点条目：data-i 挂在 .inputbox 上，由里面的按钮/回车触发
-                return wrap(inputBox(item, index, extra, title, tv), 'inputitem', 60, 12);
+                return wrap(inputBox(item, index, extra, title, tv), 'inputitem', off);
 
             case 'icon_1_search':
                 return wrap('<div class="searchbar"><div class="lens"></div><div>' +
-                    esc(title || '搜索') + '</div></div>', 'searchitem', 60, 12, index);
+                    esc(title || '搜索') + '</div></div>', 'searchitem', off, index);
 
             default:
                 // 未知 col_type：按一行一列的文本兜底，绝不丢条目——丢了就是用户眼里的「内容没了」。
-                return wrap('<div class="txt">' + colorize(title || desc) + '</div>', 'text', 60, 12, index);
+                return wrap('<div class="txt">' + colorize(title || desc) + '</div>', 'text', off, index);
         }
     }
 
@@ -367,23 +525,39 @@
     }
 
     function renderChips(items, kind) {
-        var html = items.map(function (item, i) {
+        // 选中态不自己造：海阔的规则已经用 <font color> 把选中的项染成主色，
+        // 额外再套一层「选中底」会跟本体对不上，所以这里只按 title 里的颜色画。
+        var html = items.map(function (item) {
             var extra = extraOf(item);
-            var on = isOnChip(item);
             var size = parseFloat(extra.textSize);
             var style = size > 0 ? ' style="font-size:' + size + 'px"' : '';
-            if (extra.backgroundColor) style = ' style="background:' + esc(extra.backgroundColor) + (size > 0 ? ';font-size:' + size + 'px' : '') + '"';
-            return '<div class="chip focusable' + (on ? ' on' : '') + '"' + style +
-                ' tabindex="0" role="button" data-i="' + item.__i + '">' + colorize(item.title || '') + '</div>';
+            // title 就是 "<b></b>" 这类空占位 chip 不画：它没有可看的文字，只会变成一道空白长条。
+            var blank = plainText(item.title) === '' && !imageOf(item);
+            return '<div class="chip focusable' + (blank ? ' blank' : '') + '"' + style +
+                ' tabindex="0" role="button" data-i="' + item.__i + '">' +
+                (blank ? '' : colorize(stripCap(item.title || ''))) + '</div>';
         }).join('');
-        return '<div class="item chips' + (kind === 'scroll_button' ? ' scroll' : '') + '" style="--span:60">' + html + '</div>';
+        // 一行放不下时右侧浮一个圆形箭头，点开是「请选择」（跟海阔本体一致）。
+        var off = offsets(kind);
+        return '<div class="item chipswrap" style="--span:' + off.span + ';--ol:' + off.left + 'px;--or:' + off.right + 'px">' +
+            '<div class="chips' + (kind === 'scroll_button' ? ' scroll' : '') + '">' + html + '</div>' +
+            '<div class="chip-more focusable" tabindex="0" role="button" aria-label="更多"></div>' +
+            '</div>';
+    }
+
+    /** 一行 chip 里被裁掉的还有没有、要不要给展开按钮。 */
+    function overflowOf(row) {
+        if (!row) return false;
+        return row.scrollWidth - row.clientWidth > 2;
     }
 
     function renderStack(items, left) {
         var inner = items.map(function (item) {
             return cardPic(item, true);
         }).join('');
-        return '<div class="item' + (left ? ' cardstack-left' : '') + '" style="--span:30">' +
+        var off = offsets(left ? 'card_pic_2_2_left' : 'card_pic_2_2');
+        return '<div class="item' + (left ? ' cardstack-left' : '') + '" style="--span:' + off.span +
+            ';--ol:' + off.left + 'px;--or:' + off.right + 'px">' +
             '<div class="stack">' + inner + '</div></div>';
     }
 
@@ -401,8 +575,9 @@
     }
 
     function renderCardPicOne(item) {
-        var span = typeOf(item) === 'card_pic_1' ? 60 : 30;
-        return '<div class="item" style="--span:' + span + ';padding:4px 6px">' + cardPic(item) + '</div>';
+        var off = offsets(typeOf(item));
+        return '<div class="item" style="--span:' + off.span +
+            ';--ol:' + off.left + 'px;--or:' + off.right + 'px">' + cardPic(item) + '</div>';
     }
 
     /**
@@ -413,6 +588,8 @@
      */
     function render(items, tv) {
         var out = [];
+        // 每轮整页重排都从第 0 格开始：spanIndex 决定左右偏移，不重置会越滚越偏。
+        flowUsed = 0;
         for (var i = 0; i < items.length; i++) {
             var item = items[i];
             // 下标以宿主给的 index 为准：翻页时 append 回来的条目在原页里的位置不是这里的 i，
@@ -459,6 +636,8 @@
         typeOf: typeOf,
         esc: esc,
         colorize: colorize,
+        stripCap: stripCap,
+        overflowOf: overflowOf,
         extraOf: extraOf
     };
 })(window);
