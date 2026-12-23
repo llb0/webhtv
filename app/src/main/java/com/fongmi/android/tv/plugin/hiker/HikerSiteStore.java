@@ -114,7 +114,14 @@ public final class HikerSiteStore {
         Long last = TOUCHED.get(id);
         if (last != null && now - last < TOUCH_INTERVAL_MS) return;
         TOUCHED.put(id, now);
-        json.put("lastUseTime", now);
+        try {
+            json.put("lastUseTime", now);
+        } catch (org.json.JSONException e) {
+            // 理论上不会发生（key 固定、值是 long），但 org.json 的签名要求处理：
+            // 这里不吞掉、也不让调用方被迫 catch 一个不该出现的异常。
+            SpiderDebug.log(TAG, "touch fail id=%s err=%s", id, e.toString());
+            return;
+        }
         if (!writeRule(new File(dirOf(id), "rule.json"), json)) {
             SpiderDebug.log(TAG, "touch fail id=%s", id);
         }
@@ -790,7 +797,13 @@ public final class HikerSiteStore {
         if (file == null || json == null || json.length() == 0) return false;
         File dir = file.getParentFile();
         if (dir != null && !dir.exists() && !dir.mkdirs()) return false;
-        byte[] data = json.toString(2).getBytes(StandardCharsets.UTF_8);
+        byte[] data;
+        try {
+            data = json.toString(2).getBytes(StandardCharsets.UTF_8);
+        } catch (org.json.JSONException e) {
+            SpiderDebug.log(TAG, "writeRule 序列化失败 file=%s err=%s", file.getAbsolutePath(), e.toString());
+            return false;
+        }
         File tmp = new File(dir, file.getName() + ".tmp");
         File bak = new File(dir, file.getName() + ".bak");
         Path.write(tmp, data);
