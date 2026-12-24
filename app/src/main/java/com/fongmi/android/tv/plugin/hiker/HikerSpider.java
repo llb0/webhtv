@@ -99,6 +99,8 @@ public class HikerSpider extends Spider {
     public static final String WEB_FALLBACK_LINE = "网页播放";
     /** 换线路枚举里连续几条取不到剧集就收手（站点被拦时别继续灌请求）。 */
     private static final int MAX_CONSECUTIVE_EMPTY = 2;
+    /** 找「展开筛选」控件时最多试几个：页面里带 refreshPage 的 chip 一般就一两个。 */
+    private static final int MAX_EXPAND_TRIES = 3;
     /**
      * 首页预热筛选时最多摸几个分类（每类要重跑一次首页脚本）。
      * 以前写死 3：河豚这类把筛选放在 5 个分类页里各自 push，注定有两类永远没有筛选条，
@@ -501,6 +503,45 @@ public class HikerSpider extends Spider {
         SpiderDebug.log(TAG, "暂存整页剧集 vodLen=%d 集数=%d", vodId.length(), episodes.length());
     }
 
+    /**
+     * 视图详情页的多线路版本：海阔详情页的线路就是这个页面自己的一排 chip，
+     * 播放页要的是「线路 + 各自的剧集」。只递当前那一页的剧集会退化成一条「线路1」，
+     * 用户在海阔视图里看到的 6 条线路到播放页只剩 1 条——所以按线路分组一起递。
+     */
+    public static void putPendingDetail(String vodId, String name, String pic, List<PlayListParser.Line> lines) {
+        if (TextUtils.isEmpty(vodId) || lines == null || lines.isEmpty()) return;
+        JSONArray arr = new JSONArray();
+        int total = 0;
+        try {
+            for (PlayListParser.Line line : lines) {
+                if (line == null || line.episodes == null || line.episodes.isEmpty()) continue;
+                JSONArray eps = new JSONArray();
+                for (PlayListParser.Episode episode : line.episodes) {
+                    if (episode == null || TextUtils.isEmpty(episode.url)) continue;
+                    JSONObject ep = new JSONObject();
+                    ep.put("n", episode.name == null ? "" : episode.name);
+                    ep.put("u", episode.url);
+                    eps.put(ep);
+                }
+                if (eps.length() == 0) continue;
+                JSONObject item = new JSONObject();
+                item.put("n", line.name == null ? "" : line.name);
+                item.put("eps", eps);
+                arr.put(item);
+                total += eps.length();
+            }
+            if (arr.length() == 0) return;
+            JSONObject data = new JSONObject();
+            data.put("n", name == null ? "" : name);
+            data.put("pic", pic == null ? "" : pic);
+            data.put("lines", arr);
+            PENDING_DETAIL.put(vodId, data);
+            SpiderDebug.log(TAG, "暂存整页剧集 vodLen=%d 线路=%d 集数=%d", vodId.length(), arr.length(), total);
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "暂存整页剧集失败 err=%s", e.toString());
+        }
+    }
+
     /** 这一集刚才已经解析过（海阔视图点击时），播放页起播直接复用。 */
     public static void putPendingPlay(String url, String content) {
         if (TextUtils.isEmpty(url) || TextUtils.isEmpty(content)) return;
@@ -515,8 +556,15 @@ public class HikerSpider extends Spider {
         return TextUtils.isEmpty(url) ? null : PENDING_PLAY.remove(url.trim());
     }
 
-    /** 用视图递来的整页剧集拼出详情：一条线路、每集一条，地址仍交给 playerContent 逐集解析。 */
+    /**
+     * 用视图递来的整页剧集拼出详情：一条线路、每集一条，地址仍交给 playerContent 逐集解析。
+     *
+     * <p>视图这次递来的是多线路（{@code lines}）时按线路逐条拼：线路名原样用页面上的名字，
+     * 播放页的「线路」一栏就是海阔视图里那排 chip，数量与名字都对得上。
+     */
     private String detailFromPending(String id, JSONObject pending) throws Exception {
+        JSONArray lineArray = pending.optJSONArray("lines");
+        if (lineArray != null && lineArray.length() > 0) return detailFromPendingLines(id, pending, lineArray);
         JSONArray eps = pending.optJSONArray("eps");
         List<String> rows = new ArrayList<>();
         for (int i = 0; eps != null && i < eps.length(); i++) {
@@ -542,6 +590,69 @@ public class HikerSpider extends Spider {
         root.put("list", list);
         SpiderDebug.log(TAG, "详情用视图递来的整页剧集 集数=%d 线路=%s", rows.size(), DEFAULT_LINE);
         return root.toString();
+    }
+
+    /** 视图递来的多线路详情：线路名就是海阔视图里那排 chip 的文案，顺序也照页面来。 */
+    private String detailFromPendingLines(String id, JSONObject pending, JSONArray lineArray) {
+        List<String> froms = new ArrayList<>();
+        List<String> blocks = new ArrayList<>();
+        int total = 0;
+        for (int i = 0; i < lineArray.length(); i++) {
+            JSONObject line = lineArray.optJSONObject(i);
+            if (line == null) continue;
+            JSONArray eps = line.optJSONArray("eps");
+            List<String> rows = new ArrayList<>();
+            for (int j = 0; eps != null && j < eps.length(); j++) {
+                JSONObject ep = eps.optJSONObject(j);
+                if (ep == null) continue;
+                String u = ep.optString("u").trim();
+                if (TextUtils.isEmpty(u)) continue;
+                rows.add(playListName(stripHtml(ep.optString("n"))) + "$" + playListUrl(u));
+            }
+            if (rows.isEmpty()) continue;
+            String name = stripHtml(line.optString("n"));
+            froms.add(TextUtils.isEmpty(name) ? DEFAULT_LINE : name);
+            blocks.add(TextUtils.join("#", rows));
+            total += rows.size();
+        }
+        if (froms.isEmpty()) {
+            SpiderDebug.log(TAG, "视图递来的多线路全是空集，退回常规详情解析");
+            return "";
+        }
+        JSONObject vod = new JSONObject();
+        vod.put("vod_id", id);
+        vod.put("vod_name", pending.optString("n"));
+        vod.put("vod_pic", cleanPicUrl(pending.optString("pic")));
+        vod.put("vod_play_from", TextUtils.join("$$$", froms));
+        vod.put("vod_play_url", TextUtils.join("$$$", blocks));
+        JSONObject root = new JSONObject();
+        JSONArray list = new JSONArray();
+        list.put(vod);
+        root.put("list", list);
+        SpiderDebug.log(TAG, "详情用视图递来的整页剧集 线路=%d 集数=%d 线路名=%s", froms.size(), total,
+                TextUtils.join("/", froms));
+        return root.toString();
+    }
+
+    /**
+     * 海阔视图的详情页 → 宿主线路：与原生详情共用同一套枚举（{@link #detailLines}）。
+     *
+     * <p>视图点播时先按这条把页面上的线路逐条取回来，再一起递给播放页；只在播放页用当前那一页的
+     * 剧集，就会出现「视图里 6 条线路、播放页只有线路1」。
+     */
+    public List<PlayListParser.Line> linesOfDetail(ArticleListRule rule, String pageUrl, List<ArticleList> items) {
+        if (rule == null || items == null || items.isEmpty()) return new ArrayList<>();
+        com.fongmi.hiker.service.parser.JSEngine engine =
+                com.fongmi.hiker.service.parser.JSEngine.getInstance();
+        engine.beginSourceReuse();
+        try {
+            return detailLines(rule, pageUrl, items);
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "视图详情枚举线路失败 err=%s", e.toString());
+            return new ArrayList<>();
+        } finally {
+            engine.endSourceReuse();
+        }
     }
 
     /**
@@ -605,7 +716,11 @@ public class HikerSpider extends Spider {
                     }
                     continue;
                 }
-                if (sameEpisodes(lines, line)) {
+                if (chips.kindOf(item) != GRP_LINE && sameEpisodes(lines, line)) {
+                    // 只有「分组不明」的候选才按剧集集合去重：这种位置常常是正序/倒序这类排序按钮。
+                    // 分组名明确写着「线路」的，就是海阔详情页那排线路 chip——它们的剧集地址往往一模一样
+                    // （地址里是同一段 lazyRule，真正换的是脚本里的线路变量），按地址去重会把 6 条线路
+                    // 并成 1 条，播放页就只剩一条。
                     SpiderDebug.log(TAG, "detailLines 线路「%s」与已有线路剧集相同，跳过", name);
                     continue;
                 }
@@ -2223,6 +2338,55 @@ public class HikerSpider extends Spider {
     }
 
     /**
+     * 筛选行收在「展开」后面的站，替用户点一次把它取回来。
+     *
+     * <p>海阔本体里这一步是用户手点的（页面第一行是「展开」，点完才 push 出类型/地区/年份/排序）。
+     * 宿主原生列表没有地方摆这个按钮，所以默认态永远拿不到筛选行、筛选条恒为空。
+     *
+     * <p>认哪个控件：只认「点它会重算本页」的（地址里带 {@code @lazyRule=} 且脚本里调 {@code refreshPage}），
+     * 这是海阔里展开/收起唯一的实现方式；点完重跑页面，看筛选组有没有变多来确认。
+     * 一个都没摊开就把变量还原，别把状态弄脏。
+     */
+    private List<ArticleList> expandFilterArea(ArticleListRule rule, String url, List<ArticleList> items) {
+        if (items == null || items.isEmpty()) return null;
+        com.fongmi.hiker.service.parser.JSEngine engine = com.fongmi.hiker.service.parser.JSEngine.getInstance();
+        java.util.Map<String, String> snapshot = engine.snapshotVars();
+        int tried = 0;
+        try {
+            for (ArticleList item : items) {
+                if (item == null) continue;
+                String u = item.getUrl() == null ? "" : item.getUrl().trim();
+                if (!u.contains("@lazyRule=") || !u.contains("refreshPage")) continue;
+                String col = item.getType() == null ? "" : item.getType().trim().toLowerCase();
+                if (!col.startsWith("scroll_button") && !col.startsWith("flex_button") && !"text".equals(col)) continue;
+                if (++tried > MAX_EXPAND_TRIES) break;
+                String name = chipName(item.getTitle());
+                try {
+                    clickRule(u, rule);
+                } catch (Throwable e) {
+                    SpiderDebug.log(TAG, "展开筛选 点「%s」失败 err=%s", name, e.toString());
+                    continue;
+                }
+                List<ArticleList> next;
+                try {
+                    next = run(rule, url);
+                } catch (Throwable e) {
+                    SpiderDebug.log(TAG, "展开筛选 点「%s」后重跑失败 err=%s", name, e.toString());
+                    continue;
+                }
+                if (next == null || next.isEmpty()) continue;
+                int groups = chipFilterGroups(next).length();
+                SpiderDebug.log(TAG, "展开筛选 点「%s」后 条目=%d 筛选组=%d", name, next.size(), groups);
+                if (groups > 0) return next;
+            }
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "展开筛选失败 err=%s", e.toString());
+        }
+        engine.restoreVars(snapshot);
+        return null;
+    }
+
+    /**
      * 这个 chip 改的是哪个维度（类型/地区/年份/排序…）。
      *
      * <p>先看状态 JSON 里有哪些键的值等于这个 chip 的标题；「全部」这种值会同时出现在好几个键上，
@@ -2965,10 +3129,19 @@ public class HikerSpider extends Spider {
         String url = firstPageUrl(rule);
         long start = System.currentTimeMillis();
         List<ArticleList> items = run(rule, url);
-        JSONArray list = toVodList(rule, contents(items), true);
-        // 分类页渲染时把筛选 chip 一起 push 了出来：顺手回给宿主（网页端会即时显示筛选条，
-        // 原生端的筛选条只认 homeContent，靠首页的 warmClassFilters 预热）。
         JSONArray groups = chipFilterGroups(items);
+        // 有的站把筛选行放在「展开」后面：默认收起时页面只 push 一个「展开」chip，
+        // 点了它（脚本置位后 refreshPage）才把类型/地区/年份/排序几行 push 出来。
+        // 海阔本体里这一步是用户手点的，宿主原生列表没有地方放这个按钮，
+        // 于是在「这一页没有筛选组」时替用户点一次，把筛选行取回来。
+        if (groups.length() == 0) {
+            List<ArticleList> expanded = expandFilterArea(rule, url, items);
+            if (expanded != null) {
+                items = expanded;
+                groups = chipFilterGroups(items);
+            }
+        }
+        JSONArray list = toVodList(rule, contents(items), true);
         // 分类页 push 出来的筛选行按这个分类的 type_id 落进缓存：宿主下次回列表（homeContent）
         // 就能直接带上它，不必再靠首页预热去逐类重跑脚本。
         if (groups.length() > 0 && !TextUtils.isEmpty(clickUrl)) {

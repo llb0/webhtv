@@ -650,6 +650,34 @@ public class HikerPageSession {
         if (page == null || page.rule == null) return null;
         if (!"detail".equals(page.kind)) return null;
         if (TextUtils.isEmpty(page.vodId)) return null;
+        // 详情页的线路是页面自己那排 chip（河豚 6 条、4K影视 2 条）：逐条点一下重跑页面取回各自的剧集，
+        // 再一起递给播放页。只递当前这一页的剧集，播放页就永远只有一条「线路1」。
+        String pic = index >= 0 && index < page.raw.size()
+                ? HikerSpider.cleanPicUrl(page.raw.get(index).getPic()) : "";
+        String episode = index >= 0 && index < page.raw.size() && page.raw.get(index).getUrl() != null
+                ? page.raw.get(index).getUrl().trim() : "";
+        List<PlayListParser.Line> lines = new ArrayList<>();
+        try {
+            lines = new HikerSpider(siteKey, "hiker://site/" + siteId)
+                    .linesOfDetail(page.rule, page.url, page.raw);
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "hikerView 枚举线路失败 err=%s", describe(e));
+        }
+        int lineEpisodes = 0;
+        for (PlayListParser.Line line : lines) lineEpisodes += line.episodes.size();
+        if (lineEpisodes >= 2) {
+            HikerSpider.putPendingDetail(page.vodId, page.title, pic, lines);
+            HikerSpider.putPendingPlay(episode, content);
+            JSONObject result = new JSONObject();
+            put(result, "ok", true);
+            put(result, "vod", page.vodId);
+            put(result, "episode", episode);
+            put(result, "name", TextUtils.isEmpty(page.title) ? "" : page.title);
+            put(result, "pic", pic);
+            SpiderDebug.log(TAG, "hikerView 多线路交给宿主 片名=%s 线路=%d 集数=%d 定位集=%s",
+                    brief(page.title), lines.size(), lineEpisodes, brief(episode));
+            return result;
+        }
         JSONArray episodes = new JSONArray();
         java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
         for (ArticleList item : page.raw) {
@@ -663,10 +691,6 @@ public class HikerPageSession {
             episodes.put(ep);
         }
         if (episodes.length() < 2) return null;
-        String pic = index >= 0 && index < page.raw.size()
-                ? HikerSpider.cleanPicUrl(page.raw.get(index).getPic()) : "";
-        String episode = index >= 0 && index < page.raw.size() && page.raw.get(index).getUrl() != null
-                ? page.raw.get(index).getUrl().trim() : "";
         HikerSpider.putPendingDetail(page.vodId, page.title, pic, episodes);
         HikerSpider.putPendingPlay(episode, content);
         JSONObject result = new JSONObject();
