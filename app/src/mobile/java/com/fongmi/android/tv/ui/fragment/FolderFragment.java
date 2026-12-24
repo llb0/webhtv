@@ -121,6 +121,11 @@ public class FolderFragment extends BaseFragment {
         Optional.ofNullable(getChild()).ifPresent(f -> f.setFilter(key, value));
     }
 
+    /** 分类页刚拿到自己的筛选：让上级重算筛选按钮的显隐（首页那份可能本来就没有）。 */
+    public void onFilterGroupsChanged() {
+        Optional.ofNullable(getParent()).ifPresent(VodFragment::refreshFilterButton);
+    }
+
     public boolean canBack() {
         return getChildFragmentManager().getBackStackEntryCount() > 0;
     }

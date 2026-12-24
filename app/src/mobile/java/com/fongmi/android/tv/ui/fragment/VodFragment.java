@@ -328,6 +328,13 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         }
     }
 
+    /** 分类页刚拿到自己的筛选：重算当前页该显示「筛选」还是「链接」。 */
+    public void refreshFilterButton() {
+        if (mAdapter == null || mAdapter.getItemCount() == 0) return;
+        if (mBinding == null || mBinding.pager.getAdapter() == null) return;
+        setFabVisible(mBinding.pager.getCurrentItem());
+    }
+
     private boolean onMenuItemClick(MenuItem item) {
         if (item.getItemId() == R.id.multi_repo) {
             MultiRepoDialog.show(requireActivity());

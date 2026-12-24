@@ -131,15 +131,7 @@ public class HikerSpider extends Spider {
     private static final int MAX_CONSECUTIVE_EMPTY = 2;
     /** 找「展开筛选」控件时最多试几个：页面里带 refreshPage 的 chip 一般就一两个。 */
     private static final int MAX_EXPAND_TRIES = 3;
-    /**
-     * 首页预热筛选时最多摸几个分类（每类要重跑一次首页脚本）。
-     * 以前写死 3：河豚这类把筛选放在 5 个分类页里各自 push，注定有两类永远没有筛选条，
-     * 点进去空着（海阔是进分类页现拉，所以它「筛选项更全」）。按分类数走，只留一个安全上限。
-     */
-    private static final int MAX_FILTER_WARMUP = 8;
-    /** 首页预热筛选的总耗时上限：到点就带着已经摸到的分组返回，别把首页拖住。 */
-    private static final long FILTER_WARMUP_BUDGET_MS = 4000L;
-    /** 预热摸到的筛选（站点 → {分类 type_id: 分组}）：规则更新后 type_id 会变，旧键自然失效。 */
+    /** 分类页算出来的筛选（站点 → {分类 type_id: 分组}）：规则更新后 type_id 会变，旧键自然失效。 */
     private static final java.util.Map<String, JSONObject> FILTER_WARM_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
     /**
      * 分类名 → 它最近一次出现过的真实点击地址（键 = {@code 站点|分类名}）。
@@ -222,11 +214,6 @@ public class HikerSpider extends Spider {
                     // 不合并的话「电影/剧集」进去永远是空筛选条。
                     mergeCachedFilters(filters);
                     list = toVodList(rule, contents, true);
-                    if (filters.length() == 0 && cateClasses.length() > 1) {
-                        // 首页这一层没有筛选控件，缓存里也没有（第一次进这个站）：逐类摸一遍。
-                        filters = warmClassFilters(rule, cateClasses);
-                        cacheFilters(filters);
-                    }
                     SpiderDebug.log(TAG, "homeContent id=%s url=%s mode=dyn-classes classes=%d filters=%d items=%d cost=%dms",
                             siteId, url, classes.length(), filters.length(), list.length(), System.currentTimeMillis() - start);
                 } else {
@@ -2292,11 +2279,39 @@ public class HikerSpider extends Spider {
         JSONObject root = new JSONObject();
         JSONArray filters = chipFilterGroups(items);
         if (filters.length() == 0) return root;
-        for (int i = 0; i < cateClasses.length(); i++) {
-            root.put(cateClasses.getJSONObject(i).optString("type_id"), new JSONArray(filters.toString()));
-        }
+        // 首页这一层的控件条目只属于「当前渲染的这个分类」：chip 的点击脚本里写死了它自己的状态
+        // （河豚就是 {"cls":"movie",…}）。以前把同一份 chips 复制给所有分类，用户切到「剧集」
+        // 再点筛选，脚本把状态写回 cls:movie，和当前分类的 series 打架，规则按无效处理，
+        // 列表一条不变。所以这里只给首页当前选中的那一个分类挂，其余分类等它自己的分类页把筛选 push 出来
+        // （categoryContent 返回时由界面写回该分类，等价于海阔「进分类页现拉」）。
+        String tid = selectedClassId(items, cateClasses);
+        if (!TextUtils.isEmpty(tid)) root.put(tid, new JSONArray(filters.toString()));
         return root;
     }
+
+    /** 分类栏里当前选中项对应的 type_id：首页这份 chips 就是它这一页的筛选。 */
+    private String selectedClassId(List<ArticleList> items, JSONArray cateClasses) throws Exception {
+        if (cateClasses.length() == 0) return "";
+        String selectedName = "";
+        for (List<ArticleList> row : controlRows(items)) {
+            if (!isNavRow(row)) continue;
+            for (ArticleList item : row) {
+                if (isChipSelected(item)) {
+                    selectedName = cleanTitle(item.getTitle());
+                    break;
+                }
+            }
+            if (!TextUtils.isEmpty(selectedName)) break;
+        }
+        for (int i = 0; i < cateClasses.length(); i++) {
+            JSONObject cate = cateClasses.getJSONObject(i);
+            if (!TextUtils.isEmpty(selectedName) && selectedName.equals(cate.optString("type_name"))) {
+                return cate.optString("type_id");
+            }
+        }
+        return cateClasses.getJSONObject(0).optString("type_id");
+    }
+
 
     /** 把缓存里按分类记下的筛选组补进这份 filters（已有的不覆盖）。 */
     private void mergeCachedFilters(JSONObject filters) {
@@ -2316,7 +2331,7 @@ public class HikerSpider extends Spider {
         }
     }
 
-    /** 把 {type_id: 分组} 并进缓存：按分类覆盖，不整份替换（预热与分类页各自摸到的都要留下）。 */
+    /** 把 {type_id: 分组} 并进缓存：按分类覆盖，不整份替换（各分类页各自摸到的都要留下）。 */
     private void cacheFilters(JSONObject filters) {
         if (filters == null || filters.length() == 0) return;
         JSONObject cached = FILTER_WARM_CACHE.get(siteId);
@@ -2628,53 +2643,6 @@ public class HikerSpider extends Spider {
         }
     }
 
-    /**
-     * 首页就把每个分类的筛选摸一遍。
-     *
-     * <p>宿主的筛选条只从 homeContent 的 {@code filters}（按 type_id 分组）拿数据，分类页回什么都不看；
-     * 而河豚这类规则的筛选是「分类页渲染时才 push 的 chip」——不预热，点进任何一个分类都没有筛选条。
-     * 所以这里替用户把每个分类点一次、抓一次筛选控件，只取控件、丢掉列表，跑完还原变量，
-     * 有数量上限和总耗时上限：站点慢或分类多时宁可少几组筛选，也不让首页卡住。
-     */
-    private JSONObject warmClassFilters(ArticleListRule rule, JSONArray cateClasses) {
-        JSONObject root = new JSONObject();
-        int limit = Math.min(cateClasses.length(), MAX_FILTER_WARMUP);
-        String homeUrl = firstPageUrl(rule);
-        com.fongmi.hiker.service.parser.JSEngine engine = com.fongmi.hiker.service.parser.JSEngine.getInstance();
-        java.util.Map<String, String> snapshot = engine.snapshotVars();
-        long start = System.currentTimeMillis();
-        int ok = 0;
-        try {
-            for (int i = 0; i < limit; i++) {
-                if (System.currentTimeMillis() - start > FILTER_WARMUP_BUDGET_MS) {
-                    SpiderDebug.log(TAG, "filter warmup 超时，已摸到 %d/%d 个分类", ok, limit);
-                    break;
-                }
-                JSONObject cate = cateClasses.optJSONObject(i);
-                if (cate == null) continue;
-                String tid = cate.optString("type_id");
-                String payload = tid.startsWith(CATE_ID) ? tid.substring(CATE_ID.length()) : "";
-                JSONObject data = decode(payload);
-                String clickUrl = data == null ? "" : data.optString("u");
-                if (TextUtils.isEmpty(clickUrl)) continue;
-                try {
-                    clickRule(clickUrl, rule);
-                    rule.setPage(1);
-                    JSONArray groups = chipFilterGroups(run(rule, homeUrl));
-                    if (groups.length() > 0) {
-                        root.put(tid, groups);
-                        ok++;
-                    }
-                } catch (Throwable e) {
-                    SpiderDebug.log(TAG, "filter warmup 分类「%s」失败 err=%s", cate.optString("type_name"), e.toString());
-                }
-            }
-        } finally {
-            engine.restoreVars(snapshot);
-        }
-        SpiderDebug.log(TAG, "filter warmup classes=%d ok=%d cost=%dms", limit, ok, System.currentTimeMillis() - start);
-        return root;
-    }
 
     /** 点击脚本里 {@code "json":} 后面是对象的是筛选，是字符串（分类地址）的是分类。 */
     private boolean isFilterClick(String url) {
@@ -2811,6 +2779,22 @@ public class HikerSpider extends Spider {
         if (TextUtils.isEmpty(urls)) return "";
         String[] split = urls.split("&");
         return index >= 0 && index < split.length ? split[index] : split[0];
+    }
+
+    /**
+     * 分类名 → 它在规则 {@code class_name} 里的下标。
+     *
+     * <p>分类页重算时 {@code MY_CLASS_NAME}/{@code MY_CLASS_URL} 必须是这一页的分类：
+     * 以前一律 {@code applyEnv(rule, 0)}，在「剧集」页上跑脚本看到的分类名还是第一个，
+     * 规则按名字分派的逻辑就全走偏了。名字对不上时退回 0（与旧行为一致）。
+     */
+    private int classIndexByName(ArticleListRule rule, String name) {
+        if (TextUtils.isEmpty(rule.getClass_name()) || TextUtils.isEmpty(name)) return 0;
+        String[] names = rule.getClass_name().split("&");
+        for (int i = 0; i < names.length; i++) {
+            if (name.equals(names[i].trim())) return i;
+        }
+        return 0;
     }
 
     private int parseIndex(String tid) {
@@ -3242,7 +3226,7 @@ public class HikerSpider extends Spider {
             return "";
         }
         rule.setPage(page);
-        applyEnv(rule, 0);
+        applyEnv(rule, classIndexByName(rule, clickName));
         String url = firstPageUrl(rule);
         long start = System.currentTimeMillis();
         List<ArticleList> items = run(rule, url);
@@ -3260,7 +3244,7 @@ public class HikerSpider extends Spider {
         }
         JSONArray list = toVodList(rule, contents(items), true);
         // 分类页 push 出来的筛选行按这个分类的 type_id 落进缓存：宿主下次回列表（homeContent）
-        // 就能直接带上它，不必再靠首页预热去逐类重跑脚本。
+        // 就能直接带上它，不必等再把这个分类翻一遍。
         if (groups.length() > 0 && !TextUtils.isEmpty(clickUrl)) {
             String tid = CATE_ID + encode("", clickName, clickUrl, null, null, null);
             JSONObject one = new JSONObject();

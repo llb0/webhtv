@@ -78,6 +78,8 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
 
     private WebView web;
     private TextView hint;
+    /** 页面容器：系统深浅色变化时要把它的底色一起换掉，否则回弹/未绘制区域会露旧色。 */
+    private View root;
     private HikerPageSession session;
     private HikerViewBridge bridge;
     private String siteKey;
@@ -87,6 +89,30 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
     private int delivered;
     /** 焦点注入日志只打前几次：一直打会把日志刷满，注入本身每次都要做。 */
     private int focusInjected;
+
+    /**
+     * 系统深色/浅色切换：不重建 WebView，只把窗口底色、容器底色和页面里的 CSS 变量一起换掉。
+     *
+     * <p>清单里这个 Activity 声明了 {@code uiMode}，回调会送到这里而不是重建。重建会丢掉脚本状态、
+     * 当前所在页面和滚动位置（用户只是在系统里切一下外观，不该被弹回首页）。海阔视界本体切外观时
+     * 也是就地换色，不重开页面。
+     */
+    @Override
+    public void onConfigurationChanged(@androidx.annotation.NonNull android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        boolean night = isNightMode();
+        int color = Color.parseColor(night ? "#0F1115" : "#FFFFFF");
+        applyWindowTheme();
+        if (root != null) root.setBackgroundColor(color);
+        if (web != null) web.setBackgroundColor(color);
+        if (web != null) {
+            // 只切 class，不调 start()：start() 会重新 bind 并 open()，等于把用户弹回首页。
+            String script = "window.HikerView && window.HikerView.setTheme && window.HikerView.setTheme("
+                    + JSONObject.quote(night ? "dark" : "light") + ")";
+            web.evaluateJavascript(script, null);
+        }
+        SpiderDebug.log(TAG, "hikerView 系统深浅色切换 night=%s", String.valueOf(night));
+    }
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
@@ -173,6 +199,7 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
 
     private View build() {
         FrameLayout root = new FrameLayout(this);
+        this.root = root;
         // 容器底色跟着主题：页面还没画出来、或者表层滚动回弹时露的是它，写死深色在浅色模式下会闪黑。
         root.setBackgroundColor(Color.parseColor(isNightMode() ? "#0F1115" : "#FFFFFF"));
         web = new WebView(this);
@@ -186,6 +213,27 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
         lp.gravity = Gravity.CENTER;
         root.addView(hint, lp);
         return root;
+    }
+
+    /**
+     * 关掉 WebView 的「强制深色 / 算法暗化」。
+     *
+     * <p>Android 13 起 WebView 默认允许算法暗化：夜间模式下系统会把页面自己画的浅色底、深色字
+     * 再反一次色。海阔视图这份页面本来就用 {@code html.theme-light}/{@code :root} 自己管配色，
+     * 被系统再翻一遍就变成「展开简介后简介、线路、剧集一片黑」。同一个页面在浏览器里没有这层处理，
+     * 所以只在 App 内 WebView 出现。这里显式关掉，配色完全交给页面自己。
+     */
+    @SuppressWarnings("deprecation")
+    private void applyNoForceDark(WebSettings settings) {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                settings.setAlgorithmicDarkeningAllowed(false);
+            } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                settings.setForceDark(WebSettings.FORCE_DARK_OFF);
+            }
+        } catch (Throwable e) {
+            SpiderDebug.log("HikerView", "关闭 WebView 强制深色失败：%s", e.toString());
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -205,6 +253,7 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
         settings.setSupportZoom(false);
         settings.setBuiltInZoomControls(false);
         settings.setTextZoom(100);
+        applyNoForceDark(settings);
         if (!TextUtils.isEmpty(ruleUa)) settings.setUserAgentString(ruleUa);
         web.setBackgroundColor(Color.parseColor(isNightMode() ? "#0F1115" : "#FFFFFF"));
         web.setFocusable(true);

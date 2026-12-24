@@ -178,6 +178,37 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
         mBinding.swipeLayout.setRefreshing(false);
         mScroller.endLoading(result);
         if (size > 0) addVideo(result);
+        applyFiltersFromResult(result);
+    }
+
+    /**
+     * 分类页自己 push 出来的筛选行：写回这个分类，筛选按钮与弹窗立刻可用。
+     *
+     * <p>海阔的筛选本来就是「进分类页现拉」：这一页把列表和筛选一起给出来。宿主这边跟它一致，
+     * 不再为每个分类各预跑一次首页脚本（那等于进站先多点四五次请求，容易被站点当异常），
+     * 而是分类页第一页回来时顺带写回，界面再刷一次筛选按钮的显隐。
+     */
+    private void applyFiltersFromResult(Result result) {
+        if (result == null || result.getFilters() == null || result.getFilters().isEmpty()) return;
+        List<Filter> groups = result.getFilters().get(getTypeId());
+        if (groups == null || groups.isEmpty()) return;
+        FolderFragment parent = getParent();
+        Result home = parent == null ? null : parent.getResult();
+        if (home == null || home.getTypes() == null) return;
+        for (com.fongmi.android.tv.bean.Class type : home.getTypes()) {
+            if (!getTypeId().equals(type.getTypeId())) continue;
+            if (sameFilterKeys(type.getFilters(), groups)) return;
+            type.setFilters(groups);
+            parent.onFilterGroupsChanged();
+            return;
+        }
+    }
+
+    /** 只比分组键：翻页时每页都会带回同一份分组，没必要每页都刷界面。 */
+    private boolean sameFilterKeys(List<Filter> a, List<Filter> b) {
+        if (a == null || b == null || a.size() != b.size()) return false;
+        for (int i = 0; i < a.size(); i++) if (!a.get(i).getKey().equals(b.get(i).getKey())) return false;
+        return true;
     }
 
     private void addVideo(Result result) {

@@ -216,6 +216,7 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
         mBinding.progressLayout.showContent(first & flag, size);
         mBinding.swipeLayout.setRefreshing(false);
         mScroller.endLoading(result);
+        applyFiltersFromResult(result);
         if (size > 0) {
             addVideo(result);
             applyPendingContentFocus();
@@ -232,6 +233,30 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
         if (style.isList()) mAdapter.addAll(mAdapter.size(), result.getList());
         else addGrid(result.getList(), style);
         checkMore();
+    }
+
+    /**
+     * 分类页自己 push 出来的筛选行：写回缓存，必要时补到列表顶部。
+     *
+     * <p>海阔的筛选是「进分类页现拉」的，宿主不再为每个分类各预跑一次首页脚本（那等于进站先多点
+     * 四五次请求，容易被站点当成异常），而是跟着这一页的列表一起拿到。
+     */
+    private void applyFiltersFromResult(Result result) {
+        if (result == null || result.getFilters() == null || result.getFilters().isEmpty()) return;
+        List<Filter> groups = result.getFilters().get(getTypeId());
+        if (groups == null || groups.isEmpty()) return;
+        if (sameFilterKeys(mFilters, groups)) return;
+        Cache.put(getTypeId(), groups);
+        if (filterVisible) hideFilter();
+        mFilters = Cache.copy(getTypeId());
+        setFilters();
+        if (filterVisible && !mFilters.isEmpty()) showFilter();
+    }
+
+    private boolean sameFilterKeys(List<Filter> a, List<Filter> b) {
+        if (a == null || b == null || a.size() != b.size()) return false;
+        for (int i = 0; i < a.size(); i++) if (!a.get(i).getKey().equals(b.get(i).getKey())) return false;
+        return true;
     }
 
     private void checkMore() {

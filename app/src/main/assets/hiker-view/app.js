@@ -553,14 +553,20 @@
     // ------------------------------------------------------------------ 启动
 
     global.HikerView = {
+        // 只切配色，不重开页面：系统深浅色变化时宿主调这一个，
+        // 页码、滚动位置、当前所在页面（列表/详情/正文）都保持不动。
+        setTheme: function (theme) {
+            state.theme = theme === 'light' ? 'light' : 'dark';
+            document.documentElement.classList.toggle('theme-light', state.theme === 'light');
+        },
+
         start: function (opts) {
             opts = opts || {};
             state.tv = !!opts.tv;
             document.documentElement.classList.toggle('tv-mode', state.tv);
             // 深色/浅色跟宿主保持一致（海阔视界自己也是跟随系统）：
             // 只切 html 上的 class，颜色全在 CSS 变量里，两种模式共用同一套布局。
-            state.theme = opts.theme === 'light' ? 'light' : 'dark';
-            document.documentElement.classList.toggle('theme-light', state.theme === 'light');
+            this.setTheme(opts.theme);
             if (state.tv) {
                 // 电视上输入框默认只读，按确定才进入编辑
                 document.addEventListener('focusin', function (event) {
