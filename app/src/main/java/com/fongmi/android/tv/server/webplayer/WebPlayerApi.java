@@ -1546,7 +1546,7 @@ public class WebPlayerApi implements Process {
             HIKER_SESSIONS.put(mapKey, page);
         }
         try {
-            com.alibaba.fastjson.JSONObject result;
+            org.json.JSONObject result;
             switch (ac == null ? "" : ac) {
                 case "open": {
                     // 会话里还有栈（浏览器重新加载页面）就接着那一页，否则从首页开始。
@@ -1575,7 +1575,7 @@ public class WebPlayerApi implements Process {
                     // 浏览器关掉这一页：会话连同页面栈一起丢掉，下次进来从首页开始。
                     HIKER_SESSIONS.remove(mapKey);
                     com.fongmi.android.tv.plugin.hiker.HikerPageSession.release(siteKey);
-                    result = new com.alibaba.fastjson.JSONObject();
+                    result = new org.json.JSONObject();
                     result.put("ok", true);
                     break;
                 default:
@@ -1584,7 +1584,7 @@ public class WebPlayerApi implements Process {
             // 安卓侧靠 shouldInterceptRequest 给 WebView 里的图片重发请求，浏览器没有这个钩子，
             // 防盗链图床直连一律 403。把封面统一换成代取地址，前端拿到就是能显示的图。
             proxyPics(result, siteKey);
-            Response response = json(result == null ? "{}" : result.toJSONString());
+            Response response = json(result == null ? "{}" : result.toString());
             response.addHeader("Cache-Control", "no-store");
             return response;
         } catch (Throwable e) {
@@ -1676,19 +1676,19 @@ public class WebPlayerApi implements Process {
     }
 
     /** 把结果里条目的封面换成本机的代取地址，前端不用改动。 */
-    private void proxyPics(com.alibaba.fastjson.JSONObject result, String siteKey) {
+    private void proxyPics(org.json.JSONObject result, String siteKey) throws org.json.JSONException {
         if (result == null) return;
         String token = currentToken();
-        com.alibaba.fastjson.JSONArray items = result.getJSONArray("items");
+        org.json.JSONArray items = result.optJSONArray("items");
         if (items != null) {
-            for (int i = 0; i < items.size(); i++) {
-                com.alibaba.fastjson.JSONObject item = items.getJSONObject(i);
+            for (int i = 0; i < items.length(); i++) {
+                org.json.JSONObject item = items.optJSONObject(i);
                 if (item == null) continue;
-                item.put("pic", proxiedPic(item.getString("pic"), siteKey, token));
+                item.put("pic", proxiedPic(item.optString("pic"), siteKey, token));
             }
         }
         // 详情/播放入口也带一张封面（{ok,vod,episode,name,pic}），同样要走代取。
-        String pic = result.getString("pic");
+        String pic = result.optString("pic");
         if (isHttp(pic)) result.put("pic", proxiedPic(pic, siteKey, token));
     }
 

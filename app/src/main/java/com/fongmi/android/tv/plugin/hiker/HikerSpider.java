@@ -595,7 +595,11 @@ public class HikerSpider extends Spider {
             SpiderDebug.log(TAG, "暂存剧集已过期 age=%dms 上限=%dms，弃用改走常规解析", age, PENDING_TTL_MS);
             return null;
         }
-        data.put(PENDING_AGE, age);
+        try {
+            data.put(PENDING_AGE, age);
+        } catch (Throwable ignored) {
+            // 只是日志用的年龄，写不进去不影响详情内容
+        }
         SpiderDebug.log(TAG, "取用暂存剧集 age=%dms", age);
         return data;
     }
@@ -655,7 +659,7 @@ public class HikerSpider extends Spider {
     }
 
     /** 视图递来的多线路详情：线路名就是海阔视图里那排 chip 的文案，顺序也照页面来。 */
-    private String detailFromPendingLines(String id, JSONObject pending, JSONArray lineArray) {
+    private String detailFromPendingLines(String id, JSONObject pending, JSONArray lineArray) throws org.json.JSONException {
         List<String> froms = new ArrayList<>();
         List<String> blocks = new ArrayList<>();
         int total = 0;
