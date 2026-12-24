@@ -440,6 +440,9 @@ select:focus, input:focus { border-color: var(--accent-on); }
     font-weight: 600;
 }
 .webhome-actions { display: flex; gap: 6px; flex: none; }
+/* 海阔视图里没有网页抓取这套动作（刷新/m3u8/嗅探/剧集/新窗/关闭），整排隐藏。
+   标题也不用留：顶部站点按钮已经显示当前站点，占一行只白掉高度。 */
+.webhome.hiker-mode .webhome-head { display: none; }
 .webhome-actions .ghost { padding: 4px 8px; font-size: 12px; white-space: nowrap; }
 .webhome-filter { width: 96px; height: 24px; padding: 2px 6px; border: 1px solid rgba(255,255,255,.22); border-radius: 5px; background: rgba(255,255,255,.06); color: #e6edf5; font-size: 12px; outline: none; }
 .webhome-filter:focus { border-color: #5aa9ff; background: rgba(255,255,255,.1); }

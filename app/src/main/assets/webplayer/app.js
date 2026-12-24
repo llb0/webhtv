@@ -176,7 +176,7 @@
         if (view.view !== 'read') flushReadScroll(true);
         // WebHome 是覆盖在列表上的整页 iframe；进入历史/直播/文件等其它视图时必须先让出界面，
         // 否则它一直盖在 main 上面，用户点历史只会看到空网格或原网页。
-        if (state.webhome && view.view !== 'list') hideWebHomeOverlay();
+        if (view.view !== 'list') hideWebHomeOverlay();
         if (el.reader) el.reader.hidden = view.view !== 'read';
         if (view.view === 'list') {
             closePlayer();
@@ -652,7 +652,7 @@
     }
 
     function openLibrary(kind) {
-        if (state.webhome) hideWebHomeOverlay();
+        hideWebHomeOverlay();
         busy(true);
         pullLibrary(kind).then(function (list) {
             busy(false);
@@ -732,7 +732,7 @@
     var readView = null;
 
     function openBooks() {
-        if (state.webhome) hideWebHomeOverlay();
+        hideWebHomeOverlay();
         busy(true);
         fetch(withToken('/webplayer/books'), { cache: 'no-store' })
                 .then(function (res) { return res.ok ? res.json() : null; })
@@ -1665,8 +1665,23 @@
         el.detail.hidden = true;
     }
 
-    /** 暂时收起 WebHome 覆盖层，但保留 state.webhome；返回列表时 showList 会重新显示。 */
+    /** 海阔视图的显示侧：和 WebHome 共用 #webhome 容器，区别只是 iframe 里跑的是 hiker-view。 */
+    function showHikerView() {
+        if (state.mode !== 'hiker') return;
+        if (el.webhome) el.webhome.hidden = false;
+        if (el.main) el.main.hidden = true;
+        if (el.detail) el.detail.hidden = true;
+    }
+
+    /**
+     * 暂时收起覆盖层（WebHome 页面或海阔视图），但保留 state.webhome / state.hikerSite，
+     * 返回列表时 showList 会重新显示。
+     *
+     * <p>两者共用 #webhome 这一个整页 iframe：只判 state.webhome 的话，海阔视图下点
+     * 直播/书架/历史等视图明明切了、界面还停在 iframe 上（只有 position:fixed 的设置能露出来）。
+     */
     function hideWebHomeOverlay() {
+        if (!state.webhome && state.mode !== 'hiker') return;
         if (el.webhome) el.webhome.hidden = true;
         if (el.main) el.main.hidden = false;
         if (el.detail) el.detail.hidden = true;
@@ -1684,6 +1699,7 @@
         }
         if (el.webhome) el.webhome.hidden = true;
         if (el.main) el.main.hidden = false;
+        if (el.webhome) el.webhome.classList.remove('hiker-mode');
         if (state.mode === 'webhome' || state.mode === 'hiker') state.mode = 'list';
     }
 
@@ -1726,7 +1742,11 @@
         state.hikerSite = siteKey;
         state.webhome = null;
         if (el.main) el.main.hidden = true;
-        if (el.webhome) el.webhome.hidden = false;
+        if (el.webhome) {
+            el.webhome.hidden = false;
+            // 海阔视图没有网页抓取那套动作：刷新/媒体关键词/嗅探/剧集/新窗/关闭整排都不适用。
+            el.webhome.classList.add('hiker-mode');
+        }
         if (el.webhomeTitle) el.webhomeTitle.textContent = site.name || siteKey;
         showWebHomeMsg('');
         // 海阔视图要在 iframe 里跑脚本、并且和父页面同源（接口走同源 fetch），
@@ -1784,7 +1804,10 @@
         state.webhome = { site: siteKey, url: '', pageId: '', pageUrl: '', homePage: '', lastUrl: '', frameUrl: '', direct: false };
         syncWebhomeMediaFilter();
         if (el.main) el.main.hidden = true;
-        if (el.webhome) el.webhome.hidden = false;
+        if (el.webhome) {
+            el.webhome.hidden = false;
+            el.webhome.classList.remove('hiker-mode');
+        }
         if (el.webhomeTitle) el.webhomeTitle.textContent = site.name || siteKey;
         showWebHomeMsg('正在让手机端加载并过滤网页…');
         busy(true);
@@ -1936,7 +1959,10 @@
         // 海阔视图（iframe 里那套 hiker-view）点了一集：播放交给外层页面，
         // 详情仍由手机端按同一条通道给（线路/剧集都在手机端算好了）。
         if (data && data.type === 'hiker-exit') {
-            hideWebHome();
+            // 页面的返回键已经在根页面（canBack=false）：网页端到此为止，不退出海阔视图。
+            // 浏览器里没有"退出去还有上一级页面"这回事，退出去只会剩一片空白；
+            // 想离开请用顶部的直播/书架等按钮或重新选站。
+            remoteLog('hiker exit ignored at root site=' + (data.site || state.hikerSite || ''));
             return;
         }
         if (data && data.type === 'hiker-play') {
@@ -2884,7 +2910,7 @@
 
     /** 直播列表来自手机端已加载的直播配置：线路 → 分组 → 频道。 */
     function openLive() {
-        if (state.webhome) hideWebHomeOverlay();
+        hideWebHomeOverlay();
         var top = topView();
         if (top && top.view === 'live') { renderLive(top); return; }
         busy(true);
@@ -3118,7 +3144,7 @@
     /* ---------------- 本地文件 ---------------- */
 
     function openFile(path) {
-        if (state.webhome) hideWebHomeOverlay();
+        hideWebHomeOverlay();
         pushView({ view: 'file', path: path || '' });
         applyView();
     }
@@ -3189,7 +3215,7 @@
     /* ---------------- SMB（只用 App 保存过的主机） ---------------- */
 
     function openSmb(host, share, path) {
-        if (state.webhome) hideWebHomeOverlay();
+        hideWebHomeOverlay();
         pushView({ view: 'smb', host: host || '', share: share || '', path: path || '' });
         applyView();
     }
@@ -5015,6 +5041,12 @@
             showWebHomeView();
             return;
         }
+        // 海阔视图同样是一整页：从直播/书架等视图回到列表时把它重新露出来，
+        // 而不是重新请求站点列表（那会让人觉得"退出去了，得刷新网页才回得来"）。
+        if (state.mode === 'hiker') {
+            showHikerView();
+            return;
+        }
         el.grid.classList.remove('text-only');
         applyStyle();
         state.tid = view.tid || '';
@@ -5376,13 +5408,13 @@
         }
         var word = el.searchInput.value.trim();
         if (!word) {
-            if (state.webhome) hideWebHomeOverlay();
+            hideWebHomeOverlay();
             state.mode = 'list';
             return loadList(true);
         }
         // 只要存在 WebHome 覆盖层就收起：搜索范围不是当前源时也要看到网页搜索结果，
         // 不能只依赖 applyView 对 state.mode 的判断。
-        if (state.webhome || state.mode === 'webhome') hideWebHomeOverlay();
+        hideWebHomeOverlay();
         state.mode = 'search';
         state.keyword = word;
         state.folderName = '';
@@ -5543,6 +5575,19 @@
     el.btnHome.onclick = function () {
         if (state.mode === 'webhome') {
             openWebHome(state.site);
+            return;
+        }
+        // 海阔源的「站点首页」就是海阔视图本身，没有可落地的网页列表首页：
+        // 点首页必须回到海阔视图，否则用户只能刷新整个网页才进得去。
+        if (isHikerSite(siteOf(state.site))) {
+            if (state.mode !== 'hiker') { openHikerView(state.site); return; }
+            // 已经在海阔视图里：只把叠在上面的直播/书架等视图收掉，不重开 iframe（否则丢当前位置）。
+            if (stack.length > 1) {
+                pendingHome = true;
+                history.go(-(stack.length - 1));
+            } else {
+                showHikerView();
+            }
             return;
         }
         state.mode = 'list';
