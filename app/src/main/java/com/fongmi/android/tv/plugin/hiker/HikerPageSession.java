@@ -3,7 +3,6 @@ package com.fongmi.android.tv.plugin.hiker;
 import android.text.TextUtils;
 
 import com.fongmi.hiker.engine.HikerEngine;
-import com.fongmi.hiker.engine.PlayListParser;
 import com.fongmi.hiker.service.parser.CommonParser;
 import com.fongmi.hiker.ui.home.model.ArticleList;
 import com.fongmi.hiker.ui.home.model.ArticleListRule;
@@ -283,6 +282,11 @@ public class HikerPageSession {
             if (js.startsWith("js:")) js = js.substring("js:".length());
             String resolved = HikerEngine.lazyRule(js, value == null ? "" : value, page.rule);
             result = route(resolved, page, item, 1, index);
+        } else if (!TextUtils.isEmpty(value)) {
+            // 富文本里点的是某个 <a>：海阔本体拿 href 当地址处理，条目自己的 url 只是 javascript:;。
+            // 页面的「展开简介」正是这种写法，只认 item.url 就永远展开不了。
+            SpiderDebug.log(TAG, "hikerView 点击富文本链接 index=%d href=%s", index, brief(value));
+            result = route(value, page, item, 0, index);
         } else {
             result = route(url, page, item, 0, index);
         }
@@ -616,7 +620,7 @@ public class HikerPageSession {
                 return view;
             }
             if (TextUtils.isEmpty(playUrl)) return error("这一集没有解析出可播放的地址");
-            JSONObject queued = queueRequest(index, content);
+            JSONObject queued = queueRequest(index, content, playUrl, header, root.optInt("parse", 0));
             if (queued != null) return queued;
             JSONObject result = new JSONObject();
             put(result, "ok", true);
@@ -660,39 +664,23 @@ public class HikerPageSession {
      *
      * <p>当前这一集的解析结果一并暂存，播放页起播时直接复用，不会为同一集再跑一遍脚本。
      */
-    private JSONObject queueRequest(int index, String content) {
+    private JSONObject queueRequest(int index, String content, String playUrl, JSONObject header, int parse) {
         Page page = stack.peek();
         if (page == null || page.rule == null) return null;
         if (!"detail".equals(page.kind)) return null;
         if (TextUtils.isEmpty(page.vodId)) return null;
-        // 详情页的线路是页面自己那排 chip（河豚 6 条、4K影视 2 条）：逐条点一下重跑页面取回各自的剧集，
-        // 再一起递给播放页。只递当前这一页的剧集，播放页就永远只有一条「线路1」。
+        // 只递「当前这一页」的剧集，不再逐条去点线路 chip 枚举全部线路：
+        // 点一条 chip 就要重跑一次整页脚本（实测 1.1~1.3 秒），8 条线路 = 11 秒才回到用户手里，
+        // 网页端早就以为点空了；而且 chip 行里混着「收藏」这类会改状态的按钮，
+        // 枚举时点一次就把收藏翻一次（道具/账号状态被凭空改掉，不能接受）。
+        // 换线路在海阔视图里本来就有点头：那排线路 chip 就在页面上，点了页面自己重画。
         String pic = index >= 0 && index < page.raw.size()
                 ? HikerSpider.cleanPicUrl(page.raw.get(index).getPic()) : "";
-        String episode = index >= 0 && index < page.raw.size() && page.raw.get(index).getUrl() != null
+        // 暂存键必须是这一集的地址（playerContent 按地址取），展示用集名——两者不能混。
+        String episodeUrl = index >= 0 && index < page.raw.size() && page.raw.get(index).getUrl() != null
                 ? page.raw.get(index).getUrl().trim() : "";
-        List<PlayListParser.Line> lines = new ArrayList<>();
-        try {
-            lines = new HikerSpider(siteKey, "hiker://site/" + siteId)
-                    .linesOfDetail(page.rule, page.url, page.raw);
-        } catch (Throwable e) {
-            SpiderDebug.log(TAG, "hikerView 枚举线路失败 err=%s", describe(e));
-        }
-        int lineEpisodes = 0;
-        for (PlayListParser.Line line : lines) lineEpisodes += line.episodes.size();
-        if (lineEpisodes >= 2) {
-            HikerSpider.putPendingDetail(page.vodId, page.title, pic, lines);
-            HikerSpider.putPendingPlay(episode, content);
-            JSONObject result = new JSONObject();
-            put(result, "ok", true);
-            put(result, "vod", page.vodId);
-            put(result, "episode", episode);
-            put(result, "name", TextUtils.isEmpty(page.title) ? "" : page.title);
-            put(result, "pic", pic);
-            SpiderDebug.log(TAG, "hikerView 多线路交给宿主 片名=%s 线路=%d 集数=%d 定位集=%s",
-                    brief(page.title), lines.size(), lineEpisodes, brief(episode));
-            return result;
-        }
+        String episode = index >= 0 && index < page.raw.size() && page.raw.get(index).getTitle() != null
+                ? HikerSpider.stripHtml(page.raw.get(index).getTitle()) : "";
         JSONArray episodes = new JSONArray();
         java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
         for (ArticleList item : page.raw) {
@@ -707,7 +695,7 @@ public class HikerPageSession {
         }
         if (episodes.length() < 2) return null;
         HikerSpider.putPendingDetail(page.vodId, page.title, pic, episodes);
-        HikerSpider.putPendingPlay(episode, content);
+        HikerSpider.putPendingPlay(episodeUrl, content);
         JSONObject result = new JSONObject();
         put(result, "ok", true);
         put(result, "vod", page.vodId);
@@ -715,6 +703,11 @@ public class HikerPageSession {
         // 片子名用详情页标题（片名），不是集名：历史卡片、播放页标题显示的是这部片。
         put(result, "name", TextUtils.isEmpty(page.title) ? "" : page.title);
         put(result, "pic", pic);
+        // 这一集已经解析好的地址一并带上：网页端万一取不到详情（多一次请求就多一个失败点），
+        // 还能照这条直接起播，不至于点了完全没反应。
+        put(result, "url", playUrl == null ? "" : playUrl);
+        put(result, "parse", parse);
+        put(result, "header", header == null ? new JSONObject() : header);
         SpiderDebug.log(TAG, "hikerView 整页剧集交给宿主 片名=%s 集数=%d 定位集=%s",
                 brief(page.title), episodes.length(), brief(episode));
         return result;

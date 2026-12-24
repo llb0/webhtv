@@ -757,6 +757,11 @@ public class HikerSpider extends Spider {
                 ArticleList item = switches.get(i);
                 String name = chipName(item.getTitle());
                 if (TextUtils.isEmpty(name)) continue;
+                if (isDeadAction(item.getTitle())) {
+                    // 详情页那排 chip 里混着规则自己的收藏按钮：点它不换线路，只把收藏翻一次。
+                    SpiderDebug.log(TAG, "detailLines 跳过收藏按钮「%s」", name);
+                    continue;
+                }
                 if (chips.kindOf(item) == GRP_SORT) {
                     // 选集/排序组里的 chip 只改顺序、不改线路：海阔详情页把它们和线路 chip
                     // 用同一个 col_type 画出来，只能靠它前面那个 tag 分组名认，不靠「正序/倒序」字样。
@@ -900,6 +905,20 @@ public class HikerSpider extends Spider {
         if (TextUtils.isEmpty(name)) return "";
         name = name.replaceAll("^[“”\\s]+", "").replaceAll("[“”\\s]+$", "");
         return name.trim();
+    }
+
+    /**
+     * 规则自带的「收藏」按钮（♡ 收藏 / 加入收藏 / ♥ 已收藏）。
+     *
+     * <p>这类按钮是脚本用 {@code UI.button} 推出来的，和线路 chip 同一个 col_type、同样带
+     * {@code @lazyRule=}，只能靠文案认。宿主不该渲染它（App 自己的详情页有收藏），
+     * 更不该在枚举筛选/线路时顺手点它——点一次就把用户的收藏状态凭空翻一次，这是改用户数据。
+     */
+    static boolean isDeadAction(String title) {
+        String name = chipName(title);
+        if (TextUtils.isEmpty(name)) return false;
+        name = name.replaceAll("[^\\u4e00-\\u9fa5]", "");
+        return name.matches("^(加入|取消|已)?收藏$");
     }
 
     /**
@@ -2427,13 +2446,34 @@ public class HikerSpider extends Spider {
         com.fongmi.hiker.service.parser.JSEngine engine = com.fongmi.hiker.service.parser.JSEngine.getInstance();
         java.util.Map<String, String> snapshot = engine.snapshotVars();
         int tried = 0;
+        // items 往往就是引擎当前那页条目的同一个 List（getPageItems 返回的实例）：
+        // 循环里 run() 重跑页面会把它 clear 再填回去，直接迭代必抛 ConcurrentModificationException，
+        // 一整轮展开就此中断 → 筛选组恒为 0。先拷一份再迭代。
+        List<ArticleList> candidates = new ArrayList<>(items);
+        // 「展开 / 筛选」这类按钮才是要点的：河豚首页的筛选行默认收起，点分类不会把它摊开
+        // （日志：点「电影」「精选推荐」「剧集」「综艺」后重跑页面，筛选组恒为 0）。
+        // 所以先按文案把展开按钮挑到前面，找不到再按页面顺序退着试。
+        List<ArticleList> ordered = new ArrayList<>();
+        List<ArticleList> rest = new ArrayList<>();
+        for (ArticleList item : candidates) {
+            if (item == null) continue;
+            String name = chipName(item.getTitle());
+            if (name.contains("展开") || name.contains("筛选")) ordered.add(item);
+            else rest.add(item);
+        }
+        ordered.addAll(rest);
         try {
-            for (ArticleList item : items) {
+            for (ArticleList item : ordered) {
                 if (item == null) continue;
                 String u = item.getUrl() == null ? "" : item.getUrl().trim();
                 if (!u.contains("@lazyRule=") || !u.contains("refreshPage")) continue;
                 String col = item.getType() == null ? "" : item.getType().trim().toLowerCase();
                 if (!col.startsWith("scroll_button") && !col.startsWith("flex_button") && !"text".equals(col)) continue;
+                if (isDeadAction(item.getTitle())) {
+                    // 首页分类行里的「♡收藏」和类型 chip 长得一模一样，点下去会把整页换成收藏列表。
+                    SpiderDebug.log(TAG, "展开筛选 跳过收藏按钮「%s」", chipName(item.getTitle()));
+                    continue;
+                }
                 if (++tried > MAX_EXPAND_TRIES) break;
                 String name = chipName(item.getTitle());
                 try {

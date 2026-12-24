@@ -378,21 +378,30 @@ html.theme-light .blurwrap > .bg {
 .cellitem { padding: 2px 2px; }
 
 .cell {
-    display: block;
+    display: flex;
+    align-items: center;
+    justify-content: center;
     height: 40px;
-    line-height: 40px;
     padding: 0 6px;
     border-radius: 4px;
     background: var(--cell);
     color: var(--cell-fg);
     font-size: 16px;
-    text-align: center;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
 }
 
-.cell.left { text-align: left; }
+/* 居中由 flex 做，不能用 text-align:center + overflow:hidden：
+ * 文字一旦比格子宽，以中点对称溢出，左右两头同时被裁，第一两个字直接看不见。
+ * 让内层 span 撑满可用宽、自己贴左省略——短内容（选集序号）照样居中，
+ * 长内容（线路名）从头开始显示，右端省略，首字永远在。 */
+.cell .celltext {
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.cell.left { justify-content: flex-start; }
 .cell .c-red { color: #ff5c5c; }
 .cell .c-orange { color: #ffa53d; }
 
@@ -521,16 +530,20 @@ html.theme-light .blurwrap > .bg {
     border-radius: 1px;
 }
 
-/* item_button_group.xml：15sp，padding 上下 5dip、左右 12dip，间距 8dip，
- * 底是 8dip 圆角的 tab_item_default(#f5f5f5) / tab_item_selected(#e6f3e6)。 */
+/* item_button_group.xml：TextView wrap_content、marginEnd 8dp、padding 上下 8dp 左右 12dp、
+ * maxHeight 44dp；底是 8dp 圆角的 tab_item_default / tab_item_selected。
+ * 上下内边距按 xml 的 8dp 走，别用 5px 收窄——那会让整行比本体矮一截。 */
 .chip {
     flex: none;
     margin-right: 8px;
-    padding: 5px 12px;
+    padding: 8px 12px;
+    max-height: 44px;
+    box-sizing: border-box;
     border-radius: 8px;
     background: var(--chip);
     color: var(--chip-fg);
-    font-size: 16px;
+    /* 本体是 15sp：按 15px 排，字号再往上加会让一行少放一个，第一排就先满了。 */
+    font-size: 15px;
     line-height: 1.3;
     white-space: nowrap;
     cursor: pointer;

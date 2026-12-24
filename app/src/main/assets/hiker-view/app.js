@@ -176,6 +176,15 @@
         if (!append) page.innerHTML = '';
         if (list.length) {
             page.insertAdjacentHTML('beforeend', global.HikerRender.render(list, state.tv));
+            // 取证：详情页每种 col_type 各占几列决定了「一行放几个」。排版对不上时，
+            // 光看截图分不清是第一行少了一条、还是类型本来就是混的，这里把真实序列落一条日志。
+            if (global.hikerLog && state.kind === 'detail') {
+                var seq = [];
+                for (var d = 0; d < state.items.length && d < 40; d++) {
+                    seq.push(global.HikerRender.typeOf(state.items[d]));
+                }
+                global.hikerLog('hiker detail types=' + seq.join(','));
+            }
         }
         if (!append) {
             window.scrollTo(0, 0);
@@ -458,13 +467,19 @@
             }
             var el = event.target.closest ? event.target.closest('[data-i]') : null;
             if (!el) return;
-            // 富文本的「点一下翻一屏」：海阔本体就是这么处理的（extra.click），
-            // 不是把这一条当条目再点开一次。
-            if (el.classList && el.classList.contains('rich-click')) {
+            // 富文本里的 <a href> 优先：海阔本体点它就是把 href 当地址处理（简介「展开」、
+            // 详情里的跳转都是这么写的，条目自己的 url 反而是 javascript:;）。
+            // 不把 href 交上去，宿主只看到 javascript:;，于是永远「点一下闪一下就没了」。
+            // 这一步必须排在「点一下翻一屏」前面：整块富文本带 extra.click 时，
+            // 先滚屏就把链接吞掉了，展开永远点不动。
+            var link = event.target.closest ? event.target.closest('a[href]') : null;
+            if (!link && el.classList && el.classList.contains('rich-click')) {
+                // 富文本的「点一下翻一屏」：海阔本体就是这么处理的（extra.click），
+                // 不是把这一条当条目再点开一次。
                 window.scrollBy(0, Math.max(240, window.innerHeight - 80));
                 return;
             }
-            click(parseInt(el.getAttribute('data-i'), 10), '');
+            click(parseInt(el.getAttribute('data-i'), 10), link ? link.getAttribute('href') : '');
         });
 
         page.addEventListener('input', function (event) {

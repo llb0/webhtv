@@ -651,24 +651,6 @@
         if (found) saveLibrary('history', list);
     }
 
-    function isFavorite(item) {
-        var record = itemRecord(item);
-        if (!record) return false;
-        return libraryItems('favorites').some(function (one) { return one.vod_id === record.vod_id && one.__site === record.__site; });
-    }
-
-    function toggleFavorite(item) {
-        var record = itemRecord(item);
-        // 没有主键时不能假装“已取消收藏”，返回 null 让调用方明确报错。
-        if (!record) return null;
-        var list = libraryItems('favorites');
-        var index = -1;
-        list.forEach(function (one, i) { if (one.vod_id === record.vod_id && one.__site === record.__site) index = i; });
-        if (index >= 0) list.splice(index, 1); else list.unshift(record);
-        saveLibrary('favorites', list);
-        return index < 0;
-    }
-
     function openLibrary(kind) {
         if (state.webhome) hideWebHomeOverlay();
         busy(true);
@@ -1909,14 +1891,30 @@
     /** 海阔视图里点了一集：有片 id 就走详情（线路/剧集由手机端算好），否则直接用给的地址起播。 */
     function onHikerPlay(data) {
         var siteKey = data.site || state.hikerSite || state.site;
+        // 观测点：浏览器的海阔视图点了一集，是否真的把结果交到了外层。
+        // 网页端出问题只能靠这条日志判断是「iframe 没发」还是「外层没接着」。
+        remoteLog('hiker-play site=' + siteKey + ' vodLen=' + (data.vod ? String(data.vod).length : 0)
+            + ' url=' + (data.url ? '1' : '0') + ' name=' + (data.name || ''));
         if (data.vod) {
-            openDetail(data.vod, siteKey, true);
+            openDetail(data.vod, siteKey, true).then(function (item) {
+                // 详情这条路要先回手机端再算一遍线路/剧集，多一个环节就多一个失败点。
+                // 取不到详情时用同一次点击里已经解析好的地址直接起播，别让用户点了没反应。
+                if (!item && data.url) {
+                    remoteLog('hiker-play 详情为空，改用直传地址起播');
+                    inlinePlay(data, siteKey);
+                }
+            });
             return;
         }
         if (!data.url) {
             showBanner('这一集没有解析出可播放的地址');
             return;
         }
+        inlinePlay(data, siteKey);
+    }
+
+    /** 用 hiker-play 里带的那一条地址直接起播（详情这条路走不通时的兜底）。 */
+    function inlinePlay(data, siteKey) {
         var item = {
             vod_id: 'hiker_inline',
             vod_name: data.name || '',
@@ -2432,17 +2430,8 @@
         content.className = 'detail-content';
         content.textContent = item.vod_content || item.vod_remarks || '';
         info.appendChild(content);
-        var fav = document.createElement('button');
-        fav.className = 'ghost';
-        fav.type = 'button';
-        fav.textContent = isFavorite(item) ? '★ 已收藏' : '☆ 收藏';
-        fav.onclick = function () {
-            var added = toggleFavorite(item);
-            if (added === null) { showBanner('这条缺少 ID，无法收藏'); return; }
-            fav.textContent = added ? '★ 已收藏' : '☆ 收藏';
-            showBanner(added ? '已加入收藏' : '已取消收藏');
-        };
-        info.appendChild(fav);
+        // 详情页不再摆收藏按钮：收藏只在 App 自己的详情页做。
+        // 网页端这一颗点了只写手机端一条记录，和海阔视图里规则自带的那颗一样，两处并存只会让人误点。
         head.appendChild(info);
         el.detail.appendChild(head);
 

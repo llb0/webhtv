@@ -78,6 +78,16 @@
     /** 播放类结果交给外层页面：iframe 里不放播放器，播放仍由网播页面自己那套负责。 */
     function forward(result) {
         var playing = !!(result && (result.vod || result.url));
+        // 取证：网页端「点了一集没反应」时，要能分清是这一步没走到，还是外层没接到。
+        // iframe 自己没法在控制台留痕，只能借主页面那条 /webplayer/log 上报。
+        try {
+            var p = global.fetch('/webplayer/log?k=' + encodeURIComponent(token) + '&m=' + encodeURIComponent(
+                'hiker forward playing=' + (playing ? 1 : 0)
+                + ' vodLen=' + (result && result.vod ? String(result.vod).length : 0)
+                + ' url=' + (result && result.url ? '1' : '0')), {credentials: 'same-origin'});
+            if (p && p.catch) p.catch(function () {});
+        } catch (e) {
+        }
         if (!playing) return result;
         try {
             if (global.parent && global.parent !== global) {
@@ -149,6 +159,17 @@
             if (name === 'toast' && global.HikerView && global.HikerView.toast) {
                 global.HikerView.toast(arg || '');
             }
+        }
+    };
+
+    /** 调试上报：iframe 里没有可用控制台，借主页面的 /webplayer/log 落一条，排查排版/链接问题都靠它。
+     *  手机端的海阔视图走 file://，这条请求必然失败，所以要有 catch：宁可丢日志，不能留 unhandled rejection。 */
+    global.hikerLog = function (message) {
+        try {
+            var p = global.fetch('/webplayer/log?k=' + encodeURIComponent(token) + '&m=' + encodeURIComponent(String(message || '')),
+                {credentials: 'same-origin'});
+            if (p && p.catch) p.catch(function () {});
+        } catch (e) {
         }
     };
 

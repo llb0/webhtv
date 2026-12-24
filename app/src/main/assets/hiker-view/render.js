@@ -262,6 +262,14 @@
     }
 
     function wrap(inner, cls, off, index, extraStyle) {
+        // off 必须是 offsets() 的返回对象。误传数字（span）时 --span 会变成 undefined，
+        // CSS 里 span 非法 → 该格只占 1 列，而且 offsets() 没被调用，flowUsed 不推进：
+        // 这一行既没真正换行、也没占够格数，后面的条目就接着上一行继续排，
+        // 表现就是「第一排少一格、最右那个被挤到第二排」。这里兜底成独占整行。
+        if (!off || typeof off !== 'object') {
+            flowUsed = 0;
+            off = {span: GRID, left: 0, right: 0};
+        }
         var style = '--span:' + off.span + ';--ol:' + off.left + 'px;--or:' + off.right + 'px;' + (extraStyle || '');
         var clickable = index === undefined || index === null ? '' : openAttr(index);
         var focus = index === undefined || index === null ? '' : ' focusable';
@@ -363,8 +371,11 @@
             case 'text_3':
             case 'text_4':
             case 'text_5':
+                // 内容必须包一层 span：格子宽是固定的（span/60），里面的文字要靠 span 自己
+                // 贴左并省略，见 .cell/.celltext。直接把文字塞进格子里，超长时会以格子中点
+                // 为轴对称溢出，两头一起被裁——线路名「R蓝光4K (RRSP)」这种首字就没了。
                 return wrap('<div class="cell' + (extra.textAlign === 'left' ? ' left' : '') + '"' +
-                    sizeStyle(extra) + '>' + colorize(title) + '</div>',
+                    sizeStyle(extra) + '><span class="celltext">' + colorize(title) + '</span></div>',
                     'cellitem', off, index);
 
             case 'text_center_1':
@@ -448,11 +459,13 @@
             case 'line_blank':
                 return wrap('<div class="hr blank"></div>', 'lineitem', off);
 
+            // 分段块（blank_block）在海阔里就是「换行 + 一段留白」：它占满整行，
+            // 栅格指针必须推进到行尾，否则下一段会接着上一行排，整排就错位。
             case 'blank_block':
-                return wrap('<div class="gap"></div>', 'lineitem', 60, 0);
+                return wrap('<div class="gap"></div>', 'lineitem', offsets('blank_block'));
 
             case 'big_blank_block':
-                return wrap('<div class="gap big"></div>', 'lineitem', 60, 0);
+                return wrap('<div class="gap big"></div>', 'lineitem', offsets('big_blank_block'));
 
             case 'header':
             case 'footer':
@@ -635,7 +648,9 @@
      * 所以只在按钮类条目（chip / 文本）上、且文字归一化后正好是「收藏 / 加入收藏 / 取消收藏」时才丢，
      * 片名、简介里出现「收藏」两个字不会误伤。
      */
-    var DEAD_FAV = /^(加入|取消)?收藏$/;
+    // 「♡ 收藏 / 加入收藏 / ♥ 已收藏」都是规则自己推的按钮，宿主不渲染（App 详情页有收藏）。
+    // 少了「已」这一支，收藏过之后再进详情，按钮又冒出来。
+    var DEAD_FAV = /^(加入|取消|已)?收藏$/;
 
     function isDeadFavorite(item) {
         if (!item) return false;

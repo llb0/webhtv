@@ -2637,6 +2637,21 @@ public class JSEngine {
         return json;
     }
 
+    /** json 自带条目标识：{@code extra.id}（海阔的 ArticleList 基类字段）。 */
+    private String idOfJson(JSONObject json) {
+        if (json == null) return null;
+        Object extra = json.get("extra");
+        if (extra == null) return null;
+        try {
+            JSONObject object = extra instanceof JSONObject ? (JSONObject) extra : JSON.parseObject(String.valueOf(extra));
+            if (object == null) return null;
+            Object id = object.get("id");
+            return id == null ? null : String.valueOf(id);
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
     private int indexOfId(String id) {
         synchronized (pageItems) {
             for (int i = 0; i < pageItems.size(); i++) {
@@ -2675,6 +2690,15 @@ public class JSEngine {
             throw new Exception("updateItem：格式有误，请传入ID字符串或json");
         }
         int index = indexOfId(id);
+        if (index < 0) {
+            // 脚本常写成 updateItem(item) 只给一个 json（展开简介、收藏态翻转都是这样），
+            // 这时定位靠 json 自带的 extra.id（海阔原版就是这么取的：
+            // anchorId = articleList.getBaseExtra().getId()）。少了这一步，id 恒为 null，
+            // 条目永远定位不到，界面表现就是「点了只闪一下，什么都没变」。
+            String own = idOfJson(target);
+            if (!TextUtils.isEmpty(own)) index = indexOfId(own);
+            if (index >= 0) id = own;
+        }
         if (index < 0) {
             HikerLog.w("updateItem：本页没有 id=%s 的条目，已忽略", id);
             return;
