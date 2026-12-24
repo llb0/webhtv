@@ -197,6 +197,10 @@ public final class HikerEngine {
      */
     public static String fetch(ArticleListRule rule, String url) {
         String ua = com.fongmi.hiker.constants.UAEnum.getByCode(rule.getUa()).getContent();
+        // 海阔 ArticleListModel/SearchModel：抓取前先按规则 proxy 表改写地址（镜像域名替换）
+        if (rule != null && StringUtil.isNotEmpty(rule.getProxy())) {
+            url = proxyUrl(url, rule.getProxy());
+        }
         // 详情页枚举线路时，同一个页面地址会被重跑多次脚本：这一层的抓取也要走复用缓存，
         // 否则「源码复用」只包住了规则脚本里的 request/getResCode，整页请求照样抓 N 次
         // （实测开一部片抓了 4 次同一张 41951 字节的详情页，对一个会按 IP 风控的站点很致命）。
@@ -496,48 +500,128 @@ public final class HikerEngine {
     }
 
     /**
+     * 地址尾巴上能挂的后缀。海阔在 {@code GlideUtil.getGlideUrl} 里就是挨个
+     * {@code split("@Referer=")}、{@code split("@User-Agent=")}、{@code split("@Cookie=")}、
+     * {@code split("@headers=")} 把它们从地址上剥下来当请求头；播放端同样认这几种写法。
+     * {@code @Headers=} 是历史上大写过的写法（宿主老代码里有），一起认。
+     */
+    private static final String[] LINK_SUFFIXES = {
+            "@headers=", "@Headers=", "@Cookie=", "@User-Agent=", "@Referer=", "@js="
+    };
+
+    /** 第一个后缀的起点；没有后缀就是整串长度。 */
+    public static int suffixStart(String link) {
+        if (TextUtils.isEmpty(link)) return 0;
+        int start = link.length();
+        for (String key : LINK_SUFFIXES) {
+            int cut = link.indexOf(key);
+            if (cut >= 0 && cut < start) start = cut;
+        }
+        return start;
+    }
+
+    /**
      * 手册「$工具」里 {@code $(url,headers).image(fn)} 生成的链接形如
-     * {@code url@headers={}@js=(...)()}：请求头挂在 {@code @headers=} 后面，
-     * {@code @js=} 是图片解密代码。这里只负责拆出来，具体谁用谁取。
+     * {@code url@headers={}@js=(...)()}，播放地址还会带 {@code @Referer=}/{@code @User-Agent=}/
+     * {@code @Cookie=}。这里只负责把净地址切出来，头由 {@link #headersOfLink(String)} 取。
      */
     public static String urlOfLink(String link) {
         if (TextUtils.isEmpty(link)) return "";
-        int cut = link.indexOf("@headers=");
-        int js = link.indexOf("@js=");
-        int end = link.length();
-        if (cut >= 0) end = Math.min(end, cut);
-        if (js >= 0) end = Math.min(end, js);
-        return link.substring(0, end);
+        return link.substring(0, suffixStart(link));
     }
 
-    /** 取 {@code @headers={...}} 里的请求头；没有则返回空表。 */
+    /**
+     * 取链接上的请求头：{@code @headers={…}} 整块，加上 {@code @Cookie=} / {@code @User-Agent=} /
+     * {@code @Referer=} 三种单值后缀（海阔的写法）。
+     *
+     * <p>单值后缀的值为空时也放进表里（映射到空串）：{@code @Referer=} 的语义是「明确不带 Referer」，
+     * 与「没写这个后缀」不是一回事，调用方要靠「表里有这个键但值为空」区分。
+     */
     public static Map<String, String> headersOfLink(String link) {
         Map<String, String> headers = new HashMap<>();
         if (TextUtils.isEmpty(link)) return headers;
         int cut = link.indexOf("@headers=");
-        if (cut < 0) return headers;
-        String rest = link.substring(cut + "@headers=".length());
-        int end = rest.indexOf('}');
-        if (end < 0) return headers;
-        String json = rest.substring(0, end + 1);
-        try {
-            com.alibaba.fastjson.JSONObject object = com.alibaba.fastjson.JSON.parseObject(json);
-            for (String key : object.keySet()) {
-                Object value = object.get(key);
-                if (key != null && value != null) headers.put(key, String.valueOf(value));
+        if (cut < 0) cut = link.indexOf("@Headers=");
+        if (cut >= 0) {
+            String rest = link.substring(cut + "@headers=".length());
+            int end = rest.indexOf('}');
+            if (end >= 0) {
+                String json = rest.substring(0, end + 1);
+                try {
+                    com.alibaba.fastjson.JSONObject object = com.alibaba.fastjson.JSON.parseObject(json);
+                    for (String key : object.keySet()) {
+                        Object value = object.get(key);
+                        if (key != null && value != null) headers.put(key, String.valueOf(value));
+                    }
+                } catch (Throwable e) {
+                    HikerLog.w("@headers 解析失败：%s 片段=%s", e.getMessage(), json);
+                }
             }
-        } catch (Throwable e) {
-            HikerLog.w("@headers 解析失败：%s 片段=%s", e.getMessage(), json);
         }
+        putSuffix(headers, link, "@Cookie=", "Cookie");
+        putSuffix(headers, link, "@User-Agent=", "User-Agent");
+        putSuffix(headers, link, "@Referer=", "Referer");
         return headers;
     }
 
-    /** 取 {@code @js=} 后面的解密代码（可能为空）。 */
+    private static void putSuffix(Map<String, String> headers, String link, String key, String header) {
+        String value = suffixValue(link, key);
+        if (value == null) return;
+        headers.put(header, value);
+    }
+
+    /**
+     * 取某个后缀的值：从后缀末尾到「下一个后缀」的起点。
+     *
+     * <p>不用「下一个 @」作边界，是因为 Referer/UA 的值里本身可能带 @；
+     * 也不按海阔那样两两头对头 split，那种写法只对「后缀恰好都在最外层」成立。
+     */
+    private static String suffixValue(String link, String key) {
+        int at = link.indexOf(key);
+        if (at < 0) return null;
+        int from = at + key.length();
+        int to = link.length();
+        for (String other : LINK_SUFFIXES) {
+            int cut = link.indexOf(other, from);
+            if (cut >= 0 && cut < to) to = cut;
+        }
+        return link.substring(from, to).trim();
+    }
+
+    /**
+     * 取 {@code @js=} 后面的解密代码（可能为空）。
+     *
+     * <p>只取到下一个后缀为止：{@code url@js=…@Referer=…} 这种写法里，
+     * 把 {@code @Referer=…} 一起塞进脚本会让 {@code eval} 语法出错。
+     */
     public static String jsOfLink(String link) {
         if (TextUtils.isEmpty(link)) return "";
-        int js = link.indexOf("@js=");
-        if (js < 0) return "";
-        return link.substring(js + "@js=".length());
+        String js = suffixValue(link, "@js=");
+        return js == null ? "" : js;
+    }
+
+    /**
+     * 规则字段 {@code proxy} / {@code fetch(url, {proxy:"…"})} 的地址改写（海阔 {@code JSEngine.proxyUrl}）。
+     *
+     * <p>语义照原版：按行 {@code 旧=>新}，取 {@code old = parts[0].trim()}，
+     * 地址里含 old 就把 old 全部替换成 {@code parts[1].trim()} 并<b>立即返回</b>（命中第一条即止，不继续匹配后续行）；
+     * 没有命中返回原地址。仅 {@code parts.length < 2} 的行跳过。
+     *
+     * <p>唯一加固：old 为空串时不替换。海阔这里 {@code contains("")} 恒真、
+     * {@code replace("", new)} 会在每个字符间隙插入新值，属于病态输入下的破坏性行为，不跟随。
+     */
+    public static String proxyUrl(String url, String proxy) {
+        if (TextUtils.isEmpty(url) || TextUtils.isEmpty(proxy)) return url;
+        for (String line : proxy.split("\n")) {
+            String[] parts = line.split("=>");
+            if (parts.length < 2) continue;
+            String old = parts[0].trim();
+            if (old.isEmpty() || !url.contains(old)) continue;
+            String now = url.replace(old, parts[1].trim());
+            HikerLog.d("proxyRequire: old: %s, new: %s", old, now);
+            return now;
+        }
+        return url;
     }
 
     /** hiker 的 {@code @lazyRule=}：把规则跑一次，返回的字符串就是真实播放地址。 */

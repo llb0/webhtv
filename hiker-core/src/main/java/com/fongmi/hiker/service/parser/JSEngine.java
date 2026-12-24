@@ -1150,22 +1150,25 @@ public class JSEngine {
                 return "";
             }
             Map<String, Object> op = options == null || isUndefined(options) ? new HashMap<>() : (Map<String, Object>) argsNativeObjectAdjust(options);
-            applyCookie(url, op);
+            // 海阔 proxyRequire：fetch(url, {proxy:"旧=>新\n旧2=>新2"}) 在抓取前按表改写地址（命中第一条即止）
+            Object proxyOpt = op.get("proxy");
+            String target = HikerEngine.proxyUrl(url, proxyOpt == null ? null : String.valueOf(proxyOpt));
+            applyCookie(target, op);
             // 详情页枚举线路时会用同一个地址重跑多次脚本：同一次请求（方法+地址+body+头）只抓一次。
             String reuseKey = null;
             if (sourceReuse != null) {
-                reuseKey = sourceKey(url, op);
+                reuseKey = sourceKey(target, op);
                 if (reuseKey != null) {
                     String cached = sourceReuse.get(reuseKey);
                     if (cached != null) {
                         sourceReuseHits++;
-                        HikerLog.d("源码复用命中：%s", url);
+                        HikerLog.d("源码复用命中：%s", target);
                         return cached;
                     }
                 }
             }
-            String result = HttpHelper.fetch(url, op, headers -> {
-                storeCookie(url, headers);
+            String result = HttpHelper.fetch(target, op, headers -> {
+                storeCookie(target, headers);
                 return headersInterceptor == null || headersInterceptor.intercept(headers);
             }, (path, toHex) -> {
                 Object rule = argsNativeObjectAdjust(ruleKey);

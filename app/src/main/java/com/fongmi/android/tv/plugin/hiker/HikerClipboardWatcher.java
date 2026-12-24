@@ -59,10 +59,11 @@ public final class HikerClipboardWatcher {
             if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
             if (!Setting.isHikerSitesEnabled()) return;
             String text = clipboard(activity);
-            // 云剪贴板口令（云6oooole/xxxxxx/…）：先联网换回原文，再走同一套识别。
-            // 这道判断必须放在 clipboardRuleTitle 之前——口令本身不是规则文本，直接认会一律认不出。
+            // 云剪贴板口令（云6oooole/xxxxxx/… 这类）：它本身不是规则文本，得先联网换回原文。
+            // 但联网是"把这条口令发给第三方站点"，不能用户没同意就先发——所以先问一句，
+            // 确认了才去取。这道判断必须放在 clipboardRuleTitle 之前，口令直接认会一律认不出。
             if (HikerCloudPaste.canParse(text)) {
-                resolveCloud(activity, text);
+                confirmCloud(activity, text);
                 return;
             }
             prompt(activity, text);
@@ -72,22 +73,56 @@ public final class HikerClipboardWatcher {
         }
     }
 
-    /** 云剪贴板口令要联网，取回原文后再回到主线程按普通口令处理。 */
-    private static void resolveCloud(Activity activity, String code) {
-        SpiderDebug.log(TAG, "clipboard 云剪贴板口令 len=%d", code.length());
-        CLOUD.execute(() -> {
-            String content = HikerCloudPaste.fetch(code);
-            if (TextUtils.isEmpty(content)) {
-                SpiderDebug.log(TAG, "clipboard 云剪贴板没有取到内容");
+    /**
+     * 识别到云剪贴板口令：先问「要不要导入」，用户点导入才联网取内容。
+     *
+     * <p>口令本身不是规则，标题要取回来才知道，所以这一步的 mark 用口令本身算，
+     * 避免同一口令反复弹窗；取回原文后不再二次确认，直接导入。
+     */
+    private static void confirmCloud(Activity activity, String code) {
+        try {
+            String service = HikerCloudPaste.serviceName(code);
+            String mark = "cloud#" + code.trim().hashCode();
+            SpiderDebug.log(TAG, "clipboard 云剪贴板口令 service=%s len=%d", service, code.length());
+            if (mark.equals(Prefers.getString(KEY_HANDLED))) {
+                SpiderDebug.log(TAG, "clipboard skip handled cloud service=%s", service);
                 return;
             }
+            prompting = true;
+            AlertDialog dialog = new WebHtvAlertDialogBuilder(activity)
+                    .setTitle(R.string.hiker_clipboard_title)
+                    .setMessage(R.string.hiker_clipboard_cloud_message)
+                    .setPositiveButton(R.string.hiker_clipboard_import, (d, w) -> resolveCloud(activity, code, mark))
+                    .setNegativeButton(R.string.dialog_negative, (d, w) -> Prefers.put(KEY_HANDLED, mark))
+                    .create();
+            dialog.setOnDismissListener(d -> prompting = false);
+            dialog.setOnCancelListener(d -> prompting = false);
+            dialog.show();
+        } catch (Throwable e) {
+            prompting = false;
+            SpiderDebug.log(TAG, "clipboard 云剪贴板询问失败: %s", e.getMessage());
+        }
+    }
+
+    /** 用户确认后才走这里：联网换回原文，回到主线程直接导入（不再问第二次）。 */
+    private static void resolveCloud(Activity activity, String code, String mark) {
+        SpiderDebug.log(TAG, "clipboard 云剪贴板取内容 len=%d", code.length());
+        CLOUD.execute(() -> {
+            String content = HikerCloudPaste.fetch(activity, code);
             activity.runOnUiThread(() -> {
                 if (activity.isFinishing() || activity.isDestroyed()) return;
+                if (TextUtils.isEmpty(content)) {
+                    SpiderDebug.log(TAG, "clipboard 云剪贴板没有取到内容，口令可能已失效 service=%s", HikerCloudPaste.serviceName(code));
+                    prompting = false;
+                    Notify.show("导入失败：云剪贴板没有取到内容，口令可能已失效");
+                    return;
+                }
                 try {
-                    prompt(activity, content);
+                    importNow(activity, content, mark);
                 } catch (Throwable e) {
                     prompting = false;
-                    SpiderDebug.log(TAG, "clipboard 云剪贴板提示失败: %s", e.getMessage());
+                    SpiderDebug.log(TAG, "clipboard 云剪贴板导入失败: %s", e.getMessage());
+                    Notify.show("导入失败：" + (TextUtils.isEmpty(e.getMessage()) ? "规则内容无法识别" : e.getMessage()));
                 }
             });
         });
@@ -137,7 +172,9 @@ public final class HikerClipboardWatcher {
             Notify.show(String.format(activity.getString(R.string.hiker_import_done), ids.size()));
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "clipboard import failed: %s", e.getMessage());
-            Notify.show(e.getMessage());
+            // 无论成功失败都要给出结果，失败时把原因写清楚
+            String reason = TextUtils.isEmpty(e.getMessage()) ? "规则内容无法识别" : e.getMessage();
+            Notify.show("导入失败：" + reason);
         }
     }
 

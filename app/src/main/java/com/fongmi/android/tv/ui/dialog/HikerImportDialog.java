@@ -132,13 +132,13 @@ public final class HikerImportDialog {
                 return;
             }
             SpiderDebug.log(TAG, "import text 云剪贴板口令 len=%d depth=%d", text.length(), depth);
-            Notify.show("正在读取云剪贴板…");
+            // 读取过程不弹提示，取不到内容也只记日志：用户点了导入就一路走到成功为止
             new Thread(() -> {
-                String content = HikerCloudPaste.fetch(text);
+                String content = HikerCloudPaste.fetch(activity, text);
                 activity.runOnUiThread(() -> {
                     if (TextUtils.isEmpty(content)) {
-                        SpiderDebug.log(TAG, "import text 云剪贴板没有取到内容");
-                        Notify.show(R.string.hiker_import_failed + "：云剪贴板没有取到内容");
+                        SpiderDebug.log(TAG, "import text 云剪贴板没有取到内容，口令可能已失效");
+                        Notify.show(activity.getString(R.string.hiker_import_failed) + "：云剪贴板没有取到内容，口令可能已失效");
                         return;
                     }
                     importText(activity, content, callback, depth + 1);
@@ -154,7 +154,8 @@ public final class HikerImportDialog {
             askJump(activity, ids);
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "import text fail msg=%s", e.getMessage());
-            Notify.show(activity.getString(R.string.hiker_import_failed) + "：" + e.getMessage());
+            String reason = TextUtils.isEmpty(e.getMessage()) ? "规则内容无法识别" : e.getMessage();
+            Notify.show(activity.getString(R.string.hiker_import_failed) + "：" + reason);
         }
     }
 
@@ -207,7 +208,9 @@ public final class HikerImportDialog {
                 // 云剪贴板：把整段口令（home_rule_v2 + base64，很长）存到公共剪贴板，
                 // 只把一条短口令发给别人——照海阔 BailanImporter（云6）/ NetCutImporter（云2）的做法。
                 "上传云剪贴板（云6，短口令）",
-                "上传云剪贴板（云2，文本库）"
+                "上传云剪贴板（云2，文本库）",
+                "上传云剪贴板（云1，pastebin）",
+                "上传云剪贴板（云9，txtpad）"
         };
         new WebHtvAlertDialogBuilder(activity)
                 .setTitle(title)
@@ -215,7 +218,7 @@ public final class HikerImportDialog {
                     if (which == 0) copyCommand(activity, id, title);
                     else if (which == 1) saveShareFile(activity, id, title);
                     else if (which == 2) savePackage(activity, id, title);
-                    else uploadCloud(activity, id, title, which == 4);
+                    else uploadCloud(activity, id, title, which - 3);
                 })
                 .setNegativeButton(R.string.dialog_negative, null)
                 .show();
@@ -224,9 +227,9 @@ public final class HikerImportDialog {
     /**
      * 导出到云剪贴板：内容仍是海阔口径的分享口令，只是不再整段贴给别人，而是上传后只给出短口令。
      *
-     * @param netcut 走云2（textdb 文本库），否则走云6（pasteme）
+     * @param service 0 走云6（pasteme）、1 走云2（textdb 文本库）、2 走云1（pastebin）、3 走云9（txtpad）
      */
-    private static void uploadCloud(Activity activity, String id, String title, boolean netcut) {
+    private static void uploadCloud(Activity activity, String id, String title, int service) {
         new Thread(() -> {
             String code = "";
             String message;
@@ -235,7 +238,10 @@ public final class HikerImportDialog {
                 if (TextUtils.isEmpty(command)) {
                     message = "上传云剪贴板失败：规则读不出来";
                 } else {
-                    code = netcut ? HikerCloudPaste.uploadNetcut(command) : HikerCloudPaste.upload(command, "");
+                    if (service == 1) code = HikerCloudPaste.uploadNetcut(command);
+                    else if (service == 2) code = HikerCloudPaste.uploadPaste(command, title);
+                    else if (service == 3) code = HikerCloudPaste.uploadTxtpad(command);
+                    else code = HikerCloudPaste.upload(command, "");
                     message = TextUtils.isEmpty(code) ? "上传云剪贴板失败" : "云剪贴板口令已复制到剪贴板";
                 }
             } catch (Throwable e) {

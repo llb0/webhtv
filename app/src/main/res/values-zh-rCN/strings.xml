@@ -3755,5 +3755,6 @@
     <string name="hiker_import_jump_positive">跳转</string>
 <string name="hiker_clipboard_title">检测到海阔小程序</string>
 <string name="hiker_clipboard_message">剪贴板里有「%1$s」，要现在导入吗？</string>
+    <string name="hiker_clipboard_cloud_message">剪贴板里有海阔小程序口令，要现在导入吗？</string>
 <string name="hiker_clipboard_import">导入</string>
 </resources>

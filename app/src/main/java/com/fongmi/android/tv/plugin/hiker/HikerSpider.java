@@ -1377,14 +1377,23 @@ public class HikerSpider extends Spider {
                     suffixHeaders == null ? 0 : suffixHeaders.size(),
                     suffixHeaders == null ? "" : suffixHeaders.keySet().toString());
             for (java.util.Map.Entry<String, String> entry : linkHeaders.entrySet()) {
-            try {
-                header.put(entry.getKey(), entry.getValue());
-            } catch (Throwable e) {
-                SpiderDebug.log(TAG, "@headers 写进播放头失败 key=%s msg=%s", entry.getKey(), e.getMessage());
+                // 空值 = 规则明确写了 `@Referer=`，语义是「不带这个头」，不能真发一个空 Referer
+                if (TextUtils.isEmpty(entry.getValue())) {
+                    SpiderDebug.log(TAG, "播放头 %s 为空，按规则语义不发", entry.getKey());
+                    continue;
+                }
+                try {
+                    header.put(entry.getKey(), entry.getValue());
+                } catch (Throwable e) {
+                    SpiderDebug.log(TAG, "@headers 写进播放头失败 key=%s msg=%s", entry.getKey(), e.getMessage());
+                }
             }
-        }
-        if (suffixHeaders != null && !suffixHeaders.isEmpty()) {
+            if (suffixHeaders != null && !suffixHeaders.isEmpty()) {
                 for (java.util.Map.Entry<String, String> entry : suffixHeaders.entrySet()) {
+                    if (TextUtils.isEmpty(entry.getValue())) {
+                        SpiderDebug.log(TAG, "地址尾段头 %s 为空，按规则语义不发", entry.getKey());
+                        continue;
+                    }
                     try {
                         header.put(entry.getKey(), entry.getValue());
                     } catch (Throwable e) {

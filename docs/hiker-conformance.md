@@ -210,3 +210,21 @@
 共 114 条。字段：author、basicUrl、find、findAliUrl、group、lastModify、magnetUrl、name、page、registerUrl、ruleType
 
 这类规则是海阔「设置 → 搜索引擎」用的，宿主目前只做小程序（ArticleListRule），没有对应概念；字段（`basicUrl` / `find` / `findAliUrl`）与小程序规则不通用，不计入第 1~6 节的覆盖率。
+
+## 9. 本轮一致性复核（地址后缀 / 详情选集 / 云剪贴板 / 文件 API）
+
+| 项 | 修订前 | 修订后 | 依据 |
+| --- | --- | --- | --- |
+| 地址后缀请求头 | 只认 `@headers={…}`；`@Referer=`、`@User-Agent=`、`@Cookie=` 原样留在地址里，播放器拿到的不是净地址 | 四类后缀统一由 `HikerEngine.headersOfLink` 拆出，`urlOfLink` 给净地址；单值取到「下一个后缀」为止 | hiker `GlideUtil.getGlideUrl` 逐个 `split` 这四种后缀 |
+| `@Referer=` 空值 | 会发一个空 Referer | 剥离且不发，靠「有键值为空」与「没写后缀」区分 | 手册语义 + 图片侧既有结论 |
+| `@js=` 边界 | 取到串尾，`@Referer=…` 被吃进脚本 | 取到下一个后缀为止 | 同上 |
+| 详情选集 | `isDetailChrome` 把 `col_type` 以 `scroll_button` 开头的一律当控件滤掉，导致 4K影视 这类把线路/选集全写成 `scroll_button` 的规则只剩 1 集 | 只在阅读目录（`readDirItems`）里单独特判 `scroll_button`，详情页不再滤 | 8.83 里线路/选集就是 `scroll_button` + `extra` |
+| 云剪贴板 | 无 | 7 个面板可导入（云9/云10/云6/云5/云2/云1/云7），其中云6/云2/云1/云9 可导出 | `ui/rules/service/*Importer` 的 `ID`/`URL`/`parse`/`share` 常量 |
+| 云剪贴板联网时机 | 识别即联网 | 先弹「是否导入」，确认后才发请求；同一口令拒绝后不再问 | 联网等于把口令发给第三方站点，需用户同意 |
+| 文件类 JS API | `qrCodeToFile` 等 6 个方法宿主缺失 | `HikerHost.FileBridge` + `HikerFileBridge` 全部实现并在 `JSEngine` 暴露 | `JSEngine.smali` 同名方法签名 |
+| 规则 `proxy` 与 `options.proxy` | 字段只有 getter、无消费点；`options.proxy` 被忽略，地址原样请求 | `HikerEngine.proxyUrl` 按行 `旧=>新`、命中第一条即替换；列表/搜索抓取用 `rule.getProxy()`，JS 抓取用 `options.proxy` | `JSEngine.proxyUrl`、`ArticleListModel:159`、`SearchModel`、`JSEngine.proxyRequire` |
+
+仍缺（与第 5 节合看）：
+
+- `pasteme.cn` / `paste.yuchen.tech` / `paste.ubuntu.com`：上传走 HTTP/2 伪头帧，解析侧另依赖 `?json=true` 形态，未核完；
+- `png2Ts`：png 分段转 ts 的算法在海阔自带 JS 插件里，无源码可照搬。

@@ -35,15 +35,16 @@ import okhttp3.Response;
  *   <li>{@code 云7oooole} —— note.ms（NotesImporter）：口令里的 {@code /x/y} 抹掉后 GET，取 {@code textarea} 的文本。</li>
  *   <li>{@code 云10oooole} —— hastebin（HastebinImporter）：{@code 云10oooole/share/a/b/<key>}，
  *       换成真站 {@code https://hastebin.com/share/<key>} 后 GET，取 {@code code} 的文本。</li>
+ *   <li>{@code 云1oooole} —— pastebin.com（PastebinImporter）：raw 地址直接 GET；
+ *       其余按 key 走 {@code api_raw.php}（show_paste）。上传 POST {@code api_post.php}，
+ *       响应正文就是 {@code https://pastebin.com/<key>}，换回 {@code 云1oooole/<key>} 即口令。</li>
+ *   <li>{@code 云9oooole} —— txtpad.cn（TxtPadImporter）：口令 {@code 云9oooole/a/b/<name>}，
+ *       正文是页面脚本填进 {@code textarea} 的，纯 GET 只能拿到空壳，必须用无头 WebView 跑
+ *       {@code document.querySelector("textarea").value}（{@link HikerHeadlessPage}）；
+ *       上传 POST {@code https://a6.qikekeji.com/txt/data/save/}，{@code txt_name} 就是口令里的 name。</li>
  * </ul>
- * 还有三个没做，原因写在下面（云1 / 云9 / pasteme 系），不做猜测式实现：
- * <ul>
- *   <li>{@code 云1oooole}（pastebin.com）：海阔先 GET 页面、失败再走 {@code api_raw.php}，
- *       回调里的提取规则没在 smali 里读全，按猜的写会拿错内容；</li>
- *   <li>{@code 云9oooole}（txtpbbd.cn）：靠 WebView 跑 JS 读 {@code textarea.value}，宿主还没有无头 WebView 取值的通道；</li>
- *   <li>{@code pasteme.cn} / {@code paste.yuchen.tech} / {@code paste.ubuntu.com}：上传走 HTTP/2 伪头帧，
- *       解析侧还依赖各自的 {@code ?json=true} 形态，待单独核对。</li>
- * </ul>
+ * 还没做的：{@code pasteme.cn} / {@code paste.yuchen.tech} / {@code paste.ubuntu.com}，
+ * 上传走 HTTP/2 伪头帧、解析侧还依赖各自的 {@code ?json=true} 形态，待单独核对。
  * 请求头沿用海阔的做法：带 {@code referer} 与空 {@code cookie}。
  */
 public final class HikerCloudPaste {
@@ -90,6 +91,30 @@ public final class HikerCloudPaste {
     private static final String HASTE_REAL = "https://hastebin.com/share/";
     private static final String HASTE_DOM = "code&&Text";
 
+    // ---------------------------------------------------------------- 云1：PastebinImporter
+    private static final String PASTE = "云1oooole";
+    private static final String PASTE_HOST = "https://pastebin.com";
+    /** 直接给 raw 地址时就是纯文本，GET 即得。 */
+    private static final String PASTE_RAW = "https://pastebin.com/raw/";
+    /** 非 raw 的口令要走官方 api_raw 取正文。 */
+    private static final String PASTE_RAW_API = "https://pastebin.com/api/api_raw.php";
+    private static final String PASTE_POST_API = "https://pastebin.com/api/api_post.php";
+    /** 海阔写死的开发者/用户 key，口令能互认全靠它。 */
+    private static final String PASTE_DEV_KEY = "Qs2VjmfmU1Qz-SGdXpUV6fRPquPzR0js";
+    private static final String PASTE_USER_KEY = "c02545bd6fcfc9dcb82b36cd8ac7be61";
+
+    // ---------------------------------------------------------------- 云9：TxtPadImporter
+    private static final String TXTPAD = "云9oooole";
+    /** 页面真站：口令里的马甲域名要换回它才能打开。 */
+    private static final String TXTPAD_HOST = "https://txtpad.cn";
+    private static final String TXTPAD_MASK = "https://txtpbbd.cn";
+    /** 口令里对外的一段路径，打开页面时要抹成根路径。 */
+    private static final String TXTPAD_TAG = "/a/b/";
+    /** 正文由页面脚本填进 textarea，纯 GET 拿不到，只能在 WebView 里读。 */
+    private static final String TXTPAD_SCRIPT = "document.querySelector(\"textarea\").value";
+    /** 上传接口，表单 txt_content / txt_name / password / v_id。 */
+    private static final String TXTPAD_SAVE = "https://a6.qikekeji.com/txt/data/save/";
+
     private static final MediaType JSON_TYPE = MediaType.get("application/json; charset=utf-8");
 
     private static final OkHttpClient CLIENT = new OkHttpClient.Builder()
@@ -104,21 +129,38 @@ public final class HikerCloudPaste {
     /** 这条文本是不是云剪贴板口令。 */
     public static boolean canParse(String text) {
         String first = firstLine(text);
-        return isBailan(first) || isNetcut(first) || isCmd(first) || isNotes(first) || isHaste(first);
+        return isBailan(first) || isNetcut(first) || isCmd(first) || isNotes(first) || isHaste(first)
+                || isPaste(first) || isTxtpad(first);
+    }
+
+    /** 口令属于哪个云剪贴板，用于询问用户「要不要联网取内容」时把服务说清楚。 */
+    public static String serviceName(String text) {
+        String first = firstLine(text);
+        if (isBailan(first)) return "云6 pasteme";
+        if (isNetcut(first)) return "云2 netcut";
+        if (isPaste(first)) return "云1 pastebin";
+        if (isCmd(first)) return "云5 cmd.im";
+        if (isNotes(first)) return "云7 note.ms";
+        if (isHaste(first)) return "云10 hastebin";
+        if (isTxtpad(first)) return "云9 txtpad";
+        return "云剪贴板";
     }
 
     /**
      * 按口令取回原文。
      *
+     * @param context 需要页面渲染的服务（云9、云2 笔记兜底）要用无头 WebView，必须有上下文
      * @return 取到的内容；口令不合法、网络失败、服务端没有内容时返回空串
      */
-    public static String fetch(String text) {
+    public static String fetch(android.content.Context context, String text) {
         String first = firstLine(text);
         if (isBailan(first)) return fetchBailan(first);
-        if (isNetcut(first)) return fetchNetcut(first);
+        if (isNetcut(first)) return fetchNetcut(context, first);
         if (isCmd(first)) return fetchDom(first.replace(CMD, CMD_HOST), CMD_DOM, CMD_HOST);
         if (isNotes(first)) return fetchDom(first.replace(NOTES, NOTES_HOST).replace(NOTES_SLOT, ""), NOTES_DOM, NOTES_HOST);
         if (isHaste(first)) return fetchDom(first.replace(HASTE, HASTE_HOST).replace(HASTE_HOST + HASTE_PATH, HASTE_REAL), HASTE_DOM, HASTE_HOST);
+        if (isPaste(first)) return fetchPaste(first);
+        if (isTxtpad(first)) return fetchTxtpad(context, first);
         return "";
     }
 
@@ -190,8 +232,11 @@ public final class HikerCloudPaste {
     /**
      * 云2 取内容。两个分支跟海阔一致：
      * {@code /apidb/} 是文本库（URL-safe base64），{@code /p/} 是笔记（JSON 的 note_content）。
+     *
+     * <p>{@code /p/} 分支海阔在接口报错时会退回 WebView 读 {@code document.querySelector('pre').innerHTML}
+     * （{@code executeWebRule}，超时 10s），走的就是这里的 {@link HikerHeadlessPage}。
      */
-    private static String fetchNetcut(String first) {
+    private static String fetchNetcut(android.content.Context context, String first) {
         try {
             if (first.contains("/apidb/")) {
                 String path = first.replace(NETCUT + "/apidb/", "");
@@ -205,9 +250,17 @@ public final class HikerCloudPaste {
             if (parts.length != 2) return "";
             String noteId = parts[1];
             String body = postForm(NETCUT_API + noteId, new FormBody.Builder().build(), NETCUT_HOST);
-            if (TextUtils.isEmpty(body)) return "";
-            JSONObject data = new JSONObject(body).optJSONObject("data");
-            String content = data == null ? "" : data.optString("note_content", "");
+            String content = "";
+            if (!TextUtils.isEmpty(body)) {
+                JSONObject data = new JSONObject(body).optJSONObject("data");
+                content = data == null ? "" : data.optString("note_content", "");
+            }
+            if (TextUtils.isEmpty(content)) {
+                // 接口没给出正文（报错 / 返回体里没有 note_content）：照海阔退 WebView 直接读页面
+                SpiderDebug.log(TAG, "云2 note 接口没给正文，改用无头页面读取 url=%s", url);
+                content = HikerHeadlessPage.text(context, url, "document.querySelector('pre').innerHTML",
+                        null, NETCUT_HOST);
+            }
             SpiderDebug.log(TAG, "云2 note 读取 len=%d", content.length());
             return content;
         } catch (Throwable e) {
@@ -260,13 +313,135 @@ public final class HikerCloudPaste {
                 && (first.startsWith(HASTE_HOST + HASTE_PATH) || first.startsWith(HASTE + HASTE_PATH));
     }
 
-    /** 这三家都是「打开详情页 → 用选择器取文本」，和海阔 parseDomForUrl 走同一条路。 */
-    private static String fetchDom(String url, String rule, String referer) {
+    /** 这三家都是「打开详情页 → 用选择器取文本」，和海阔 parseDomForUrl 走同一条路。 */    private static String fetchDom(String url, String rule, String referer) {
         String html = get(url, referer);
         if (TextUtils.isEmpty(html)) return "";
         String text = CommonParser.parseDomForUrl(html, rule, "");
         SpiderDebug.log(TAG, "云剪贴板页面解析 %s url=%s len=%d", rule, url, text == null ? 0 : text.length());
         return text == null ? "" : text;
+    }
+
+    // ---------------------------------------------------------------- 云1：pastebin
+
+    private static boolean isPaste(String first) {
+        return !TextUtils.isEmpty(first) && (first.startsWith(PASTE_HOST + "/") || first.startsWith(PASTE));
+    }
+
+    /**
+     * 云1 取内容，与海阔 parse 的两个分支一致：
+     * raw 地址直接 GET 拿纯文本；其余按 key 走 {@code api_raw.php}（api_option=show_paste）。
+     */
+    private static String fetchPaste(String first) {
+        String url = first.replace(PASTE, PASTE_HOST);
+        if (url.startsWith(PASTE_RAW)) {
+            String text = get(url, PASTE_HOST);
+            SpiderDebug.log(TAG, "云1 raw 读取 len=%d", text.length());
+            return text;
+        }
+        FormBody body = new FormBody.Builder()
+                .add("api_dev_key", PASTE_DEV_KEY)
+                .add("api_user_key", PASTE_USER_KEY)
+                .add("api_paste_key", url.replace(PASTE_HOST + "/", ""))
+                .add("api_option", "show_paste")
+                .build();
+        String text = postForm(PASTE_RAW_API, body, PASTE_HOST);
+        SpiderDebug.log(TAG, "云1 api 读取 len=%d", text.length());
+        return text;
+    }
+
+    /**
+     * 云1 上传：POST {@code api_post.php}，响应正文本身就是 {@code https://pastebin.com/<key>}，
+     * 把它换回 {@code 云1oooole/<key>} 就是口令（海阔 share 的回调同此，只有 "Bad API" 开头才算失败）。
+     */
+    public static String uploadPaste(String content, String title) {
+        if (TextUtils.isEmpty(content)) return "";
+        try {
+            FormBody body = new FormBody.Builder()
+                    .add("api_dev_key", PASTE_DEV_KEY)
+                    .add("api_user_key", PASTE_USER_KEY)
+                    .add("api_paste_code", content)
+                    .add("api_paste_private", "0")
+                    .add("api_paste_expire_date", "N")
+                    .add("api_paste_name", TextUtils.isEmpty(title) ? "海阔小程序" : title)
+                    .add("api_paste_format", "javascript")
+                    .add("api_option", "paste")
+                    .build();
+            String text = postForm(PASTE_POST_API, body, PASTE_HOST);
+            if (TextUtils.isEmpty(text) || text.startsWith("Bad API")) {
+                SpiderDebug.log(TAG, "云1上传失败 body=%s", brief(text));
+                return "";
+            }
+            String code = text.trim().replace(PASTE_HOST, PASTE);
+            SpiderDebug.log(TAG, "云1上传 ok len=%d", content.length());
+            return code;
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "云1上传异常：%s", e.toString());
+            return "";
+        }
+    }
+
+    // ---------------------------------------------------------------- 云9：txtpad
+
+    private static boolean isTxtpad(String first) {
+        if (TextUtils.isEmpty(first)) return false;
+        return first.startsWith(TXTPAD_HOST + "/") || first.startsWith(TXTPAD_MASK + "/")
+                || first.startsWith(TXTPAD + TXTPAD_TAG) || first.startsWith(TXTPAD);
+    }
+
+    /**
+     * 云9 取内容，与海阔 parseSync 同一条路：口令换成马甲域名 → 取首行 → 换回真站域名 → 抹掉 {@code /a/b/}，
+     * 然后在 WebView 里读 {@code textarea.value}（页面脚本填的正文，纯 HTTP 拿不到）。
+     */
+    private static String fetchTxtpad(android.content.Context context, String first) {
+        String url = first.replace(TXTPAD, TXTPAD_MASK).split("\n")[0].trim();
+        url = url.replace(TXTPAD_MASK, TXTPAD_HOST).replace(TXTPAD_TAG, "/");
+        String text = HikerHeadlessPage.text(context, url, TXTPAD_SCRIPT,
+                com.fongmi.hiker.constants.UAEnum.PC.getContent(), TXTPAD_HOST + "/");
+        SpiderDebug.log(TAG, "云9读取 len=%d url=%s", text.length(), url);
+        return text;
+    }
+
+    /**
+     * 云9 上传：POST 表单
+     * {@code txt_content=[{"title":"内容前 11 字","content":"全文"}]}、{@code txt_name=<HHMMdd+2位随机>}、
+     * {@code password}/{@code v_id} 留空，带 {@code Referer: https://txtpad.cn/} 与 PC UA；
+     * 口令就是 {@code https://txtpbbd.cn/a/b/<txt_name>} 换回 {@code 云9oooole}。
+     */
+    public static String uploadTxtpad(String content) {
+        if (TextUtils.isEmpty(content)) return "";
+        try {
+            String name = stampName();
+            JSONObject item = new JSONObject();
+            // 海阔是 substring(0, 11)，内容不足 11 字会越界抛异常；这里取长度上限，短内容也能正常上传
+            item.put("title", content.substring(0, Math.min(11, content.length())));
+            item.put("content", content);
+            String json = new org.json.JSONArray().put(item).toString();
+            FormBody body = new FormBody.Builder()
+                    .add("txt_content", json)
+                    .add("txt_name", name)
+                    .add("password", "")
+                    .add("v_id", "")
+                    .build();
+            String text = postForm(TXTPAD_SAVE, body, TXTPAD_HOST + "/",
+                    com.fongmi.hiker.constants.UAEnum.PC.getContent());
+            if (TextUtils.isEmpty(text)) {
+                SpiderDebug.log(TAG, "云9上传失败 name=%s", name);
+                return "";
+            }
+            String code = (TXTPAD_MASK + TXTPAD_TAG + name).replace(TXTPAD_MASK, TXTPAD);
+            SpiderDebug.log(TAG, "云9上传 ok len=%d name=%s", content.length(), name);
+            return code;
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "云9上传异常：%s", e.toString());
+            return "";
+        }
+    }
+
+    /** 海阔 {@code TimeUtil.formatTime(now,"HHMMdd") + StringUtil.genRandomPwd(2, true)}。 */
+    private static String stampName() {
+        String stamp = new java.text.SimpleDateFormat("HHMMdd", java.util.Locale.US).format(new java.util.Date());
+        int random = 10 + java.util.concurrent.ThreadLocalRandom.current().nextInt(90);
+        return stamp + random;
     }
 
     // ---------------------------------------------------------------- 公共
@@ -298,13 +473,18 @@ public final class HikerCloudPaste {
     }
 
     private static String postForm(String url, RequestBody body, String referer) {
+        return postForm(url, body, referer, null);
+    }
+
+    /** 带 UA 的重载：云9 上传要求 PC UA，与 referer 一起照海阔写明。 */
+    private static String postForm(String url, RequestBody body, String referer, String userAgent) {
         try {
-            Request request = new Request.Builder()
+            Request.Builder builder = new Request.Builder()
                     .url(url)
                     .header("referer", hostOf(referer))
-                    .header("cookie", "")
-                    .post(body)
-                    .build();
+                    .header("cookie", "");
+            if (!TextUtils.isEmpty(userAgent)) builder.header("User-Agent", userAgent);
+            Request request = builder.post(body).build();
             try (Response response = CLIENT.newCall(request).execute()) {
                 String text = response.body() == null ? "" : response.body().string();
                 if (!response.isSuccessful()) {

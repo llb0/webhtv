@@ -145,6 +145,10 @@
 | 获取 URL 参数 | `getParam` | ✅ | |
 | WebView 取源码链接前缀 | `webview://` | ✅ | 在 `HikerEngine.fetch` 里剥前缀走宿主无窗口 WebView，之后沿用同一条规则解析链路 |
 | 记录日志 | `log` | ✅ | |
+| 二维码存文件 | `createQRCodeToFile` | ✅ | 本轮补齐：`HikerHost.FileBridge` → 宿主 `QRCode` 渲染写 `cacheDir/hiker-qr/`，返回 `file://` |
+| 目录打包分享 | `shareDirectory` | ✅ | 本轮补齐：`p2` 空则包名「目录名.hk合集.zip」，非空按原样；zip 落 `cacheDir/_cache/` 后走系统分享 |
+| epub 三件套 | `getEpubChapters` / `getEpubContent0` / `getEpubMetadata` | ✅ | 本轮补齐：接宿主 `ReaderEpub`，章节 `title/url/index`、正文按序号或相对路径取 |
+| 复制文件 | `copyFiles` | ✅ | 本轮补齐：源为 `HikerFiles.path(dirKey)/p`，目标写目录时拼源名，目录递归、返回实际复制文件数 |
 
 ## 9. 本轮核对补记（界面/条目/动作/图片）
 
@@ -164,7 +168,7 @@
 | 取流代理包直链 | `?m3u8=<直链>` | ✅ | 站点常把直链包进自己的代理地址；代理返回空（200 + content-length 0）时播放器只会报“不以 #EXTM3U 开头”，这时探测确认后改用内层直链，不做无条件替换 |
 | 动作型条目 | `toast://` / `copy://` / `share://` / `refreshPage` / `refreshX5WebView` / `javascript:` | ◐ | 生成动作卡、点击走宿主动作分发；`toast`/`copy`/`share`/`refresh*` 可用，`javascript:` 需要网页上下文只记日志 |
 | 图片解密 | `@js=` / `@headers=` 图片后缀 | ✅ | `HikerImageModel` + `HikerImageLoader`（Glide 注册）：按规则头取字节 → 跑脚本 → 解码；失败回落原图并记日志 |
-| 播放地址请求头 | `@headers=` | ✅ | 解析后并入播放头，地址本体剥掉后缀再交给播放器 |
+| 播放地址请求头 | `@headers=` / `@Cookie=` / `@User-Agent=` / `@Referer=` | ✅ | 四种后缀统一由 `HikerEngine.headersOfLink` 拆出并入播放头，`urlOfLink` 把净地址交给播放器；单值后缀的值取到「下一个后缀」为止（值里带 `@` 不会被截断）。`@Referer=` 为空是「明确不带 Referer」，宿主按此不发该头，靠「表里有键、值为空」与「没写后缀」区分 |
 | 目录分页 | `fypage` | ✅ | 目录内按页取（此前固定第一页） |
 | 错误与日志 | — | ✅ | 五个入口方法统一 try/catch（异常带堆栈落宿主调试日志）；JS 报错、解析超时、空结果、被丢弃条目均有记录 |
 
@@ -183,7 +187,33 @@
 ## 11. 已知缺口（宿主侧，非 API 契约）
 1. **png 分段 m3u8**：代理通道已通，缺 png→ts 的字节转换实现（海阔把它写在自带 JS 插件里，本仓库无源码）。
 2. **多窗口页面**：`extra.newWindow` 按单窗口降级（`x5://` 能打开、`windowId` 不能回到已开的那一页）。
-3. **云仓库 / 云剪贴板服务端**：海阔未开源，相关接口只能降级。
+3. **云仓库**：海阔未开源，相关接口只能降级。云剪贴板例外——用的是公开第三方面板，见第 12 节。
 4. **`refreshVideoUrl`**：已接（`refreshPlaybackResult`），但宿主没有「一边解一边换流」的热替换，重建引擎时有一次短暂中断；做不到零中断。
 5. **`$.fn.image/input/confirm`**：手册未给完整链接格式，按已公开的 `@headers=`/`@js=` 语义实现。
 6. **阅读类规则（read / cartoon）**：宿主阅读器/看图器都在（`Result.content` 正文与图片数组两条通道），缺的是 hiker 侧把末层正文文本、章节列表、`last_chapter_rule` 翻成这两条通道；语料里这类规则 6 条，需要拿一套真实 read 小程序联调后再动。
+
+## 12. 云剪贴板（导入 / 导出）
+
+海阔的云剪贴板不是自建服务，是 10 个公开第三方面板，各有自己的口令前缀。宿主照原版端点实现，不自建服务。
+
+| 服务（hiker 类） | 口令前缀 | 站点 | 取内容 | 宿主 |
+| --- | --- | --- | --- | --- |
+| BailanImporter | `云6oooole/xxxxxx/` | pasteme.tyrantg.com | `/xxxxxx/` 换 `/api/getContent/`，JSON `data` | ✅ 导入 + 导出 |
+| NetCutImporter | `云2oooole/apidb/`、`云2oooole/p/` | textdb.online、netcut.cn | `/apidb/` 取 URL-safe base64；`/p/` POST `api/note2/info/` → `data.note_content`，拿不到正文再开无头 WebView 读 `pre.innerHTML` | ✅ 导入 + 导出 |
+| PastebinImporter | `云1oooole` | pastebin.com | raw 直取；否则 `api_raw.php`（show_paste） | ✅ 导入 + 导出 |
+| CmdImporter | `云5oooole` | cmd.im | 页面 `.test_box` 文本 | ✅ 导入 |
+| NotesImporter | `云7oooole` | note.ms | 抹掉 `/x/y` 后取 `textarea` 文本 | ✅ 导入 |
+| HastebinImporter | `云10oooole/share/a/b/` | hast**d**tebin.com → hastebin.com | 换真站后取 `code` 文本 | ✅ 导入 |
+| TxtPadImporter | `云9oooole/a/b/` | txtpbbd.cn → txtpad.cn | 抹成根路径后在 WebView 跑 JS 读 `textarea.value` | ✅ 导入 + 导出 |
+| PastemeImporter | `hscGFzdGVtZS5jbg==` | pasteme.cn | 上传走 HTTP/2 伪头帧 | ⛔ 待核 |
+| Pasteme2Importer | `hscGFzdGUueXVjaGVuLnRlY2g=` | paste.yuchen.tech | 同上，另有 `?json=true` 形态 | ⛔ 待核 |
+| UbuntuImporter | `hscGFzdGUudWJ1bnR1LmNvbQ==` | paste.ubuntu.com | 同上 | ⛔ 待核 |
+
+要点：
+
+- 口令只认第一行（海阔 `String.split("\n")[0]`），后面跟的说明文字不算；
+- 三个 pasteme 系的前缀是 base64（`hs` + `base64(host)`），不是「云N」形式，识别时别只匹配 `云\d+`；
+- 导入入口三处都走同一条路：剪贴板自动识别、导入框粘贴、从剪贴板导入；命中口令先联网换原文再解析；
+- 导出侧内容仍是标准分享口令（`home_rule_v2` + base64），只是换成短口令投递；云6、云2、云1、云9 四个面板都可上传；
+- 云9 与云2 的笔记分支都不是纯 HTTP 能取全的：正文由页面脚本渲染，宿主用无头 WebView（`HikerHeadlessPage`，对应海阔 `executeWebRule`/`fetchCodeByWebView`）加载页面后跑一段 JS 取值，超时 15s 按失败处理；
+- 云2 的 `toSafeBase64` 对应 `Base64.NO_WRAP | URL_SAFE`，解不出 base64 时按失败处理，不把 base64 当原文。
