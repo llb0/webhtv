@@ -10311,6 +10311,9 @@ private void setupSeekPreview() {
                 // 位置落到目标不等于能看见：起播的续播跳转一上来位置就等于目标，
                 // 此时画面还是黑的，圈得留着。
                 && player().hasRenderedFirstFrame()
+                // 上面那条只证明「这个片源渲染过帧」，seek 之前渲染的帧同样满足它。跳转后
+                // 画面要等目标位置的数据解码出来，这中间收圈就是「圈没了、画面还定在旧帧」。
+                && player().hasRenderedFrameSince(mSeekProgressStartedAtMs)
                 && player().getPlaybackState() == Player.STATE_READY
                 && (!player().isLoading() || player().isPlaying());
     }
@@ -10407,9 +10410,14 @@ private void setupSeekPreview() {
      * 此时首个分片可能还在路上，首帧没渲染。旧判据只看 READY 就收圈，于是出现「圈转一下
      * 就消失、画面还是黑的，一直空等到 20~60 秒的缓冲停滞看门狗超时才弹错」。
      *
-     * <p>判据的顺序：渲染过首帧就收；总时长还是 0 时一律不收（时间线没建立，画面不可能出来）；
-     * 预览位没要求播放、已播完，都不必再等帧，直接收；其余继续转圈。
-     * 兜底放行只在「引擎自认就绪、没在加载、正在播」却仍然没有帧时生效（纯音频流、渲染器故障），
+     * <p>判据的顺序：渲染过首帧、且此刻不在补缓冲就收；总时长还是 0 时一律不收（时间线没建立，
+     * 画面不可能出来）；预览位没要求播放、已播完，都不必再等帧，直接收；其余继续转圈。
+     *
+     * <p>「渲染过首帧」只证明这个片源能解码，不证明现在有画面：首帧回调常常早于 READY，
+     * 之后引擎还在 BUFFERING 等后续数据，这时收圈就是「圈先消失、画面定在那一帧不动」——
+     * 用户看到的是卡住却没有加载提示。所以 BUFFERING 期间一律不放行。
+     *
+     * <p>兜底放行只在「引擎自认就绪、没在加载、正在播」却仍然没有帧时生效（纯音频流、渲染器故障），
      * 计时由播放器按当前片源记账（{@code PlayerManager#getFirstFrameWaitElapsedMs()}）——
      * 还在 loading / buffering 就放行，正是「圈先消失、画面继续黑着」的来源。
      *
@@ -10422,7 +10430,9 @@ private void setupSeekPreview() {
         if (current == null || current.isReleased() || current.isEmpty()) return false;
         // 首帧证据来自播放器本身、且按当前媒体项记账：换片源/换内核已归零，直播（时长未知）
         // 只要引擎回报了首帧就照样收圈。宿主侧那个布尔量不参与判断。
-        if (current.hasRenderedFirstFrame()) return true;
+        // 但首帧回调可以早于 READY：那一刻引擎往往还在 BUFFERING 补后续数据，画面是定住的。
+        // 此时收圈就是「圈没了、画面不动」，所以补缓冲期间不放行，交给 READY 那一跳再收。
+        if (current.hasRenderedFirstFrame() && current.getPlaybackState() != Player.STATE_BUFFERING) return true;
         // 总时长还是 0 = 时间线都没建立，这时候不可能已经有画面；在此收圈必然黑屏空等。
         if (current.getDuration() <= 0) {
             SpiderDebug.log("playback", "reveal hold reason=no-duration state=%d loading=%b pwr=%b",

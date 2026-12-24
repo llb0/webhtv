@@ -386,6 +386,18 @@ public class PlayerManager implements ParseCallback {
      */
     private boolean renderedFirstFrameForCurrentItem;
     /**
+     * 最近一次首帧渲染回调的时间（elapsedRealtime）。
+     *
+     * <p>{@link #renderedFirstFrameForCurrentItem} 只回答「这个片源渲染过帧没有」，它对一次
+     * seek 是不敏感的：seek 之前渲染过的帧会一直留着 true。于是「位置已到目标 + READY」
+     * 又加上一条旧的首帧证据，就会在目标位置的数据还没解码出来时把圈收掉——画面定在旧帧上，
+     * 而屏上没有任何加载提示。这个时间戳用来回答另一个问题：「从某个时刻起，是否真的又
+     * 渲染出了新帧」。media3 的渲染器在 seek/flush 之后会重新回调 onRenderedFirstFrame
+     * （{@code PlaybackAnalyticsListener#onRenderedFirstFrame} 里按 {@code activeSeek} 记录
+     * seek 后首帧就是依赖这个行为），所以对 exo 它是一次 seek 的可靠画面证据。
+     */
+    private long lastRenderedFirstFrameAtMs;
+    /**
      * 当前这一路片源从「开始等待首帧」到现在的起点（elapsedRealtime）。
      *
      * <p>与 {@link #renderedFirstFrameForCurrentItem} 一样随换片源/换内核/新播放请求归零。
@@ -1204,6 +1216,26 @@ public class PlayerManager implements ParseCallback {
         return renderedFirstFrameForCurrentItem;
     }
 
+    /**
+     * 从 {@code sinceMs} 这个时刻起，是否又渲染出了新的首帧（= 画面确实刷新过）。
+     *
+     * <p>用于区分「这一刻有画面」与「这个片源曾经有过画面」：seek 之前渲染的帧会让
+     * {@link #hasRenderedFirstFrame()} 一直为 true，只凭它在 seek 窗口里收圈，就会在目标
+     * 位置的帧还没解出来时把圈收掉。
+     *
+     * <p>只有 media3（exo）在 seek/flush 后会重新回调首帧，{@link #lastRenderedFirstFrameAtMs}
+     * 才有「seek 之后」的语义；mpv/ijk 的首次帧标记只在整个文件开始播放时置位，seek 不会重发。
+     * 对它们不做收紧，维持原有判据，避免因为拿不到新证据就无限转圈。
+     *
+     * @param sinceMs elapsedRealtime 基准时刻；{@code <= 0} 表示不约束
+     */
+    public boolean hasRenderedFrameSince(long sinceMs) {
+        if (sinceMs <= 0) return true;
+        if (!renderedFirstFrameForCurrentItem) return false;
+        if (!isExo()) return true;
+        return lastRenderedFirstFrameAtMs >= sinceMs;
+    }
+
     /** 当前媒体项等待首帧已经过去多久（毫秒）；换片源/换内核时从 0 重新算。 */
     public long getFirstFrameWaitElapsedMs() {
         return firstFrameWaitStartedAtMs <= 0 ? 0 : SystemClock.elapsedRealtime() - firstFrameWaitStartedAtMs;
@@ -1217,6 +1249,7 @@ public class PlayerManager implements ParseCallback {
      */
     private void resetFirstFrameAccounting() {
         renderedFirstFrameForCurrentItem = false;
+        lastRenderedFirstFrameAtMs = 0;
         firstFrameWaitStartedAtMs = SystemClock.elapsedRealtime();
     }
 
@@ -10703,6 +10736,7 @@ public void resetTrack(int type) {
             if (SpiderDebug.isEnabled()) SpiderDebug.log("decode-path",
                     "step=first-frame player=%s videoTrack=%b duration=%d", playerType, hasVideoTrack, player.getDuration());
             renderedFirstFrameForCurrentItem = hasVideoTrack;
+            if (hasVideoTrack) lastRenderedFirstFrameAtMs = SystemClock.elapsedRealtime();
             // A rendered video frame proves that the media and video decoder are
             // working even if a slow audio track keeps Exo in BUFFERING briefly.
             // Do not let the generic startup timer turn that valid playback into
