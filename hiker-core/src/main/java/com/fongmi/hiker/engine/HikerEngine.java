@@ -742,7 +742,12 @@ public final class HikerEngine {
             boolean hasQuery = q >= 0 && q + 1 < base.length() && !base.substring(q + 1).trim().isEmpty();
             if (hasQuery) return false;
         }
-        // 其余带 @rule= 的一律仍是目录：hiker://empty##http…（去抓这个地址的列表）、普通 http 页面 + @rule=。
+        // 普通网页地址 + @rule=：这条脚本就是这个页面的渲染逻辑，不是「一层目录」。
+        // 全能影视的详情就这么写：https://站点/voddetail/127713.html#noHistory#@rule=js:require('common').renderDetail(MY_URL)。
+        // 按目录处理会把它渲染成一层二级列表，选集点进去是 hiker:// 脚本地址，播放时报「这条地址无法识别」。
+        // 真正带分页语义的目录写法（fypage / hiker://page/）在上面已经返回 true。
+        if (base.startsWith("http://") || base.startsWith("https://")) return false;
+        // 其余带 @rule= 的仍是目录：hiker://empty##http…（去抓这个地址的列表）这类没有真实页面的壳。
         return true;
     }
 

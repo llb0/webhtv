@@ -24,7 +24,49 @@ public final class HikerViewEntry {
 
     private static final String TAG = "hiker";
 
+    /**
+     * 当前活着的海阔视图实例，按源记。
+     *
+     * <p>同一个源同时开两份是「切到海阔视图弹两个首页、要按两次返回才退得出去」的根子：
+     * 首页自动进一次（{@code VodFragment.showHikerEntry}）、视图设置里选这一档又开一次
+     * （{@code SiteViewDialog}），两条路互相不知道对方开过，清单里的 singleTop 也只挡
+     * 「栈顶就是它」的重复，挡不住前后脚两次 startActivity。所以这里做唯一收口：
+     * 同一源已经有活着的实例就只把它提到前台，不再新建。
+     */
+    private static final java.util.Map<String, java.lang.ref.WeakReference<HikerViewActivity>> ALIVE =
+            new java.util.WeakHashMap<>();
+
     private HikerViewEntry() {
+    }
+
+    /** 由 {@link HikerViewActivity#onCreate} 登记；实例销毁时注销。 */
+    static void register(String siteKey, HikerViewActivity activity) {
+        if (TextUtils.isEmpty(siteKey) || activity == null) return;
+        synchronized (ALIVE) {
+            ALIVE.put(siteKey, new java.lang.ref.WeakReference<>(activity));
+        }
+    }
+
+    static void unregister(String siteKey, HikerViewActivity activity) {
+        if (TextUtils.isEmpty(siteKey) || activity == null) return;
+        synchronized (ALIVE) {
+            java.lang.ref.WeakReference<HikerViewActivity> ref = ALIVE.get(siteKey);
+            if (ref != null && ref.get() == activity) ALIVE.remove(siteKey);
+        }
+    }
+
+    /** 这个源现在有没有活着的海阔视图。 */
+    private static HikerViewActivity aliveOf(String siteKey) {
+        synchronized (ALIVE) {
+            java.lang.ref.WeakReference<HikerViewActivity> ref = ALIVE.get(siteKey);
+            if (ref == null) return null;
+            HikerViewActivity activity = ref.get();
+            if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+                ALIVE.remove(siteKey);
+                return null;
+            }
+            return activity;
+        }
     }
 
     public static boolean isHikerSite(String siteKey) {
@@ -48,6 +90,13 @@ public final class HikerViewEntry {
             intent.putExtra(HikerViewActivity.EXTRA_KEY, siteKey);
             intent.putExtra(HikerViewActivity.EXTRA_API, site.getApi());
             intent.putExtra(HikerViewActivity.EXTRA_NAME, site.getName());
+            // 已经有这个源的海阔视图：只把它提到前台，绝不再压一份新的。
+            if (aliveOf(siteKey) != null) {
+                SpiderDebug.log(TAG, "hikerView 已有同源实例，改为提到前台 site=%s", siteKey);
+                intent.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                activity.startActivity(intent);
+                return;
+            }
             activity.startActivity(intent);
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "hikerView 打开失败 key=%s err=%s", siteKey, e.toString());

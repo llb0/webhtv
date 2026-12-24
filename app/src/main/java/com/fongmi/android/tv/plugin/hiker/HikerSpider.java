@@ -322,24 +322,27 @@ public class HikerSpider extends Spider {
             String extra = payload == null ? "" : payload.optString("p");
             String detailRule = payload == null ? "" : payload.optString("r");
             String detailCol = payload == null ? "" : payload.optString("c");
-            // 条目 url 自带的 @rule= 就是「这条内容用哪条规则解析」。只在「hiker://empty?<参数>」这种
-            // 没有页面地址、参数即详情入参的写法上把它当详情规则：剥出来交给详情链路跑，
-            // 地址只留参数部分给规则取 MY_URL。其它形态（hiker://empty##http…、http…@rule=）是目录，
-            // 走不到这里，也不在这里改判层级。
-            if (TextUtils.isEmpty(detailRule) && url != null && url.startsWith("hiker://empty?")
-                    && url.contains("@rule=")) {
+            // 条目 url 自带的 @rule= 就是「这条内容用哪条规则解析」：剥出来交给详情链路跑，
+            // 地址只留真实页面给规则取 MY_URL（全能影视的详情就长这样：
+            // https://站点/voddetail/127713.html#noHistory#@rule=js:require('common').renderDetail(MY_URL)）。
+            // 判定目录的活由 HikerEngine.isDirUrl 干，能走到这里的都不是目录，所以这里对所有形态一视同仁。
+            // url 里的这一段无论如何都要剥掉：带着 @rule= 去请求只会抓回一段垃圾，
+            // 而脚本已经是「详情规则」时（条目带 r=）也不能让它留在地址里。
+            if (url != null && url.contains("@rule=")) {
                 int at = url.indexOf("@rule=");
                 String js = url.substring(at + "@rule=".length()).trim();
+                String base = url.substring(0, at);
+                // base 里第一个 # 之后都是宿主/规则标记（#noHistory# / #immersiveTheme# / #noLoading#…），
+                // 参数里的 # 都是 encodeURIComponent 过的，不会被误切。
+                int hash = base.indexOf('#');
+                if (hash > 0) base = base.substring(0, hash);
                 if (js.startsWith(".js:")) js = js.substring(4);
                 else if (js.startsWith("js:")) js = js.substring(3);
-                if (!TextUtils.isEmpty(js)) {
+                url = base;
+                if (TextUtils.isEmpty(detailRule) && !TextUtils.isEmpty(js)) {
                     detailRule = js;
-                    url = url.substring(0, at);
-                    // 去掉 #immersiveTheme# 这类宿主标记，参数里的 # 都是 encodeURIComponent 过的，不受影响
-                    int hash = url.indexOf('#');
-                    if (hash > 0) url = url.substring(0, hash);
-                    SpiderDebug.log(TAG, "详情条目自带 @rule，按详情规则处理 name=%s url=%s", name, url);
                 }
+                SpiderDebug.log(TAG, "详情条目自带 @rule，按详情规则处理 name=%s url=%s", name, url);
             }
             // 条目 url 可能是「伪地址」：https://站点/@lazyRule=.js:(…)()。海阔点这种条目时先执行脚本
             // （常是 putVar 写状态变量），返回值多数只是 toast 提示，真正的详情页由详情规则按状态变量
@@ -3238,7 +3241,9 @@ public class HikerSpider extends Spider {
                 String key = entry.getKey();
                 if (key == null || !key.startsWith(FILTER_KEY)) continue;
                 clickRule(entry.getValue(), rule);
-                SpiderDebug.log(TAG, "dynContent filter key=%s", key);
+                // 传进来的到底是哪一项：只打组名看不出「点年份=2025 却按全部去取」这种错位，
+                // 宿主筛这一条链路上唯一能自证的就是这份脚本载荷。
+                SpiderDebug.log(TAG, "dynContent filter key=%s value=%s", key, briefUrl(entry.getValue()));
             }
         }
         if (page > 1 && !canPage(rule.getUrl())) {

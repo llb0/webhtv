@@ -528,6 +528,36 @@ body {
  * 富文本清理后它是空的，画出来就是一个没内容的药丸，直接不占位。 */
 .chip.blank { display: none; }
 
+/* ------------------------------------------------------- flex_button（流式按钮组） */
+
+/* item_button.xml：本体是 FlowLayout——每个按钮 wrap_content，一行放不下就换行。
+ * 详情页的「第01集 … 第10集」就是几行彩色按钮，所以这里绝不能 nowrap + 更多箭头。 */
+.flexbtns {
+    display: flex;
+    flex-wrap: wrap;
+    padding: 4px 0;
+    gap: 8px;
+}
+
+.flexbtn {
+    flex: 0 0 auto;
+    max-width: 100%;
+    box-sizing: border-box;
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: var(--chip);
+    color: var(--chip-fg);
+    font-size: 15px;
+    line-height: 1.3;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+}
+
+.flexbtn b, .flexbtn strong { font-weight: 700; }
+.flexbtn.blank { display: none; }
+
 /* item_article_header_item.xml：16sp、minHeight 30dip、内边距 4/5、外边距 5dip，底为 8dip 圆角块 */
 .txt.headline {
     min-height: 30px;
@@ -789,6 +819,7 @@ html.tv-mode #title { font-size: 19px; }
 html.tv-mode .card .name { font-size: 16px; }
 html.tv-mode .card .desc { font-size: 13px; }
 html.tv-mode .chip { font-size: 15px; padding: 8px 16px; }
+html.tv-mode .flexbtn { font-size: 15px; padding: 8px 16px; }
 html.tv-mode .txt { font-size: 17px; }
 
 html.tv-mode .focusable:focus {

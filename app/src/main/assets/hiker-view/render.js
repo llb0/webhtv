@@ -566,10 +566,42 @@
 
     // ------------------------------------------------------------------ 分组与整页
 
-    /** 需要连续 push 聚合的类型：chip 行、上下双卡。 */
+    /** 需要连续 push 聚合的类型：滚动 chip 行、上下双卡。 */
     function isGrouped(type) {
-        return type === 'scroll_button' || type === 'flex_button' ||
+        return type === 'scroll_button' ||
             type === 'card_pic_2_2' || type === 'card_pic_2_2_left';
+    }
+
+    /**
+     * flex_button：一组成「按内容宽度自动换行」的按钮，不是「挤在一行 + 右侧更多」。
+     *
+     * <p>海阔本体的 item_button 是 FlowLayout：每个按钮各自 wrap_content，一行放不下就换行
+     * （详情页的「第01集 … 第10集」就是几行彩色按钮）。以前这里把 flex_button 和
+     * scroll_button 一起当 chip 行，横向 nowrap + 右边一个「›」，于是选集只剩一行三个、
+     * 其余全收进弹层，跟本体差得最远的就是这块。
+     *
+     * <p>颜色照规则给的 extra.backgroundColor / textColor 上；没给就用默认 chip 底色。
+     */
+    function renderFlexButtons(items) {
+        var off = offsets('flex_button');
+        var html = items.map(function (item) {
+            var extra = extraOf(item);
+            var bg = safeColor(extra.backgroundColor || extra.bgColor);
+            var fg = safeColor(extra.textColor || extra.fontColor);
+            if (!fg && bg) fg = '#ffffff';
+            var size = parseFloat(extra.textSize);
+            var style = '';
+            if (bg) style += 'background:' + bg + ';';
+            if (fg) style += 'color:' + fg + ';';
+            if (size > 0) style += 'font-size:' + size + 'px;';
+            var blank = plainText(item.title) === '' && !imageOf(item);
+            return '<div class="flexbtn focusable' + (blank ? ' blank' : '') + '"' +
+                (style ? ' style="' + style + '"' : '') +
+                ' tabindex="0" role="button" data-i="' + item.__i + '">' +
+                (blank ? '' : colorize(item.title || '')) + '</div>';
+        }).join('');
+        return '<div class="item flexbtns" style="--span:' + off.span + ';--ol:' + off.left + 'px;--or:' + off.right + 'px">' +
+            html + '</div>';
     }
 
     function renderChips(items, kind) {
@@ -671,7 +703,19 @@
             var type = typeOf(item);
             if (isDeadFavorite(item)) continue;
 
-            if (type === 'scroll_button' || type === 'flex_button') {
+            if (type === 'flex_button') {
+                var btns = [];
+                while (i < items.length && typeOf(items[i]) === 'flex_button') {
+                    if (items[i].__i === undefined) items[i].__i = typeof items[i].index === 'number' ? items[i].index : i;
+                    if (!isDeadFavorite(items[i])) btns.push(items[i]);
+                    i++;
+                }
+                i--;
+                if (btns.length) out.push(renderFlexButtons(btns));
+                continue;
+            }
+
+            if (type === 'scroll_button') {
                 var chips = [];
                 while (i < items.length && typeOf(items[i]) === type) {
                     if (items[i].__i === undefined) items[i].__i = typeof items[i].index === 'number' ? items[i].index : i;

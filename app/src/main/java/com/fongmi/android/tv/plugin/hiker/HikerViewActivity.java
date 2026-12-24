@@ -122,6 +122,9 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
         String name = getIntent().getStringExtra(EXTRA_NAME);
         setTitle(TextUtils.isEmpty(name) ? getString(com.fongmi.android.tv.R.string.hiker_view_title) : name);
         session = HikerPageSession.attach(siteKey, api);
+        // 登记给 HikerViewEntry：同一个源已经有活着的海阔视图时，再来一次 open 只把它提到前台。
+        // 不登记的话「首页自动进 + 视图设置里手动进」会各开一份，返回要按两次才退得出去。
+        HikerViewEntry.register(siteKey, this);
         ruleUa = ruleUa();
         setContentView(build());
         // 必须在 setContentView 之后：system bar 的外观挂在 decorView 上，
@@ -226,10 +229,16 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
     @SuppressWarnings("deprecation")
     private void applyNoForceDark(WebSettings settings) {
         try {
+            // 两个都要调，不能写 else if。
+            // setAlgorithmicDarkeningAllowed 只在 targetSdk>=33 时生效；本工程的 targetSdk 是 28，
+            // 系统（SDK34 的机器）会走 SDK>=TIRAMISU 那一支、看起来「已经关了」，实际上对
+            // targetSdk<33 的应用真正起作用的是 Q 起的 force dark，于是页面还是被反了一遍色
+            // ——表现就是「网页端已经好了，App 里深色下展开简介后简介/线路/选集一片黑」。
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                settings.setForceDark(WebSettings.FORCE_DARK_OFF);
+            }
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
                 settings.setAlgorithmicDarkeningAllowed(false);
-            } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                settings.setForceDark(WebSettings.FORCE_DARK_OFF);
             }
         } catch (Throwable e) {
             SpiderDebug.log("HikerView", "关闭 WebView 强制深色失败：%s", e.toString());
@@ -562,8 +571,31 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
         applyWindowTheme();
     }
 
+    /**
+     * 已经在栈里的海阔视图被再次打开（{@link HikerViewEntry#open} 带 REORDER_TO_FRONT/SINGLE_TOP）。
+     *
+     * <p>同一个源：什么都不做，页面栈和滚动位置都不该因为一次重复的「进海阔视图」被重置——
+     * 以前这里没有实现，二次 open 会直接新建一份，于是首页被叠成两层，返回要按两次。
+     * 换了源：旧会话连同页面栈一起丢掉，按新源重建。
+     */
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (intent == null) return;
+        String key = intent.getStringExtra(EXTRA_KEY);
+        setIntent(intent);
+        if (TextUtils.isEmpty(key) || TextUtils.equals(key, siteKey)) {
+            SpiderDebug.log(TAG, "hikerView 重复打开同一源，保持当前页面 site=%s", siteKey);
+            return;
+        }
+        SpiderDebug.log(TAG, "hikerView 切换源 %s -> %s，按新源重建", siteKey, key);
+        HikerPageSession.release(siteKey);
+        recreate();
+    }
+
     @Override
     protected void onDestroy() {
+        HikerViewEntry.unregister(siteKey, this);
         if (web != null) {
             web.removeJavascriptInterface("hikerHost");
             web.stopLoading();
