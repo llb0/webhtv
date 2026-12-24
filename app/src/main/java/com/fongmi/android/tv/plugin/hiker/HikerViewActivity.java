@@ -592,6 +592,31 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
         }
     }
 
+    /**
+     * 把整棵视图树的强制深色关掉。
+     *
+     * <p>为什么需要这么多次：targetSdk=28 的应用默认「允许系统强制深色」，
+     * 深色模式下系统会逐元素反色，WebView 里的白字被翻成黑字（CSS 里的颜色其实没变，
+     * 配色自证日志里 richFg 一直是 rgb(245,245,245) 就是证据）。
+     * 主题属性 android:forceDarkAllowed=false 是官方开关，但个别 ROM 只认 View 级设置，
+     * 所以这里对 Activity 内容树逐个 View 再设一遍。
+     */
+    private void disableForceDarkOnTree(android.view.View view) {
+        if (view == null) return;
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            try {
+                view.setForceDarkAllowed(false);
+            } catch (Throwable e) {
+                SpiderDebug.log(TAG, "关闭 View 强制深色失败 cls=%s err=%s",
+                        view.getClass().getSimpleName(), e.toString());
+            }
+        }
+        if (view instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) disableForceDarkOnTree(group.getChildAt(i));
+        }
+    }
+
     /** 返回动作本体：让页面栈退一层，栈空了才退出视图。手势返回与返回键共用这一份。 */
     private void stepBack() {
         if (session == null) {
@@ -690,6 +715,8 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
         // 用户可能在系统设置里切了深浅色、或从播放器回来时宿主重设过系统栏：
         // 每次回到前台都按当前配置重新对齐一次，别让状态栏图标和底色打架。
         applyWindowTheme();
+        // 主题属性 theme.forceDarkAllowed 在个别 ROM 上会被忽略，这里再对整棵视图树关一次。
+        disableForceDarkOnTree(root);
         // Activity 的配置被 dayBase() 固定成 NIGHT_NO，系统后台切深浅色时不一定会再把
         // onConfigurationChanged 送进来；回到前台时对着 Application 的真实配置补一次，
         // 保证「切了系统深色 → 回到海阔视图」页面立刻跟着变。

@@ -727,7 +727,20 @@ public class JSEngine {
             return;
         }
         String code = (String) oo2;
-        varMap.put(str, code);
+        // 变量被谁改掉要留痕：规则脚本常拿 putMyVar 当页面状态（分类 id、页码），
+        // 出问题时只看到「点了分类内容没变」，无法判断是自己点错了还是别处又把它写回去了。
+        // 只在值真的变化时记一条，不刷屏。
+        String previous = varMap.put(str, code);
+        if (!code.equals(previous)) {
+            HikerLog.d("putVar change %s: %s -> %s", str,
+                    previous == null ? "(未设置)" : briefVar(previous), briefVar(code));
+        }
+    }
+
+    /** 变量值可能是一整段 HTML，日志只留开头，够判断是谁写的就行。 */
+    private static String briefVar(String value) {
+        if (value == null) return "";
+        return value.length() <= 60 ? value : value.substring(0, 60) + "…(" + value.length() + ")";
     }
 
     @JSAnnotation(returnType = ReturnType.STRING)

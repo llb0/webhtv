@@ -143,6 +143,14 @@ public class HikerSpider extends Spider {
      * 点「精选推荐」跑出来的还是上一页分类的脚本）。
      */
     private static final java.util.Map<String, String> CATE_URL_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+    /**
+     * 脚本式翻页：规则把「下一页」做成一个 chip，点它就是脚本里 {@code qn.page+1} 再 refreshPage。
+     *
+     * <p>这类规则的地址里没有 {@code fypage}，宿主的 {@code categoryContent(page)} 无从下手——
+     * 以前直接当「没有下一页」返回空，页面上就是翻不动。
+     * 这里在每一页解析完后把「下一页」那条的地址记下来，宿主翻页时执行它，语义与本体点一下完全一致。
+     */
+    private static final java.util.Map<String, String> NEXT_URL_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
 
     private final String siteId;
 
@@ -433,7 +441,16 @@ public class HikerSpider extends Spider {
                             if (readLine != null) lines.add(readLine);
                             SpiderDebug.log(TAG, "detail 正文页 name=%s len=%d，按阅读线路交付", name, article.length());
                         } else {
-                            lines.addAll(detailLines(next, pageUrl, items));
+                            // 详情页自己带线路分组标题时，按标题切线路：名字是规则给的真名
+                            // （全能影视的「云播资源 [共 10 集]」），不是宿主编的「线路1」。
+                            List<PlayListParser.Line> grouped = groupedLines(items);
+                            if (!grouped.isEmpty()) {
+                                SpiderDebug.log(TAG, "detail 按分组标题切线路 %d 条 names=%s",
+                                        grouped.size(), TextUtils.join("/", lineNames(grouped)));
+                                lines.addAll(grouped);
+                            } else {
+                                lines.addAll(detailLines(next, pageUrl, items));
+                            }
                         }
                     } finally {
                         engine.endSourceReuse();
@@ -917,6 +934,9 @@ public class HikerSpider extends Spider {
         String name = chipName(title);
         if (TextUtils.isEmpty(name)) return false;
         name = name.replaceAll("[^\\u4e00-\\u9fa5]", "");
+        // 「打开原网页」也是脚本推出来的跳转按钮：地址是站点自己的 http 页面，
+        // 既不是一集也不是一条线路，收进选集就会凭空多出一集点不动的「打开原网页」。
+        if (name.contains("打开原网页") || name.contains("原网页")) return true;
         return name.matches("^(加入|取消|已)?收藏$");
     }
 
@@ -2023,6 +2043,92 @@ public class HikerSpider extends Spider {
         return rows;
     }
 
+    /**
+     * 详情页的线路分组标题：{@code {title:'▶ 云播资源 [共 10 集]', url:'hiker://empty', col_type:'text_1'}}。
+     *
+     * <p>海阔详情页的线路不是一条线路 chip，而是一个纯文本标题，后面跟着这一条线路的剧集按钮。
+     * 以前宿主把标题当排版本丢掉，线路名只能用默认值，播放页就变成「线路1」。
+     * 判据全部来自规则本身：文本类 col_type + 空地址 + 标题里的「[共 N 集]」。
+     */
+    private static final java.util.regex.Pattern GROUP_TITLE = java.util.regex.Pattern.compile(
+            "^[\\s▶▷►▪•·\\-—]*([^\\[〔(（]+?)\\s*[\\[〔(（]\\s*共\\s*\\d+\\s*集\\s*[\\]〕)）]\\s*$");
+
+    /** 这一项是线路分组标题时返回组名，否则返回 null。 */
+    private String groupTitleOf(ArticleList item) {
+        if (item == null) return null;
+        String type = item.getType() == null ? "" : item.getType().toLowerCase();
+        if (!type.contains("text")) return null;
+        String url = item.getUrl() == null ? "" : item.getUrl().trim();
+        if (!TextUtils.isEmpty(url) && !url.startsWith("hiker://empty")) return null;
+        String title = stripHtml(item.getTitle()).trim();
+        if (TextUtils.isEmpty(title)) return null;
+        java.util.regex.Matcher m = GROUP_TITLE.matcher(title);
+        if (!m.matches()) return null;
+        String name = m.group(1).trim();
+        return TextUtils.isEmpty(name) ? DEFAULT_LINE : name;
+    }
+
+    /**
+     * 按线路分组标题把详情页切段，每段一条线路，线路名取标题里的真名。
+     *
+     * <p>规则多线路时是一串「标题 + 剧集」重复出现；只有一条线路时同样有这个标题（本体也照样显示它），
+     * 所以这里不区分单/多线路，有标题就用标题。某个分组一段剧集都没跑出来时，它不出现，
+     * 但日志会记一条，方便对着本体核。
+     */
+    private List<PlayListParser.Line> groupedLines(List<ArticleList> items) {
+        List<PlayListParser.Line> lines = new ArrayList<>();
+        if (items == null || items.isEmpty()) return lines;
+        String name = null;
+        List<ArticleList> bucket = new ArrayList<>();
+        for (ArticleList item : items) {
+            String group = groupTitleOf(item);
+            if (group != null) {
+                flushGroup(lines, name, bucket);
+                name = group;
+                bucket = new ArrayList<>();
+                continue;
+            }
+            if (name != null) bucket.add(item);
+        }
+        flushGroup(lines, name, bucket);
+        return lines;
+    }
+
+    private void flushGroup(List<PlayListParser.Line> lines, String name, List<ArticleList> bucket) {
+        if (name == null || bucket.isEmpty()) return;
+        PlayListParser.Line line = toLine(name, bucket);
+        if (line == null) {
+            SpiderDebug.log(TAG, "分组标题「%s」下没有剧集，跳过", name);
+            return;
+        }
+        lines.add(line);
+    }
+
+    /**
+     * 记住这一页里的「下一页」按钮。
+     *
+     * <p>判据是文案：海阔的规则里翻页就是一个 {@code UI.flex_button('下一页', '...')} 或
+     * {@code UI.chip}，没有统一的 col_type 可以用。只认「下一页 / 下页 / 下一頁 / 下一页 ›」这类完整文案，
+     * 不做模糊匹配，避免把「下一页第2集」这类剧集误认成翻页。
+     */
+    private void rememberNextPage(List<ArticleList> items, String key) {
+        if (items == null || TextUtils.isEmpty(key)) return;
+        for (ArticleList item : items) {
+            if (item == null) continue;
+            String title = chipName(item.getTitle());
+            if (TextUtils.isEmpty(title)) continue;
+            String name = title.replaceAll("[\\s›»>→]", "");
+            if (!"下一页".equals(name) && !"下页".equals(name) && !"下一頁".equals(name)
+                    && !"next".equalsIgnoreCase(name)) continue;
+            String url = item.getUrl() == null ? "" : item.getUrl().trim();
+            if (TextUtils.isEmpty(url) || !isClickableControl(item)) continue;
+            NEXT_URL_CACHE.put(key, url);
+            SpiderDebug.log(TAG, "dynContent 记录下一页按钮 key=%s url=%s", key, briefUrl(url));
+            return;
+        }
+        NEXT_URL_CACHE.remove(key);
+    }
+
     /** 这个控件点下去会不会真的执行脚本。选中态 chip 与组名都是 {@code hiker://empty}，点了不办事。 */
     private boolean isClickableControl(ArticleList item) {
         if (item == null) return false;
@@ -2030,10 +2136,18 @@ public class HikerSpider extends Spider {
         return url.contains("@lazyRule=") || url.contains("@rule=");
     }
 
-    /** 空控件地址：{@code hiker://empty} 及其带 #标签 的变体，等于「点了不跳转」。 */
+    /**
+     * 空控件地址：{@code hiker://empty} 及其带 #标签 的变体，等于「点了不跳转」。
+     *
+     * <p>带脚本的不算空。规则常拿 {@code hiker://empty#noLoading#@lazyRule=…} 当壳，
+     * 点下去由脚本改 MyVar 再 refreshPage——全能影视、河豚的分类和翻页都是这种写法。
+     * 以前把带脚本的也判成空，等于「点分类」这一步整个不执行，
+     * 表现就是每个分类的内容都和当前页一模一样、也翻不动页。
+     */
     private boolean isBlankChipUrl(String url) {
         if (TextUtils.isEmpty(url)) return true;
         String u = url.trim();
+        if (u.contains("@lazyRule=") || u.contains("@rule=")) return false;
         return "hiker://empty".equals(u) || u.startsWith("hiker://empty#") || u.startsWith("hiker://empty?");
     }
 
@@ -3304,9 +3418,17 @@ public class HikerSpider extends Spider {
                 SpiderDebug.log(TAG, "dynContent filter key=%s value=%s", key, briefUrl(entry.getValue()));
             }
         }
-        if (page > 1 && !canPage(rule.getUrl())) {
-            SpiderDebug.log(TAG, "dynContent 规则地址里没有 fypage，没有下一页 page=%d", page);
-            return "";
+        String nextKey = siteId + "|" + clickName;
+        if (page > 1) {
+            String nextUrl = NEXT_URL_CACHE.get(nextKey);
+            if (!TextUtils.isEmpty(nextUrl)) {
+                // 脚本式翻页：执行上一页里「下一页」那条 chip，脚本自己 +1 并 refreshPage。
+                SpiderDebug.log(TAG, "dynContent 按脚本翻页 key=%s page=%d url=%s", nextKey, page, briefUrl(nextUrl));
+                clickRule(nextUrl, rule);
+            } else if (!canPage(rule.getUrl())) {
+                SpiderDebug.log(TAG, "dynContent 规则地址里没有 fypage 也没有下一页脚本，没有下一页 page=%d", page);
+                return "";
+            }
         }
         rule.setPage(page);
         applyEnv(rule, classIndexByName(rule, clickName));
@@ -3317,6 +3439,7 @@ public class HikerSpider extends Spider {
         // 下次点到被置空的那一项才有地址可用（宿主原生列表不重绘分类栏）。
         try {
             cateClasses(items);
+            rememberNextPage(items, nextKey);
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "dynContent 记录分类地址失败 err=%s", e.toString());
         }

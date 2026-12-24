@@ -471,27 +471,35 @@ body {
 
 .chipswrap {
     position: relative;
+    display: flex;
+    align-items: center;
     padding: 3px 0;
 }
 
+/* 本体这一行是横向可滑的（横向 RecyclerView）：手指横拖能看后面的项，
+   右侧的圆形箭头只是「一次看全」的快捷入口，不是唯一出路。
+   以前写成 overflow:hidden 只能靠点箭头，等于把滑动这条道封了。 */
 .chips {
+    flex: 1 1 auto;
+    min-width: 0;
     display: flex;
     flex-wrap: nowrap;
     padding: 5px 0;
-    overflow: hidden;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
     scrollbar-width: none;
 }
 
 .chips::-webkit-scrollbar { display: none; }
 
-/* 右侧被裁掉时露出的圆形展开按钮（点开是「请选择」）。 */
+/* 右侧被裁掉时露出的圆形展开按钮（点开是「请选择」）。
+   它占位而不是盖在行尾：盖住的话滑到最右也还是被它挡住最后一项。 */
 .chip-more {
     display: none;
-    position: absolute;
-    right: 0;
-    top: 0;
-    bottom: 0;
-    width: 46px;
+    flex: 0 0 46px;
+    align-self: stretch;
     align-items: center;
     justify-content: center;
     background: linear-gradient(to right, transparent, var(--bg) 34%);
@@ -727,6 +735,20 @@ body {
     height: 44px;
 }
 
+/* 输入框的焦点提示：真正的可聚焦元素是里面的 input/textarea，它们没有 .focusable 类，
+   所以聚焦时外层容器不会亮。电视上靠遥控看不到光标落点，就完全不知道焦点在哪。
+   这里给容器补上焦点态，颜色与 .focusable:focus 一致。 */
+.inputbox:focus-within,
+.inputbox.focused {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(16, 157, 88, .22);
+}
+
+.inputbox input:focus,
+.inputbox textarea:focus {
+    caret-color: var(--accent);
+}
+
 .inputbox input,
 .inputbox textarea {
     flex: 1;
@@ -830,9 +852,10 @@ html.tv-mode .card .desc { font-size: 13px; }
 html.tv-mode .chip { font-size: 15px; padding: 8px 16px; }
 html.tv-mode .flexbtn { font-size: 15px; padding: 8px 16px; }
 html.tv-mode .txt { font-size: 17px; }
-/* 电视上弹层放宽、格子放大，遥控按行移动更稳；格子仍按文字宽度长，不截断 */
+/* 电视上弹层放宽、格子放大，遥控按行列走位更稳 */
 html.tv-mode .picker-box { max-width: 760px; }
-html.tv-mode .pick { min-width: 150px; height: 52px; line-height: 52px; font-size: 17px; }
+html.tv-mode .picker-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+html.tv-mode .pick { height: 52px; line-height: 52px; font-size: 17px; }
 
 html.tv-mode .focusable:focus {
     background: rgba(16, 157, 88, .22);
@@ -870,31 +893,29 @@ html.tv-mode .focusable:focus {
     color: var(--fg);
 }
 
-/* 和本体一样按内容宽度铺开：本体这个弹层是 FlowLayout（res/layout 里的 item_button），
-   每个按钮宽度由文字决定、左对齐、一行放不下自动换行，从来不会把文字截掉。
-   所以这里不能用等宽网格 + 省略号——等宽格装不下「蓝光4K (zijianm…)」这种长线路名，
-   一截就变成「…」看不见后面的区分信息。改成 flex 流式换行，宽度跟着文字走。 */
+/* 与本体一致：等宽网格（截图三列、每格同宽），不是按文字宽度自适应。
+   文字超出格子按左端开始裁切，不加省略号——本体也没有省略号。 */
 .picker-grid {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-start;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
     gap: 8px;
     padding: 0 12px;
 }
 
 .pick {
-    flex: 0 0 auto;
-    max-width: 100%;
-    height: 44px;
+    min-width: 0;
+    height: 40px;
     display: block;
-    line-height: 44px;
-    padding: 0 14px;
+    line-height: 40px;
+    padding: 0 12px;
     border-radius: 8px;
     background: var(--chip);
     color: var(--chip-fg);
     font-size: 15px;
     text-align: left;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: clip;
     cursor: pointer;
 }
 

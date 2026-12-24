@@ -467,7 +467,37 @@
             closePicker();
         });
 
+        // 输入框外层的高亮：:focus-within 在部分老内核上不生效，这里补一层类名兜底，
+        // 两套写法并存不影响结果（CSS 里 :focus-within 与 .focused 共用同一组样式）。
+        page.addEventListener('focusin', function (event) {
+            var box = event.target.closest ? event.target.closest('.inputbox') : null;
+            if (box) box.classList.add('focused');
+        });
+        page.addEventListener('focusout', function (event) {
+            var box = event.target.closest ? event.target.closest('.inputbox') : null;
+            if (box) box.classList.remove('focused');
+        });
+
+        // 手指在 chip 行上横滑时，浏览器仍可能派生一次 click，结果「想滑动」变成「切了分类」。
+        // 判定成横滑之后的 350ms 内不认点击，滑完手抬起来就松手不会再误触。
+        var touchStart = null;
+        var lastSwipeAt = 0;
+        page.addEventListener('touchstart', function (event) {
+            var row = event.target.closest ? event.target.closest('.chips') : null;
+            if (!row || event.touches.length !== 1) {
+                touchStart = null;
+                return;
+            }
+            touchStart = { x: event.touches[0].clientX, y: event.touches[0].clientY };
+        }, { passive: true });
+        page.addEventListener('touchmove', function (event) {
+            if (!touchStart || event.touches.length !== 1) return;
+            var dx = Math.abs(event.touches[0].clientX - touchStart.x);
+            var dy = Math.abs(event.touches[0].clientY - touchStart.y);
+            if (dx > 8 && dx > dy) lastSwipeAt = Date.now();
+        }, { passive: true });
         page.addEventListener('click', function (event) {
+            if (Date.now() - lastSwipeAt < 350) return;
             var box = event.target.closest ? event.target.closest('.inputbox') : null;
             if (box) {
                 if (event.target.closest('.go')) submitInput(box);

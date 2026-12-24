@@ -107,6 +107,7 @@
         <activity
             android:name=".plugin.hiker.HikerViewActivity"
             android:exported="false"
+            android:theme="@style/Theme.HikerView"
             android:launchMode="singleTop"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode" />
 

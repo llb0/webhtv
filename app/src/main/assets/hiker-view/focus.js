@@ -60,7 +60,16 @@
         if (!style || style.visibility === 'hidden' || style.display === 'none') return false;
         if (style.pointerEvents === 'none' && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') return false;
         var rect = el.getBoundingClientRect();
-        return rect.width > 1 && rect.height > 1;
+        if (rect.width <= 1 || rect.height <= 1) return false;
+        // chip 行是横向滚动容器，被裁在可视区外的项在电视上看不见，就不该占着一格焦点：
+        // 留在集合里会让行内顺序错乱（它们的 left 比右侧箭头还大），
+        // 而且焦点会跑到墙外，用户以为卡住了。这些项改由右侧箭头打开弹层访问。
+        var clips = el.closest ? el.closest('.chips') : null;
+        if (clips) {
+            var box = clips.getBoundingClientRect();
+            if (rect.left < box.left - 1 || rect.right > box.right + 1) return false;
+        }
+        return true;
     }
 
     function focusables() {
@@ -132,6 +141,17 @@
         var viewH = window.innerHeight;
         var viewW = window.innerWidth;
         var needY = rect.top < marginTop || rect.bottom > viewH - marginBottom;
+        // 电视上 chip 行不自动横移：行内走到最后一个可见项，下一格就该是右侧箭头。
+        // 一自动滚，箭头永远等不到焦点，等于白放一个按钮。纵向仍然要滚（行可能在屏外）。
+        if (isTv() && el.closest && el.closest('.chips')) {
+            if (!needY) return;
+            try {
+                window.scrollBy(0, rect.top < marginTop ? rect.top - marginTop
+                    : rect.bottom - (viewH - marginBottom));
+            } catch (e) {
+            }
+            return;
+        }
         var needX = rect.left < 8 || rect.right > viewW - 8;
         if (!needY && !needX) return;
         try {
