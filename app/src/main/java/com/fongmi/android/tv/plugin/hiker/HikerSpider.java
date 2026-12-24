@@ -2025,16 +2025,21 @@ public class HikerSpider extends Spider {
     private boolean isFilterTag(ArticleList item) {
         if (item == null || isClickableControl(item)) return false;
         if (!isBlankChipUrl(item.getUrl())) return false;
+        // 「展开/筛选」这类整行动作按钮和规则自带的「收藏」也是不可点的空地址 chip，
+        // 但它们不是筛选组的名字。不排除掉的话，分类行里混进一个就会被判成「筛选组」，
+        // 反过来把整行分类挤出分类栏。
+        String title = item.getTitle();
+        String url = item.getUrl() == null ? "" : item.getUrl().trim();
+        if (isFoldClick(url) || isFilterClick(url) || isDeadAction(title)) return false;
         String extra = item.getExtra();
         if (TextUtils.isEmpty(extra)) return false;
         try {
             org.json.JSONObject ex = new org.json.JSONObject(extra);
-            if (ex.has("backgroundColor")) return false;
-            java.util.Iterator<String> keys = ex.keys();
-            while (keys.hasNext()) {
-                if (!"textSize".equals(keys.next())) return false;
-            }
-            return true;
+            // 组名是 UI.tag 推出来的：不可点、地址置空、没有选中底色。
+            // 以前还要求 extra 里「只有 textSize」一个键，河豚给筛选组名多挂了一个 cls
+            // （{"textSize":14.0,"cls":"jj_list"}），整行就被判成「没有组名」→ 筛选组恒为 0。
+            // 规则往 extra 里塞自定义字段（cls 之类）是常态，唯一能用来区分选中态的是 backgroundColor。
+            return !ex.has("backgroundColor");
         } catch (Throwable ignored) {
             return false;
         }
@@ -2197,32 +2202,25 @@ public class HikerSpider extends Spider {
     }
 
     /**
-     * 这一行是不是「筛选组」的形状：行首是一个不可点的短标题（组名），其后跟着可点的选项。
+     * 这一行里「组名」在哪个下标，没有就是 -1。
      *
-     * <p>依赖的是排版结构而不是字样：规则写筛选永远是 {@code UI.tag(组名) + 若干 chip + blank_block}，
-     * 组名自己不带你击脚本；分类行的行首是分类 chip（可点，除非它正好是当前选中项——
-     * 那种情况由「分类只取第一行合格行」兜住，见 {@link #cateClasses}）。
+     * <p>不能只看行首：规则常把「筛选」「展开」这类整行开关摆在行首，组名从第二项才开始
+     * （河豚的 「筛选 / 类型 / 全部 / 动作 / …」 就是一条行）。行首的开关项由
+     * {@link #isFilterTag} 里的 {@code isFilterClick/isFoldClick} 排除，这里按顺序找到第一个真组名。
      */
-    private boolean hasFilterGroupShape(List<ArticleList> row) {
-        if (row == null || row.size() < 2) return false;
-        // 首项必须是海阔的组名（UI.tag：extra 只有 textSize），不能只是「不可点」——
-        // 选中态 chip 也不可点，按「不可点」判会把整行导航当成一组筛选。
-        if (!isFilterTag(row.get(0))) return false;
-        for (int i = 1; i < row.size(); i++) {
-            if (isFilterOption(row.get(i))) return true;
+    private int filterTagIndex(List<ArticleList> row) {
+        if (row == null) return -1;
+        for (int i = 0; i < row.size(); i++) {
+            if (isGroupNameAt(row, i)) return i;
         }
-        return false;
+        return -1;
     }
 
     /** 导航行：整行都是 chip，没有任何组名（组名一旦出现就说明这是筛选组，不是导航）。 */
     private boolean isNavRow(List<ArticleList> row) {
         if (row == null || row.isEmpty()) return false;
-        boolean hasChip = false;
-        for (ArticleList item : row) {
-            if (isFilterTag(item)) return false;
-            hasChip = true;
-        }
-        return hasChip;
+        if (filterTagIndex(row) >= 0) return false;
+        return true;
     }
 
     /**
@@ -2253,6 +2251,9 @@ public class HikerSpider extends Spider {
         for (ArticleList item : pick) {
             String url = item.getUrl() == null ? "" : item.getUrl().trim();
             if (isFoldClick(url) || isFilterClick(url)) continue;
+            // 规则用 UI.button 推出来的「♡收藏」也是不可点的 chip 形状，会混进分类栏；
+            // App 自己的详情页有收藏，这里不重复渲染。
+            if (isDeadAction(item.getTitle())) continue;
             String title = cleanTitle(item.getTitle());
             if (TextUtils.isEmpty(title)) continue;
             // 选中项的地址被海阔置空（UI.chip: on && !keepUrl → hiker://empty），
@@ -2394,10 +2395,11 @@ public class HikerSpider extends Spider {
         //    以前靠「没有点击地址的短标题」顺手记一个 label，但那要求 chip 先被 controls() 收进来，
         //    而 controls() 当时只认 @lazyRule=，组名（hiker://empty）和选中态全被扔掉，于是 filters 恒为 0。
         for (List<ArticleList> row : controlRows(items)) {
-            if (!hasFilterGroupShape(row)) continue;
-            String label = cleanTitle(row.get(0).getTitle());
+            int tagAt = filterTagIndex(row);
+            if (tagAt < 0) continue;
+            String label = cleanTitle(row.get(tagAt).getTitle());
             if (TextUtils.isEmpty(label)) continue;
-            for (int i = 1; i < row.size(); i++) {
+            for (int i = tagAt + 1; i < row.size(); i++) {
                 ArticleList item = row.get(i);
                 String url = item.getUrl() == null ? "" : item.getUrl().trim();
                 if (isFoldClick(url)) continue;

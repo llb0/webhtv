@@ -71,8 +71,10 @@ html, body {
     font-family: system-ui, "Noto Sans CJK SC", "Source Han Sans SC", "MiSans", "Microsoft YaHei", sans-serif;
     font-size: 16px;
     /* 海阔的文字是 TextView 直绘，WebView 默认抗锯齿更虚、笔画发细。
-       极细描边（0.02em≈0.3px）只让笔画变实，不改字形。 */
-    -webkit-text-stroke: .02em currentColor;
+       这里原本用 -webkit-text-stroke: .02em currentColor 加实，但描边是画在填充之上的：
+       16px 中文的笔画只有 1px 多，0.3px 的描边会把填充吃掉，字就变成纯黑；
+       换成一圈极淡的同色阴影，只在填充外侧扩开，任何字号下都不会盖住字形本身。 */
+    text-shadow: 0 0 .5px currentColor;
     /* 不开 -webkit-font-smoothing: antialiased：海阔用的是 TextView 默认渲染，
        这条会让 WebView 里的中文变细发虚，跟本体对不上。 */
     -webkit-text-size-adjust: 100%;
@@ -325,41 +327,6 @@ body {
     display: flex;
     flex-direction: column;
     gap: 4px;
-}
-
-/* 背景高斯模糊（movie_1_vertical_pic_blur） */
-.blurwrap {
-    position: relative;
-    overflow: hidden;
-    border-radius: var(--radius);
-    padding: 10px;
-}
-
-.blurwrap > .bg {
-    position: absolute;
-    inset: -12px;
-    background-size: cover;
-    background-position: center;
-    filter: blur(18px) brightness(.42);
-    transform: scale(1.08);
-}
-
-.blurwrap > .fg { position: relative; }
-
-/**
- * 浅色主题下这张卡的背景要「提亮」而不是压暗：海阔本体是封面放大模糊后铺一层浅色，
- * 字是深色的。照深色那套 brightness(.42) 压下去，整块就成了发黑的一片——
- * 用户说的「导演/演员那儿黑乎乎的」就是这层。
- */
-html.theme-light .blurwrap { background: #f7f7f7; }
-html.theme-light .blurwrap > .bg {
-    filter: blur(20px) brightness(1.24) saturate(1.05);
-    opacity: .45;
-}
-
-.blurwrap.gradient > .bg {
-    -webkit-mask-image: linear-gradient(90deg, rgba(0, 0, 0, .95), rgba(0, 0, 0, .25));
-    mask-image: linear-gradient(90deg, rgba(0, 0, 0, .95), rgba(0, 0, 0, .25));
 }
 
 /* ---------------------------------------------------------------- 文本类 */
@@ -856,24 +823,26 @@ html.tv-mode .focusable:focus {
     color: var(--fg);
 }
 
+/* 一行一项的竖排列表：线路名这类文字经常长过三分之一屏宽，
+   三列网格里居中会两头都被裁掉，最关键的线路名前几个字反而看不见。
+   海阔的 CustomRecyclerViewPopup 就是整宽一行一项。 */
 .picker-grid {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 10px;
-    padding: 0 10px;
+    grid-template-columns: 1fr;
+    gap: 8px;
+    padding: 0 12px;
 }
 
 .pick {
-    height: 40px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 0 6px;
+    height: 44px;
+    display: block;
+    line-height: 44px;
+    padding: 0 14px;
     border-radius: 8px;
     background: var(--chip);
-    color: var(--fg);
+    color: var(--chip-fg);
     font-size: 15px;
-    text-align: center;
+    text-align: left;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;

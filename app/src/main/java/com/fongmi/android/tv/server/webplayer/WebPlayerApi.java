@@ -3028,6 +3028,11 @@ public class WebPlayerApi implements Process {
                 session.getMethod(), shortUrl(target), headerMap(headers).keySet());
         Request.Builder builder = new Request.Builder().url(target);
         applyHeaders(builder, headers);
+        // 透传分片必须是原始字节。OkHttp 只要请求里带了 Range 或自己带 Accept-Encoding，
+        // 就不会自动解压响应；上游 CDN 对 .ts 也常回 Content-Encoding: gzip，
+        // 这样 hls.js 收到的就是 gzip 字节，demux 直接报 fragParsingError（有总时长、画面不动）。
+        // 显式要 identity，下面再对仍然压缩的响应做一次兜底解压。
+        builder.header("Accept-Encoding", "identity");
         String range = session.getHeaders().get("range");
         if (!liveSource && !TextUtils.isEmpty(range)) builder.header("Range", range);
         if (session.getMethod() == NanoHTTPD.Method.HEAD) builder.head();
@@ -3044,10 +3049,26 @@ public class WebPlayerApi implements Process {
                 return Nano.error(Response.Status.INTERNAL_ERROR, "Upstream empty");
             }
             String mime = upstream.header("Content-Type", "application/octet-stream");
+            java.io.InputStream raw = body.byteStream();
+            boolean inflated = false;
+            String encoding = upstream.header("Content-Encoding", "");
+            if (!TextUtils.isEmpty(encoding)) {
+                String enc = encoding.toLowerCase(Locale.ROOT).trim();
+                if ("gzip".equals(enc)) {
+                    raw = new java.util.zip.GZIPInputStream(raw, 16384);
+                    inflated = true;
+                } else if ("deflate".equals(enc)) {
+                    raw = new java.util.zip.InflaterInputStream(raw);
+                    inflated = true;
+                } else if (!"identity".equals(enc)) {
+                    SpiderDebug.log(TAG, "stream unexpected encoding=%s target=%s", enc, shortUrl(target));
+                }
+            }
+            if (inflated) SpiderDebug.log(TAG, "stream upstream compressed encoding=%s target=%s", encoding, shortUrl(target));
             // 按内容而不是 URL 判断播放列表：有些源是 /84001?auth_key=...&.m3u8 这种
             // 不带 .m3u8 后缀的地址，Content-Type 也常常是 octet-stream，
             // 只有读头部看 #EXTM3U 才靠得住。
-            java.io.BufferedInputStream input = new java.io.BufferedInputStream(body.byteStream(), 16384);
+            java.io.BufferedInputStream input = new java.io.BufferedInputStream(raw, 16384);
             byte[] head = new byte[64];
             int read = 0;
             while (read < head.length) {
@@ -3091,7 +3112,7 @@ public class WebPlayerApi implements Process {
                     }
                 }
             };
-            return passThrough(upstream, counted, mime);
+            return passThrough(upstream, counted, mime, inflated ? -1 : null);
         } catch (Throwable e) {
             if (upstream != null) upstream.close();
             SpiderDebug.log(TAG, "stream failed url=%s: %s", shortUrl(target), e.getMessage());
@@ -3189,7 +3210,16 @@ public class WebPlayerApi implements Process {
     }
 
     private Response passThrough(okhttp3.Response upstream, InputStream body, String mime) {
-        long length = lengthOf(upstream);
+        return passThrough(upstream, body, mime, null);
+    }
+
+    /**
+     * @param lengthOverride 非 null 时用它当响应长度：解压过的响应不能再沿用上游的 Content-Length，
+     *                       否则浏览器按压缩前的字节数等待，永远收不满，播放器就停在「有总时长、画面不动」。
+     *                       传 -1 表示走 chunked。
+     */
+    private Response passThrough(okhttp3.Response upstream, InputStream body, String mime, Long lengthOverride) {
+        long length = lengthOverride != null ? lengthOverride : lengthOf(upstream);
         InputStream input = new FilterInputStream(body) {
             @Override
             public void close() throws IOException {

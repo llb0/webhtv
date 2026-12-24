@@ -340,20 +340,17 @@
                     (extra.lineVisible === false ? '' : '<div class="hr"></div>') + '</div>',
                     'movie', off, index);
 
+            // 带 blur 的竖图卡（movie_one_col_vertical_pic_blur）：海阔本体是把封面放大、
+            // 高斯模糊后当整卡底色。WebView 里这层模糊既救不回来（18px 模糊后只剩一团，
+            // 再压暗就是「一大片阴影」），又盖不住清晰封面，所以直接按普通竖图卡渲染——
+            // 封面本身清晰，外形与本体一致（95×130 圆角 + 右侧标题/简介）。
             case 'movie_1_vertical_pic':
+            case 'movie_1_vertical_pic_blur':
                 return wrap('<div class="card one">' +
                     '<div class="row"><div class="thumb vert">' + pic(img, 'poster round') + '</div>' +
                     '<div class="body">' + (title ? '<div class="name">' + colorize(title) + '</div>' : '') +
                     (desc ? '<div class="desc">' + colorize(desc) + '</div>' : '') + '</div></div>' +
                     (extra.lineVisible === false ? '' : '<div class="hr"></div>') + '</div>',
-                    'movie', off, index);
-
-            case 'movie_1_vertical_pic_blur':
-                return wrap('<div class="blurwrap' + (extra.gradient ? ' gradient' : '') + '">' +
-                    '<div class="bg" style="background-image:url(\'' + esc(img).replace(/'/g, '%27') + '\')"></div>' +
-                    '<div class="fg row"><div class="thumb vert">' + pic(img, 'poster round') + '</div>' +
-                    '<div class="body">' + (title ? '<div class="name">' + colorize(title) + '</div>' : '') +
-                    (desc ? '<div class="desc">' + colorize(desc) + '</div>' : '') + '</div></div></div>',
                     'movie', off, index);
 
             // ---------------------------------------------------------- 文本
