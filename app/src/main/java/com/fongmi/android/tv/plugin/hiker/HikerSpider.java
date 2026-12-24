@@ -1580,10 +1580,11 @@ public class HikerSpider extends Spider {
             // JSON 播放数据自带的请求头（{"headers":{…}} / {"headers":[{…}]}）优先级最高：
             // 这是规则针对这一集专门算出来的头，缺了站点直接拒。
             if (!TextUtils.isEmpty(playDataRaw)) {
-                JSONObject playHeaders = PlayListParser.headersOf(playDataRaw);
+                java.util.Map<String, String> playHeaders = PlayListParser.headersOf(playDataRaw);
                 if (playHeaders != null) {
-                    for (String key : playHeaders.keySet()) {
-                        String value = playHeaders.optString(key);
+                    for (java.util.Map.Entry<String, String> entry : playHeaders.entrySet()) {
+                        String key = entry.getKey();
+                        String value = entry.getValue();
                         if (TextUtils.isEmpty(value)) continue;
                         try {
                             header.put(key, value);

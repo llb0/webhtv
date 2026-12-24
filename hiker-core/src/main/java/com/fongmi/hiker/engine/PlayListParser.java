@@ -6,7 +6,9 @@ import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 海阔的「播放列表文本」解析。
@@ -118,17 +120,25 @@ public final class PlayListParser {
      * <p>规则把 Referer/UA 塞在这段 JSON 里时，播放器必须带上，否则站点直接 403。
      * 两种写法都认：{@code {"headers":{…}}} 与 {@code {"headers":[{…}]}}。
      */
-    public static JSONObject headersOf(String raw) {
+    public static Map<String, String> headersOf(String raw) {
         if (TextUtils.isEmpty(raw)) return null;
         JSONObject playData = asPlayData(raw.trim());
         if (playData == null) return null;
         Object header = playData.get("headers");
-        if (header instanceof JSONObject) return (JSONObject) header;
-        if (header instanceof JSONArray) {
+        JSONObject object = null;
+        if (header instanceof JSONObject) {
+            object = (JSONObject) header;
+        } else if (header instanceof JSONArray) {
             JSONArray array = (JSONArray) header;
-            if (array.size() > 0 && array.get(0) instanceof JSONObject) return array.getJSONObject(0);
+            if (array.size() > 0 && array.get(0) instanceof JSONObject) object = array.getJSONObject(0);
         }
-        return null;
+        if (object == null) return null;
+        Map<String, String> result = new LinkedHashMap<>();
+        for (String key : object.keySet()) {
+            String value = object.getString(key);
+            if (!TextUtils.isEmpty(key) && !TextUtils.isEmpty(value)) result.put(key, value);
+        }
+        return result.isEmpty() ? null : result;
     }
 
     /** 一串地址 → 同一线路下的剧集：单条地址就是一集，本身是播放列表的再展开。 */
