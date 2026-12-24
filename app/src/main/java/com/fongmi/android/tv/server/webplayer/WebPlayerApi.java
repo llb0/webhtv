@@ -3112,7 +3112,10 @@ public class WebPlayerApi implements Process {
                     }
                 }
             };
-            return passThrough(upstream, counted, mime, inflated ? -1 : null);
+            // -1 走 chunked：解压后的字节数已经和上游的 Content-Length 无关，
+            // 再按压缩前长度发就会永远收不满。三元里不能直接混 int 与 null，先装箱。
+            Long lengthOverride = inflated ? Long.valueOf(-1L) : null;
+            return passThrough(upstream, counted, mime, lengthOverride);
         } catch (Throwable e) {
             if (upstream != null) upstream.close();
             SpiderDebug.log(TAG, "stream failed url=%s: %s", shortUrl(target), e.getMessage());
@@ -3219,7 +3222,9 @@ public class WebPlayerApi implements Process {
      *                       传 -1 表示走 chunked。
      */
     private Response passThrough(okhttp3.Response upstream, InputStream body, String mime, Long lengthOverride) {
-        long length = lengthOverride != null ? lengthOverride : lengthOf(upstream);
+        // 不用三元：Long 与 long 混在一个三元里会先对 Long 拆箱，null 就炸。
+        long length = lengthOf(upstream);
+        if (lengthOverride != null) length = lengthOverride;
         InputStream input = new FilterInputStream(body) {
             @Override
             public void close() throws IOException {
