@@ -693,7 +693,14 @@ public class HikerPageSession {
             put(ep, "u", link);
             episodes.put(ep);
         }
-        if (episodes.length() < 2) return null;
+        if (episodes.length() < 2) {
+            // 为什么会退化成「只推一集」：这一页能被认成剧集的条目不足两条。
+            // 常见原因是详情页的选集 col_type 不在剧集判定里，或者条目的地址被判成了动作/控件。
+            // 这里把页面的原始条目形态记下来，下一次直接看得到是哪一条没被算成剧集。
+            SpiderDebug.log(TAG, "hikerView 整页剧集不足 2 条（%d），按单条 push 播这一集 片名=%s 条目=%d",
+                    episodes.length(), brief(page.title), page.raw.size());
+            return null;
+        }
         HikerSpider.putPendingDetail(page.vodId, page.title, pic, episodes);
         HikerSpider.putPendingPlay(episodeUrl, content);
         JSONObject result = new JSONObject();

@@ -136,9 +136,11 @@ public class HikerSpider extends Spider {
     /**
      * 分类名 → 它最近一次出现过的真实点击地址（键 = {@code 站点|分类名}）。
      *
-     * <p>海阔把当前选中分类的地址置成 hiker://empty，这一项在分类栏里就没法再点回自己。
-     * 页面每次重算都会把**其它**分类的地址重新给出来，所以按标题记一份就够用：
-     * 用户点过一遍之后，任何一个分类都有真实地址。
+     * <p>为什么要缓存：海阔把「当前选中」那一项的地址置成 hiker://empty（{@code UI.chip}
+     * 的选中态），本体每页重绘分类栏，选中项永远是当前页，所以从来看不到这种空地址；
+     * 宿主原生列表不重绘，这个空项就一直摆在那，点它没法切回那个分类。
+     * 缓存只收**真实地址**（空的不收，否则缓存会被选中项的空值污染，
+     * 点「精选推荐」跑出来的还是上一页分类的脚本）。
      */
     private static final java.util.Map<String, String> CATE_URL_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -505,6 +507,9 @@ public class HikerSpider extends Spider {
         String url = item.getUrl() == null ? "" : item.getUrl().trim();
         if (isDetailChrome(item.getType(), url)) return false;
         if (isNonContentItem(item.getTitle(), url)) return false;
+        // 规则的「收藏」按钮和剧集同一种 col_type、同样带脚本地址，只能靠文案认，
+        // 不收起来就会在播放页的选集里多出一集「收藏」。
+        if (isDeadAction(item.getTitle())) return false;
         return !isActionUrl(url);
     }
 
@@ -959,6 +964,11 @@ public class HikerSpider extends Spider {
                 if (!TextUtils.isEmpty(title)) skipped++;
                 continue;
             }
+            if (isDeadAction(title)) {
+                // 规则自带的「收藏」按钮和选集同一个 col_type（flex_button），只能靠文案认。
+                if (!TextUtils.isEmpty(title)) skipped++;
+                continue;
+            }
             if (isActionUrl(itemUrl)) {
                 // toast:// / copy:// / share:// / x5:// 这些是动作，点一下只提示或开网页，
                 // 列表里走动作卡没问题，但绝不能当成一集塞进播放列表。
@@ -1338,12 +1348,13 @@ public class HikerSpider extends Spider {
         String c = col == null ? "" : col.trim().toLowerCase();
         // 只认「纯控件」的 col_type。movie_* / banner 之类不在这里排除：直播盒子这类站点的剧集
         // 本身就是图片卡，按 col_type 一刀切会把整页剧集丢光。
-        // scroll_button 也不能排：海阔详情页的线路、选集、排序全是 scroll_button（规则用 UI.chip 画），
-        // 排掉它等于把整页剧集丢光——「详情页只推 1 集、播放页没有选集」就是这么来的。
-        // 那些真控件（换线路/展开/收藏）由 isNonContentItem 按地址语义排（refreshPage、hiker://empty 占位），
-        // 收藏这类按钮规则自己写成 flex_button，仍在下面排除。
-        if (c.startsWith("flex_button")
-                || "button".equals(c) || "rich_text".equals(c) || "blank_block".equals(c)
+        // scroll_button 也不能排：海阔详情页的线路、选集全是它（规则用 UI.chip 画）。
+        // flex_button 更不能排：海阔详情页的「彩色选集」（第01集…第10集 三列换行）就是 flex_button，
+        // 本体按 item_button(FlowLayout) 渲染，点了就是播这一集。以前把它当控件一律排掉，
+        // 全能影视这种用 flex_button 画选集的源在宿主里就只剩 1 集——「原生列表取不到详情数据」、
+        // 「点集只推 1 集」都是这一条造成的。真正的动作按钮（收藏、换线路、打开原网页）
+        // 由 isNonContentItem（refreshPage/toast/x5 地址）和 isDeadAction（收藏文案）判，不按 col_type 判。
+        if ("button".equals(c) || "rich_text".equals(c) || "blank_block".equals(c)
                 || "input".equals(c) || "line".equals(c) || c.startsWith("line_")) return true;
         String u = url == null ? "" : url.trim().toLowerCase();
         if (u.startsWith("javascript:")) return true;
@@ -2292,14 +2303,15 @@ public class HikerSpider extends Spider {
             if (isDeadAction(item.getTitle())) continue;
             String title = cleanTitle(item.getTitle());
             if (TextUtils.isEmpty(title)) continue;
-            // 选中项的地址被海阔置空（UI.chip: on && !keepUrl → hiker://empty），
-            // 拿它当分类地址就点不动。按标题缓存上一次见过的真实地址兜底，
-            // 缓存没有就留空——至少不会把空地址伪装成可跳转的分类。
-            String key = siteId + "|" + title;
+            // 选中项的地址被海阔置空（UI.chip: on && !keepUrl → hiker://empty），这是规则的真实语义：
+            // 它表示「这就是当前这一页」。本体每页重绘分类栏，用户点它时它已经不是选中项、
+            // 地址也恢复成真脚本了；宿主原生列表不重绘，所以这里用同名缓存把真实地址补回来。
+            // 只收非空地址：把空值也写进去，下次用到的就是空，点了等于没点。
+            String cacheKey = siteId + "|" + title;
             if (!isBlankChipUrl(url)) {
-                CATE_URL_CACHE.put(key, url);
+                CATE_URL_CACHE.put(cacheKey, url);
             } else {
-                String cached = CATE_URL_CACHE.get(key);
+                String cached = CATE_URL_CACHE.get(cacheKey);
                 if (!TextUtils.isEmpty(cached)) url = cached;
             }
             JSONObject c = new JSONObject();
@@ -3259,20 +3271,29 @@ public class HikerSpider extends Spider {
         // 以前只记 click=yes/none，看不出「点了这一项到底做了什么」，排查全靠猜。
         SpiderDebug.log(TAG, "dynContent 点击 id=%s name=%s page=%d url=%s",
                 siteId, clickName, page, briefUrl(clickUrl));
-        // 分类栏里「当前选中」的那一项，规则把它自己的地址置成了 hiker://empty（UI.chip 的选中态），
-        // 宿主原生列表又不像海阔本体那样每页重绘分类栏，于是这一项永远点不动——
-        // 表现就是「点剧集没反应，内容和电影一模一样」。用同名分类上一次的真实地址兜底。
-        if (isBlankChipUrl(clickUrl) && !TextUtils.isEmpty(clickName)) {
-            String cachedUrl = CATE_URL_CACHE.get(siteId + "|" + clickName);
-            if (!TextUtils.isEmpty(cachedUrl)) {
-                SpiderDebug.log(TAG, "dynContent 分类地址为空，改用缓存地址 name=%s url=%s",
-                        clickName, briefUrl(cachedUrl));
-                clickUrl = cachedUrl;
+        // 分类栏里「当前选中」的那一项，规则按 UI.chip 的语义把自己的地址置成了 hiker://empty。
+        // 正常路径上 cateClasses 已经用缓存把真实地址补回来了，走到这里的空地址只剩两种可能：
+        //   1) 这个分类从来没以「未选中」的样子出现过（缓存里没有）；
+        //   2) 分类栏是旧数据（规则这一页没重算分类）。
+        // 两种都不能猜地址，也不能带着上一页的页码重跑（那会把「精选推荐」翻成电影的第 N 页，
+        // 就是「不能翻页的也能翻页」）。这里按海阔语义处理：这一项等于当前这一页，page 归 1。
+        boolean homeClick = isBlankChipUrl(clickUrl);
+        if (homeClick) {
+            String cached = CATE_URL_CACHE.get(siteId + "|" + clickName);
+            if (!TextUtils.isEmpty(cached)) {
+                clickUrl = cached;
+                homeClick = false;
+                SpiderDebug.log(TAG, "dynContent 分类地址为空，用缓存的真实地址 name=%s url=%s",
+                        clickName, briefUrl(cached));
             }
+        }
+        if (homeClick) {
+            SpiderDebug.log(TAG, "dynContent 分类地址为空且无缓存，按重载当前分类处理 name=%s", clickName);
+            page = 1;
         }
         // 先切分类、再落筛选：分类点击可能会清掉规则自己声明的状态变量（clears），
         // 顺序反过来会把刚设好的筛选一起清掉。
-        clickRule(clickUrl, rule);
+        if (!homeClick) clickRule(clickUrl, rule);
         if (extend != null) {
             for (java.util.Map.Entry<String, String> entry : extend.entrySet()) {
                 String key = entry.getKey();

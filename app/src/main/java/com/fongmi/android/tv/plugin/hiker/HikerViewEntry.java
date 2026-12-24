@@ -85,6 +85,15 @@ public final class HikerViewEntry {
         if (activity == null || TextUtils.isEmpty(siteKey)) return;
         Site site = VodConfig.get().getSite(siteKey);
         if (site == null) return;
+        // 「刚开过」的时间窗：在视图设置里选海阔视图会立刻 open 一次，回到列表页时
+        // VodFragment 看到这个源属于海阔视图，紧接着又 open 一次——第一次的 Activity
+        // 常常还没走到 onCreate（register 还没执行），aliveOf 看不出来，
+        // 于是两份海阔视图叠在一起，返回要按两次才退得出去。
+        // 这里按「同一源短时间内只认第一次」挡住这种连开。
+        if (openingRecently(siteKey)) {
+            SpiderDebug.log(TAG, "hikerView 刚打开过，忽略重复的打开请求 site=%s", siteKey);
+            return;
+        }
         try {
             Intent intent = new Intent(activity, HikerViewActivity.class);
             intent.putExtra(HikerViewActivity.EXTRA_KEY, siteKey);
@@ -97,9 +106,27 @@ public final class HikerViewEntry {
                 activity.startActivity(intent);
                 return;
             }
+            intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            markOpened(siteKey);
             activity.startActivity(intent);
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "hikerView 打开失败 key=%s err=%s", siteKey, e.toString());
         }
+    }
+
+    /** 最近一次 open 的时间，用于挡住「前后脚两次 startActivity」。 */
+    private static final java.util.Map<String, Long> RECENT_OPEN = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 这个时间窗要盖住 startActivity 到 onCreate 之间的空档，也要盖住回列表页后的自动进入。 */
+    private static final long OPEN_WINDOW_MS = 3000L;
+
+    private static boolean openingRecently(String siteKey) {
+        Long at = RECENT_OPEN.get(siteKey);
+        if (at == null) return false;
+        return System.currentTimeMillis() - at < OPEN_WINDOW_MS;
+    }
+
+    private static void markOpened(String siteKey) {
+        RECENT_OPEN.put(siteKey, System.currentTimeMillis());
     }
 }

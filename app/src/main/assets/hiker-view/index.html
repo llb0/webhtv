@@ -3,7 +3,10 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-    <meta name="color-scheme" content="dark light">
+    <!-- 深浅两套配色都由我们自己画（:root / html.theme-light），不需要内核再替我们暗化。
+         only light 是网页侧退出「自动暗化」的开关：页面声明自己只有浅色方案，
+         内核就不会在系统夜间时再反一次色——那层反色正是深色模式下简介/线路/选集变黑的来源。 -->
+    <meta name="color-scheme" content="only light">
     <title>海阔视图</title>
     <link rel="stylesheet" href="style.css">
 </head>

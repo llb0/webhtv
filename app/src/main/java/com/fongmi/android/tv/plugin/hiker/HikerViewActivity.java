@@ -91,6 +91,8 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
     private int delivered;
     /** 焦点注入日志只打前几次：一直打会把日志刷满，注入本身每次都要做。 */
     private int focusInjected;
+    /** 最近一次应用到页面的深浅色：回到前台时拿它和系统当前值比，变了才重设。 */
+    private boolean appliedNight;
 
     /**
      * 系统深色/浅色切换：不重建 WebView，只把窗口底色、容器底色和页面里的 CSS 变量一起换掉。
@@ -103,6 +105,7 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
     public void onConfigurationChanged(@androidx.annotation.NonNull android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         boolean night = isNightMode();
+        appliedNight = night;
         int color = Color.parseColor(night ? "#121212" : "#FFFFFF");
         applyWindowTheme();
         if (root != null) root.setBackgroundColor(color);
@@ -128,6 +131,7 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
         // 不登记的话「首页自动进 + 视图设置里手动进」会各开一份，返回要按两次才退得出去。
         HikerViewEntry.register(siteKey, this);
         ruleUa = ruleUa();
+        appliedNight = isNightMode();
         setContentView(build());
         // 必须在 setContentView 之后：system bar 的外观挂在 decorView 上，
         // 先设 insets 外观、再 setContentView，decor 重建会把外观丢掉（浅色模式下就是白底白图标）。
@@ -142,12 +146,43 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
         }
     }
 
+    @Override
+    protected void attachBaseContext(Context newBase) {
+        super.attachBaseContext(dayBase(newBase));
+    }
+
+    /**
+     * Activity 级的「非夜间」配置。
+     *
+     * <p>这是关掉 WebView 自动暗化的关键一层：WebView 判断「要不要给我的页面再翻一次色」，
+     * 读的是它所在 Activity 的配置（以及这份配置换出来的资源），而不是我们额外传给
+     * {@code new WebView(ctx)} 的那个 Context。所以只做 {@code new WebView(dayContext())}
+     * 实测是无效的——页面照样被反色，表现为深色模式下简介、线路、选集一片黑。
+     *
+     * <p>这里在 Activity 建起来之前就把 uiMode 固定成 NIGHT_NO：Activity 里所有 View（含 WebView）
+     * 都认为自己是白天，自动暗化没有触发条件；页面配色的深浅仍由我们自己的 CSS 决定。
+     * 系统是不是夜间，改从 Application 的配置读（见 {@link #isNightMode()}），不受这层覆盖影响。
+     */
+    private static Context dayBase(Context base) {
+        try {
+            Configuration config = new Configuration(base.getResources().getConfiguration());
+            config.uiMode = (config.uiMode & ~Configuration.UI_MODE_NIGHT_MASK)
+                    | Configuration.UI_MODE_NIGHT_NO;
+            return base.createConfigurationContext(config);
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "创建非夜间 Activity 配置失败，退回原配置：%s", e.toString());
+            return base;
+        }
+    }
+
     /** 当前是不是系统/宿主的深色模式：海阔视界自己跟随它，海阔视图也要跟着走。 */
     private boolean isNightMode() {
         try {
-            return (getResources().getConfiguration().uiMode
-                    & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
-                    == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+            // 必须读 Application 的配置：本 Activity 的配置被 dayBase() 固定成了 NIGHT_NO，
+            // 从 Activity 读永远是白天，深色就切不出来了。
+            return (getApplicationContext().getResources().getConfiguration().uiMode
+                    & Configuration.UI_MODE_NIGHT_MASK)
+                    == Configuration.UI_MODE_NIGHT_YES;
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "hikerView 读取深色模式失败，按深色处理 err=%s", HikerPageSession.describe(e));
             return true;
@@ -266,6 +301,12 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
                 settings.setForceDark(WebSettings.FORCE_DARK_OFF);
             }
+            // 第三层：View 级的强制深色开关。系统的「强制深色」最终是落到 View 上做颜色变换的，
+            // View.setForceDarkAllowed(false) 是 API 29 起就有的通道，不受应用 targetSdk 影响，
+            // 前面几层（WebSettings / Activity 配置 / 页面 color-scheme）任何一个失效它仍管用。
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q && web != null) {
+                web.setForceDarkAllowed(false);
+            }
         } catch (Throwable e) {
             SpiderDebug.log("HikerView", "关闭 WebView 强制深色失败：%s", e.toString());
         }
@@ -317,6 +358,7 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
                         + ",ua:" + JSONObject.quote(ruleUa)
                         + ",theme:" + JSONObject.quote(isNightMode() ? "dark" : "light") + "})";
                 view.evaluateJavascript(script, null);
+                probeTheme(view);
             }
 
             @Override
@@ -524,6 +566,32 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
         stepBack();
     }
 
+    /**
+     * 配色自证：把「页面自己算出来的颜色」和「内核的暗色偏好」记进日志。
+     *
+     * <p>「深色模式下简介/线路/选集变黑」这件事，只有两种可能：页面里的颜色本来就算错了，
+     * 或者页面颜色是对的、被系统自动暗化又翻了一次。这两种在日志上完全不同：
+     * 前者 {@code richFg} 就是深色值，后者 {@code richFg} 是浅色值但屏幕上看着是黑的。
+     * 一次日志就能定性，不用再一版一版试。
+     */
+    private void probeTheme(WebView view) {
+        try {
+            String js = "(function(){var b=getComputedStyle(document.body);"
+                    + "var r=document.querySelector('.rich');"
+                    + "var t=document.querySelector('.txt')||document.querySelector('.celltext');"
+                    + "return JSON.stringify({cls:document.documentElement.className,"
+                    + "bg:b.backgroundColor,fg:b.color,"
+                    + "richFg:r?getComputedStyle(r).color:'-',"
+                    + "txtFg:t?getComputedStyle(t).color:'-',"
+                    + "dark:window.matchMedia('(prefers-color-scheme: dark)').matches?1:0,"
+                    + "ua:navigator.userAgent});})()";
+            view.evaluateJavascript(js, value -> SpiderDebug.log(TAG, "hikerView 配色自证 night=%s %s",
+                    String.valueOf(isNightMode()), value));
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "hikerView 配色自证失败 err=%s", HikerPageSession.describe(e));
+        }
+    }
+
     /** 返回动作本体：让页面栈退一层，栈空了才退出视图。手势返回与返回键共用这一份。 */
     private void stepBack() {
         if (session == null) {
@@ -622,6 +690,19 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
         // 用户可能在系统设置里切了深浅色、或从播放器回来时宿主重设过系统栏：
         // 每次回到前台都按当前配置重新对齐一次，别让状态栏图标和底色打架。
         applyWindowTheme();
+        // Activity 的配置被 dayBase() 固定成 NIGHT_NO，系统后台切深浅色时不一定会再把
+        // onConfigurationChanged 送进来；回到前台时对着 Application 的真实配置补一次，
+        // 保证「切了系统深色 → 回到海阔视图」页面立刻跟着变。
+        boolean night = isNightMode();
+        if (web != null && night != appliedNight) {
+            appliedNight = night;
+            int color = Color.parseColor(night ? "#121212" : "#FFFFFF");
+            if (root != null) root.setBackgroundColor(color);
+            web.setBackgroundColor(color);
+            web.evaluateJavascript("window.HikerView && window.HikerView.setTheme("
+                    + JSONObject.quote(night ? "dark" : "light") + ")", null);
+            SpiderDebug.log(TAG, "hikerView 回到前台按系统深浅重设页面主题 night=%s", String.valueOf(night));
+        }
     }
 
     /**
