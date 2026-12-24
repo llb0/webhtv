@@ -267,6 +267,10 @@ public class HikerPageSession {
         ArticleList item = page.raw.get(index);
         String url = item.getUrl() == null ? "" : item.getUrl().trim();
         String col = item.getType() == null ? "" : item.getType();
+        // 「点了没反应」只能靠这条定位：是这一条根本没有地址（脚本挂了别的字段），
+        // 还是地址跑完脚本什么也没改（refreshPage 没被调用、条目也没变）。
+        SpiderDebug.log(TAG, "hikerView 点击 index=%d col=%s title=%s url=%s extra=%s", index, col,
+                brief(item.getTitle()), brief(url), brief(item.getExtra()));
         String before = signatureOf(page.raw);
         // 脚本里 refreshPage() 的语义是「重算本页」：它只把状态写进变量，本条目的数据一个字都没改，
         // 光比对条目表永远看不出变化。海阔收到这个调用就重跑页面脚本，宿主也必须跟着重跑 —

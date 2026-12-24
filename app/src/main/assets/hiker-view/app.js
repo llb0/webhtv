@@ -458,6 +458,12 @@
             }
             var el = event.target.closest ? event.target.closest('[data-i]') : null;
             if (!el) return;
+            // 富文本的「点一下翻一屏」：海阔本体就是这么处理的（extra.click），
+            // 不是把这一条当条目再点开一次。
+            if (el.classList && el.classList.contains('rich-click')) {
+                window.scrollBy(0, Math.max(240, window.innerHeight - 80));
+                return;
+            }
             click(parseInt(el.getAttribute('data-i'), 10), '');
         });
 

@@ -364,8 +364,11 @@
                     'text', off, index);
 
             case 'rich_text':
+                // 海阔里 rich_text 的点击不是「打开这一条」：extra.click 为真时只把页面滚动一屏
+                // （ArticleListFragment 里就是 smoothScrollBy(一屏)），没有 extra.click 才走点击分派。
+                // 简介被截断、下面是长正文时，这个属性就是「翻一屏继续看」。
                 return wrap('<div class="rich"' + richStyle(extra) + '>' + richHtml(title) + '</div>',
-                    'rich', off, index);
+                    'rich' + (extra && extra.click === true ? ' rich-click' : ''), off, index);
 
             // ---------------------------------------------------------- 图片
 

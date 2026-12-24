@@ -473,6 +473,12 @@ public class SiteApi {
             SpiderDebug.log("detail-cache", "skip key=%s,id=%s reason=webPageFallback", key, id);
             return;
         }
+        if (com.fongmi.android.tv.plugin.hiker.HikerSpider.isPendingOnlyDetail(id)) {
+            // 海阔视图点播时递给宿主的是「那一页的剧集」，只有一条线：它不是这条内容的真实线路表。
+            // 缓存住就等于把这条内容锁成「线路1」整整一个 TTL，所以按一次性数据对待。
+            SpiderDebug.log("detail-cache", "skip key=%s,id=%s reason=pendingSingleLine", key, id);
+            return;
+        }
         if (CatWebEvent.requestedAfter(beforeSpider)) {
             SpiderDebug.log("detail-cache", "skip key=%s,id=%s reason=webOpened", key, id);
             return;

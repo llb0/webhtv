@@ -58,6 +58,10 @@ public class HikerSpider extends Spider {
      *
      * <p>一次性消费（取走即删）＋容量上限：这是「刚从视图递过来的手」，不是缓存，
      * 过期或被挤出就直接走常规解析，不会拿旧队列骗播放页。
+     *
+     * <p>除了容量上限，还按时间过期（见 {@link #PENDING_TTL_MS}）：点播是一种「此刻」的行为，
+     * 过了这一刻它就不再代表用户想看的页面。没有这道闸门时，一份几分钟前的暂存会在任意一次
+     * 详情请求里被取用（例如播放页切线路重取详情），把正常的多线路详情顶成一条「线路1」。
      */
     private static final java.util.Map<String, JSONObject> PENDING_DETAIL =
             java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<String, JSONObject>(8, 0.75f, true) {
@@ -75,6 +79,32 @@ public class HikerSpider extends Spider {
                 }
             });
     private static final int MAX_PENDING = 8;
+    /**
+     * 暂存剧集的有效期。点播后播放页取详情是立刻发生的，几秒内就消费掉了；超过这个时长还留在表里的
+     * 那一份，只可能是那次点播没走到播放页（中途返回、详情已由别处给出），此时再拿它顶替详情就是
+     * 用一条过期的一页剧集冒充线路表。20 秒足够覆盖正常链路，又能把跨场景的陈旧项挡在外面。
+     */
+    private static final long PENDING_TTL_MS = 20 * 1000L;
+    /** 暂存项写入时刻在报文里的键名。放在报文内部，不必为此另立一张并行表。 */
+    private static final String PENDING_AT = "at";
+    /** 取用时的年龄（毫秒），仅供日志与缓存闸门判断，不参与详情字段。 */
+    private static final String PENDING_AGE = "age";
+    /**
+     * 用「单线路暂存剧集」拼出来的详情：它只有一个页面上的那一排剧集，不是这条内容的真实线路表。
+     *
+     * <p>这种详情不能写进详情缓存（见 {@code SiteApi.cacheDetail}）：缓存 TTL 是 5 分钟，一旦写进去，
+     * 这段时间里怎么进都只有「线路1」，直到缓存过期才重新解析——正是「一会儿好一会儿坏」的来源。
+     * 这里登记 id，由详情缓存那道闸门消费掉；只在拼装成功后登记，且很快失效。
+     */
+    private static final java.util.Map<String, Long> PENDING_ONLY_DETAIL =
+            java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<String, Long>(8, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(java.util.Map.Entry<String, Long> eldest) {
+                    return size() > MAX_PENDING;
+                }
+            });
+    /** 登记的有效期：详情刚返回就会被缓存闸门问一次，10 秒足够，过期即不复用。 */
+    private static final long PENDING_ONLY_TTL_MS = 10 * 1000L;
     /** 「这一页和上一页一模一样」的判据：hiker 自己也是拿 dataStr 与首页/上一页比较后不再追加。 */
     private static final java.util.Map<String, String> PAGE_SIG = new java.util.HashMap<>();
     /** 阅读线路名：一篇文章就是这一条线，不叫「线路1」这种技术名。 */
@@ -495,6 +525,7 @@ public class HikerSpider extends Spider {
             data.put("n", name == null ? "" : name);
             data.put("pic", pic == null ? "" : pic);
             data.put("eps", episodes);
+            data.put(PENDING_AT, System.currentTimeMillis());
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "暂存整页剧集失败 err=%s", e.toString());
             return;
@@ -535,6 +566,7 @@ public class HikerSpider extends Spider {
             data.put("n", name == null ? "" : name);
             data.put("pic", pic == null ? "" : pic);
             data.put("lines", arr);
+            data.put(PENDING_AT, System.currentTimeMillis());
             PENDING_DETAIL.put(vodId, data);
             SpiderDebug.log(TAG, "暂存整页剧集 vodLen=%d 线路=%d 集数=%d", vodId.length(), arr.length(), total);
         } catch (Throwable e) {
@@ -548,8 +580,35 @@ public class HikerSpider extends Spider {
         PENDING_PLAY.put(url.trim(), content);
     }
 
+    /**
+     * 取走暂存剧集，同时把年龄写进报文（{@link #PENDING_AGE}）供详情日志打印。
+     *
+     * <p>超过 {@link #PENDING_TTL_MS} 的直接丢弃并返回 null，让调用方走常规解析：宁可多跑一次脚本，
+     * 也不能拿几分钟前的一页剧集冒充线路表。
+     */
     private static JSONObject takePendingDetail(String vodId) {
-        return TextUtils.isEmpty(vodId) ? null : PENDING_DETAIL.remove(vodId);
+        if (TextUtils.isEmpty(vodId)) return null;
+        JSONObject data = PENDING_DETAIL.remove(vodId);
+        if (data == null) return null;
+        long age = System.currentTimeMillis() - data.optLong(PENDING_AT);
+        if (data.optLong(PENDING_AT) <= 0 || age > PENDING_TTL_MS) {
+            SpiderDebug.log(TAG, "暂存剧集已过期 age=%dms 上限=%dms，弃用改走常规解析", age, PENDING_TTL_MS);
+            return null;
+        }
+        data.put(PENDING_AGE, age);
+        SpiderDebug.log(TAG, "取用暂存剧集 age=%dms", age);
+        return data;
+    }
+
+    /**
+     * 这份详情是不是刚用「单线路暂存剧集」拼出来的。详情缓存用它挡掉不该缓存的形状。
+     *
+     * <p>消耗式：问一次就把登记取走，同一个 id 的后续请求不会再被认成暂存详情。
+     */
+    public static boolean isPendingOnlyDetail(String vodId) {
+        if (TextUtils.isEmpty(vodId)) return false;
+        Long at = PENDING_ONLY_DETAIL.remove(vodId);
+        return at != null && System.currentTimeMillis() - at <= PENDING_ONLY_TTL_MS;
     }
 
     private static String takePendingPlay(String url) {
@@ -588,7 +647,10 @@ public class HikerSpider extends Spider {
         JSONArray list = new JSONArray();
         list.put(vod);
         root.put("list", list);
-        SpiderDebug.log(TAG, "详情用视图递来的整页剧集 集数=%d 线路=%s", rows.size(), DEFAULT_LINE);
+        SpiderDebug.log(TAG, "详情用视图递来的整页剧集 集数=%d 线路=%s age=%dms", rows.size(), DEFAULT_LINE,
+                pending.optLong(PENDING_AGE));
+        // 只有一页剧集，不是这条内容的真实线路表：登记一次，别让详情缓存把它固化 5 分钟。
+        PENDING_ONLY_DETAIL.put(id, System.currentTimeMillis());
         return root.toString();
     }
 
@@ -629,8 +691,8 @@ public class HikerSpider extends Spider {
         JSONArray list = new JSONArray();
         list.put(vod);
         root.put("list", list);
-        SpiderDebug.log(TAG, "详情用视图递来的整页剧集 线路=%d 集数=%d 线路名=%s", froms.size(), total,
-                TextUtils.join("/", froms));
+        SpiderDebug.log(TAG, "详情用视图递来的整页剧集 线路=%d 集数=%d 线路名=%s age=%dms", froms.size(), total,
+                TextUtils.join("/", froms), pending.optLong(PENDING_AGE));
         return root.toString();
     }
 
@@ -771,10 +833,14 @@ public class HikerSpider extends Spider {
         for (ArticleList item : items) {
             if (item == null) continue;
             String col = item.getType() == null ? "" : item.getType().trim().toLowerCase();
-            if (!col.startsWith("scroll_button") && !col.startsWith("flex_button")) continue;
+            if (!isChipColType(col)) continue;
             String url = item.getUrl() == null ? "" : item.getUrl().trim();
             boolean clickable = url.contains("@lazyRule=");
             String name = chipName(item.getTitle());
+            // 海阔的画法不止 scroll_button 一种：规则直接用 text 条目 + extra 底色/点击脚本画 chip
+            // 也是合法样式（河豚的线路就是这类）。text 只有在「带点击脚本」或「带选中底色」时才算控件，
+            // 否则详情页的正文段落会被当成 chip，把 tag/线路名读乱。
+            if (col.startsWith("text") && !clickable && !isChipSelected(item)) continue;
             if (!clickable) {
                 if (isChipSelected(item)) {
                     if (!TextUtils.isEmpty(name)) chips.selected = name;
@@ -800,9 +866,14 @@ public class HikerSpider extends Spider {
         return chips;
     }
 
+    /** 哪些 col_type 会被海阔画成 chip（可点小方块）。 */
+    private static boolean isChipColType(String col) {
+        if (TextUtils.isEmpty(col)) return false;
+        return col.startsWith("scroll_button") || col.startsWith("flex_button") || col.startsWith("text");
+    }
+
     /** 分组的含义只看 tag 文案：线路组、选集/排序组，其余归 OTHER 交给去重判定。 */
-    private static int groupKind(String tag) {
-        if (TextUtils.isEmpty(tag)) return GRP_OTHER;
+    private static int groupKind(String tag) {        if (TextUtils.isEmpty(tag)) return GRP_OTHER;
         String t = tag.replace(" ", "");
         if (t.contains("线路") || t.contains("線路") || t.contains("源")) return GRP_LINE;
         if (t.contains("选集") || t.contains("選集") || t.contains("排序") || t.contains("集数") || t.contains("顺序"))

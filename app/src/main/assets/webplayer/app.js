@@ -13,6 +13,9 @@
     var EPISODES = '/webplayer/episodes';
     /** WebHome 站点：后端加载过滤后的网页并返回临时页面链接。 */
     var HOME = '/webplayer/home';
+    /** 海阔小程序源：网页端直接跑手机端那套 hiker-view 页面，数据走这条接口。 */
+    var API_HIKER = '/webplayer/hiker';
+    var API_HIKER_VIEW = '/webplayer/hikerview/index.html';
     var STORE_KEYS = {
         settings: 'webplayer.settings', site: 'webplayer.site', speed: 'webplayer.speed',
         handoff: 'webplayer.handoff', configKey: 'webplayer.configKey', configName: 'webplayer.configName'
@@ -1692,14 +1695,66 @@
             try { el.webhomeFrame.src = 'about:blank'; } catch (e) { }
             state.webhome = null;
         }
+        if (state.mode === 'hiker') {
+            // 关掉海阔视图：顺手把手机端那条会话丢掉，下次进来从首页开始。
+            try { el.webhomeFrame.src = 'about:blank'; } catch (e) { }
+            postHiker('drop');
+        }
         if (el.webhome) el.webhome.hidden = true;
         if (el.main) el.main.hidden = false;
-        if (state.mode === 'webhome') state.mode = 'list';
+        if (state.mode === 'webhome' || state.mode === 'hiker') state.mode = 'list';
+    }
+
+    /** 海阔小程序源：网页端一律用海阔视图渲染，不跟随手机端的视图设置。 */
+    function isHikerSite(site) {
+        return !!(site && site.hiker && site.key);
+    }
+
+    function hikerUrl(siteKey) {
+        var query = 'site=' + encodeURIComponent(siteKey);
+        if (state.configKey) query += '&configKey=' + encodeURIComponent(state.configKey);
+        // iframe 里也要能取数：令牌随页面参数带进去（浏览器禁用 Cookie 时也能用），
+        // 与 iframe 自己的同源请求一起走。
+        if (TOKEN) query += '&k=' + encodeURIComponent(TOKEN);
+        return API_HIKER_VIEW + '?' + query;
+    }
+
+    function postHiker(ac) {
+        if (!state.hikerSite) return;
+        var query = 'site=' + encodeURIComponent(state.hikerSite) + '&ac=' + encodeURIComponent(ac);
+        if (state.configKey) query += '&configKey=' + encodeURIComponent(state.configKey);
+        try {
+            fetch(withToken(API_HIKER + '?' + query), { credentials: 'same-origin', cache: 'no-store' });
+        } catch (e) {
+        }
+    }
+
+    function openHikerView(siteKey) {
+        var site = siteOf(siteKey);
+        if (!isHikerSite(site)) {
+            hideWebHome();
+            return loadList(true);
+        }
+        closePlayer();
+        state.mode = 'hiker';
+        state.hikerSite = siteKey;
+        state.webhome = null;
+        if (el.main) el.main.hidden = true;
+        if (el.webhome) el.webhome.hidden = false;
+        if (el.webhomeTitle) el.webhomeTitle.textContent = site.name || siteKey;
+        showWebHomeMsg('');
+        // 海阔视图要在 iframe 里跑脚本、并且和父页面同源（接口走同源 fetch），
+        // 只需要这两个权限；不给弹窗/表单权限。
+        el.webhomeFrame.setAttribute('sandbox', 'allow-scripts allow-same-origin');
+        el.webhomeFrame.src = hikerUrl(siteKey);
+        return Promise.resolve();
     }
 
     function openCurrentSite() {
         var site = siteOf(state.site);
         if (isWebHomeSite(site)) return openWebHome(state.site);
+        // 海阔小程序源不看手机端的视图设置：浏览器本身就是 WebView，整页渲染更贴近小程序原样。
+        if (isHikerSite(site)) return openHikerView(state.site);
         hideWebHome();
         return loadList(true);
     }
@@ -1847,9 +1902,46 @@
         }
     }
 
+    /** 海阔视图里点了一集：有片 id 就走详情（线路/剧集由手机端算好），否则直接用给的地址起播。 */
+    function onHikerPlay(data) {
+        var siteKey = data.site || state.hikerSite || state.site;
+        if (data.vod) {
+            openDetail(data.vod, siteKey, true);
+            return;
+        }
+        if (!data.url) {
+            showBanner('这一集没有解析出可播放的地址');
+            return;
+        }
+        var item = {
+            vod_id: 'hiker_inline',
+            vod_name: data.name || '',
+            vod_pic: data.pic || '',
+            __site: siteKey,
+            vod_play_from: '海阔视图',
+            vod_play_url: (data.name || '播放') + '$' + data.url
+        };
+        var groups = parseEpisodes(item);
+        if (!groups.length) {
+            showBanner('这一集没有解析出可播放的地址');
+            return;
+        }
+        play(item, groups[0], 0);
+    }
+
     function onWebHomeMessage(event) {
-        if (!state.webhome || !el.webhomeFrame || event.source !== el.webhomeFrame.contentWindow) return;
         var data = event.data;
+        // 海阔视图（iframe 里那套 hiker-view）点了一集：播放交给外层页面，
+        // 详情仍由手机端按同一条通道给（线路/剧集都在手机端算好了）。
+        if (data && data.type === 'hiker-exit') {
+            hideWebHome();
+            return;
+        }
+        if (data && data.type === 'hiker-play') {
+            onHikerPlay(data);
+            return;
+        }
+        if (!state.webhome || !el.webhomeFrame || event.source !== el.webhomeFrame.contentWindow) return;
         if (!data || data.__wpHome !== 1) return;
         if (data.type === 'log') {
             remoteLog('webhome page ' + (data.level || 'log') + ' ' +
