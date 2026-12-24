@@ -5288,6 +5288,21 @@
             try { history.replaceState({ i: 0 }, ''); } catch (e) { }
             return openWebHome(key);
         }
+        // 海阔小程序源：网页端一律用海阔视图渲染（不看手机端的视图设置）。
+        // 少了这一支，切过去会先走 loadList 出原生列表，要刷新或点首页才变成海阔视图。
+        if (isHikerSite(site)) {
+            state.tid = '';
+            state.folderName = '';
+            state.classes = [];
+            state.filters = {};
+            state.filterValues = {};
+            state.keyword = '';
+            state.page = 1;
+            el.searchInput.value = '';
+            stack = [{ view: 'list', tid: '', mode: 'hiker', page: 1 }];
+            try { history.replaceState({ i: 0 }, ''); } catch (e) { }
+            return openHikerView(key);
+        }
         hideWebHome();
         if (!changed) return;
         state.tid = '';

@@ -336,8 +336,12 @@ public class HikerSpider extends Spider {
                 // 参数里的 # 都是 encodeURIComponent 过的，不会被误切。
                 int hash = base.indexOf('#');
                 if (hash > 0) base = base.substring(0, hash);
-                if (js.startsWith(".js:")) js = js.substring(4);
-                else if (js.startsWith("js:")) js = js.substring(3);
+                // "@rule=" 后面那一整段就是要交给引擎的 find_rule，原样保留：引擎按
+                // find_rule 是否以 "js:" 开头来区分「脚本」和「HTML 选择器」，
+                // 这里把 js: 前缀剥掉，详情脚本就会被当成 CSS 选择器去解析
+                // （日志里就是 q70: Could not parse query '(function () {...}'，结果 items=0，
+                // 原生列表的详情永远取不到数据）。
+                if (js.startsWith(".js:")) js = "js:" + js.substring(4);
                 url = base;
                 if (TextUtils.isEmpty(detailRule) && !TextUtils.isEmpty(js)) {
                     detailRule = js;
@@ -1508,11 +1512,15 @@ public class HikerSpider extends Spider {
             }
             // 海阔末层也可能是一整段播放列表文本（剧集名$地址 / 多行 / $$$ 线路 / {"names":[],"urls":[]}）。
             // 这种先按 hiker 的 getPosUrl 取第一条线路的第一集，绝不能把整段当成一个地址丢给播放器。
+            String playDataRaw = "";
             if (url.contains("$") || url.trim().startsWith("{")) {
                 String picked = PlayListParser.firstUrl(url);
                 if (!TextUtils.equals(picked, url)) {
                     SpiderDebug.log(TAG, "player pick url lines=%d picked=%s", PlayListParser.parse(url).size(),
                             picked == null ? "" : picked.substring(0, Math.min(96, picked.length())));
+                    // JSON 播放数据里的 headers 要跟着这一集一起带走：规则把 Referer/UA 写在这段里，
+                    // 少带一个头站点就直接 403（全能影视就是这种返回）。
+                    if (url.trim().startsWith("{")) playDataRaw = url;
                     url = picked;
                 }
             }
@@ -1569,6 +1577,23 @@ public class HikerSpider extends Spider {
             }
             boolean direct = !sniffUrl.startsWith("hiker://") && com.fongmi.android.tv.utils.Sniffer.isVideoFormat(sniffUrl);
             JSONObject header = playHeader();
+            // JSON 播放数据自带的请求头（{"headers":{…}} / {"headers":[{…}]}）优先级最高：
+            // 这是规则针对这一集专门算出来的头，缺了站点直接拒。
+            if (!TextUtils.isEmpty(playDataRaw)) {
+                JSONObject playHeaders = PlayListParser.headersOf(playDataRaw);
+                if (playHeaders != null) {
+                    for (String key : playHeaders.keySet()) {
+                        String value = playHeaders.optString(key);
+                        if (TextUtils.isEmpty(value)) continue;
+                        try {
+                            header.put(key, value);
+                        } catch (Throwable e) {
+                            SpiderDebug.log(TAG, "播放数据头写进播放头失败 key=%s msg=%s", key, e.getMessage());
+                        }
+                    }
+                    SpiderDebug.log(TAG, "player 播放数据头 %s", playHeaders.keySet().toString());
+                }
+            }
             // 两种头来源命中与否要记下来：规则作者常把 Referer/Cookie 写在地址上，
             // 一旦取不到流，先看这里就能分出「规则没给头」还是「给了没解析出来」。
             SpiderDebug.log(TAG, "player 头来源 @headers=%d 个 %s；地址尾段头表=%d 个 %s", linkHeaders.size(),
@@ -3233,6 +3258,17 @@ public class HikerSpider extends Spider {
         // 以前只记 click=yes/none，看不出「点了这一项到底做了什么」，排查全靠猜。
         SpiderDebug.log(TAG, "dynContent 点击 id=%s name=%s page=%d url=%s",
                 siteId, clickName, page, briefUrl(clickUrl));
+        // 分类栏里「当前选中」的那一项，规则把它自己的地址置成了 hiker://empty（UI.chip 的选中态），
+        // 宿主原生列表又不像海阔本体那样每页重绘分类栏，于是这一项永远点不动——
+        // 表现就是「点剧集没反应，内容和电影一模一样」。用同名分类上一次的真实地址兜底。
+        if (isBlankChipUrl(clickUrl) && !TextUtils.isEmpty(clickName)) {
+            String cachedUrl = CATE_URL_CACHE.get(siteId + "|" + clickName);
+            if (!TextUtils.isEmpty(cachedUrl)) {
+                SpiderDebug.log(TAG, "dynContent 分类地址为空，改用缓存地址 name=%s url=%s",
+                        clickName, briefUrl(cachedUrl));
+                clickUrl = cachedUrl;
+            }
+        }
         // 先切分类、再落筛选：分类点击可能会清掉规则自己声明的状态变量（clears），
         // 顺序反过来会把刚设好的筛选一起清掉。
         clickRule(clickUrl, rule);
@@ -3255,6 +3291,13 @@ public class HikerSpider extends Spider {
         String url = firstPageUrl(rule);
         long start = System.currentTimeMillis();
         List<ArticleList> items = run(rule, url);
+        // 这一页的分类栏里，除了「当前选中项」之外的分类都带着真实地址：趁这时候记下来，
+        // 下次点到被置空的那一项才有地址可用（宿主原生列表不重绘分类栏）。
+        try {
+            cateClasses(items);
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "dynContent 记录分类地址失败 err=%s", e.toString());
+        }
         JSONArray groups = chipFilterGroups(items);
         // 有的站把筛选行放在「展开」后面：默认收起时页面只 push 一个「展开」chip，
         // 点了它（脚本置位后 refreshPage）才把类型/地区/年份/排序几行 push 出来。

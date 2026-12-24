@@ -1,7 +1,9 @@
 package com.fongmi.android.tv.plugin.hiker;
 
 import android.annotation.SuppressLint;
+import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
@@ -101,7 +103,7 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
     public void onConfigurationChanged(@androidx.annotation.NonNull android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         boolean night = isNightMode();
-        int color = Color.parseColor(night ? "#0F1115" : "#FFFFFF");
+        int color = Color.parseColor(night ? "#121212" : "#FFFFFF");
         applyWindowTheme();
         if (root != null) root.setBackgroundColor(color);
         if (web != null) web.setBackgroundColor(color);
@@ -163,7 +165,7 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
         try {
             android.view.Window window = getWindow();
             boolean night = isNightMode();
-            int barColor = Color.parseColor(night ? "#0F1115" : "#FFFFFF");
+            int barColor = Color.parseColor(night ? "#121212" : "#FFFFFF");
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
             window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS);
             window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(barColor));
@@ -194,7 +196,7 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
                 window.getDecorView().setSystemUiVisibility(flags);
             }
             SpiderDebug.log(TAG, "hikerView 窗口跟随主题 night=%s status=%s",
-                    String.valueOf(night), night ? "#0F1115" : "#FFFFFF");
+                    String.valueOf(night), night ? "#121212" : "#FFFFFF");
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "hikerView 窗口主题设置失败 err=%s", HikerPageSession.describe(e));
         }
@@ -204,8 +206,8 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
         FrameLayout root = new FrameLayout(this);
         this.root = root;
         // 容器底色跟着主题：页面还没画出来、或者表层滚动回弹时露的是它，写死深色在浅色模式下会闪黑。
-        root.setBackgroundColor(Color.parseColor(isNightMode() ? "#0F1115" : "#FFFFFF"));
-        web = new WebView(this);
+        root.setBackgroundColor(Color.parseColor(isNightMode() ? "#121212" : "#FFFFFF"));
+        web = new WebView(dayContext());
         root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         hint = new TextView(this);
         hint.setText(com.fongmi.android.tv.R.string.hiker_view_loading);
@@ -219,26 +221,50 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
     }
 
     /**
-     * 关掉 WebView 的「强制深色 / 算法暗化」。
+     * 给 WebView 用的「非夜间」Context。
      *
-     * <p>Android 13 起 WebView 默认允许算法暗化：夜间模式下系统会把页面自己画的浅色底、深色字
-     * 再反一次色。海阔视图这份页面本来就用 {@code html.theme-light}/{@code :root} 自己管配色，
-     * 被系统再翻一遍就变成「展开简介后简介、线路、剧集一片黑」。同一个页面在浏览器里没有这层处理，
-     * 所以只在 App 内 WebView 出现。这里显式关掉，配色完全交给页面自己。
+     * <p>本工程 targetSdk 是 28，而 {@code WebSettings.setForceDark} 只在 targetSdk≥Q 时才被系统认，
+     * {@code setAlgorithmicDarkeningAllowed} 只在 targetSdk≥33 时才被系统认——所以对 targetSdk 28 的
+     * 应用，**没有任何 API 能关掉 WebView 的强制深色**：夜间模式下系统一律把页面再反一次色，
+     * 表现就是「展开简介后简介/线路/剧集一片黑」。之前几轮都在调这两个 API，方向就是错的。
+     *
+     * <p>强制深色是 WebView 在初始化时按自己所在 Context 的 uiMode 决定的：这里给它一个
+     * uiMode 恒为「非夜间」的 Context，WebView 从建立那一刻起就不认为需要暗化，页面配色
+     * 完全由我们自己的 CSS（{@code :root}/{@code html.theme-light}）决定。窗口、状态栏、
+     * 页面底色仍按系统深浅色走，视觉上依旧跟随系统，只是不再让系统替我们翻色。
+     */
+    private Context dayContext() {
+        try {
+            Configuration config = new Configuration(getResources().getConfiguration());
+            config.uiMode = (config.uiMode & ~Configuration.UI_MODE_NIGHT_MASK)
+                    | Configuration.UI_MODE_NIGHT_NO;
+            return createConfigurationContext(config);
+        } catch (Throwable e) {
+            SpiderDebug.log("HikerView", "创建非夜间 Context 失败，退回 Activity：%s", e.toString());
+            return this;
+        }
+    }
+
+    /**
+     * 再显式关一次 WebView 的强制深色（双保险）。
+     *
+     * <p>真正兜底的是 {@link #dayContext()}：targetSdk 28 上这两个开关系统都不认。
+     * 之所以仍然调用，是因为 {@code androidx.webkit} 的实现在支持的 WebView 版本上会走
+     * Compatibility 通道，比直接调 Framework 的 {@code WebSettings} 覆盖得更全。
      */
     @SuppressWarnings("deprecation")
     private void applyNoForceDark(WebSettings settings) {
         try {
-            // 两个都要调，不能写 else if。
-            // setAlgorithmicDarkeningAllowed 只在 targetSdk>=33 时生效；本工程的 targetSdk 是 28，
-            // 系统（SDK34 的机器）会走 SDK>=TIRAMISU 那一支、看起来「已经关了」，实际上对
-            // targetSdk<33 的应用真正起作用的是 Q 起的 force dark，于是页面还是被反了一遍色
-            // ——表现就是「网页端已经好了，App 里深色下展开简介后简介/线路/选集一片黑」。
+            if (androidx.webkit.WebViewFeature.isFeatureSupported(
+                    androidx.webkit.WebViewFeature.ALGORITHMIC_DARKENING)) {
+                androidx.webkit.WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, false);
+            } else if (androidx.webkit.WebViewFeature.isFeatureSupported(
+                    androidx.webkit.WebViewFeature.FORCE_DARK)) {
+                androidx.webkit.WebSettingsCompat.setForceDark(settings,
+                        androidx.webkit.WebSettingsCompat.FORCE_DARK_OFF);
+            }
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
                 settings.setForceDark(WebSettings.FORCE_DARK_OFF);
-            }
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                settings.setAlgorithmicDarkeningAllowed(false);
             }
         } catch (Throwable e) {
             SpiderDebug.log("HikerView", "关闭 WebView 强制深色失败：%s", e.toString());
@@ -264,7 +290,7 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
         settings.setTextZoom(100);
         applyNoForceDark(settings);
         if (!TextUtils.isEmpty(ruleUa)) settings.setUserAgentString(ruleUa);
-        web.setBackgroundColor(Color.parseColor(isNightMode() ? "#0F1115" : "#FFFFFF"));
+        web.setBackgroundColor(Color.parseColor(isNightMode() ? "#121212" : "#FFFFFF"));
         web.setFocusable(true);
         web.setFocusableInTouchMode(true);
         web.setVerticalScrollBarEnabled(false);
@@ -471,8 +497,35 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
         backStep();
     }
 
-    /** 返回动作本体：先让页面栈退一层，栈空了才退出视图。手势返回与返回键共用这一份。 */
+    /**
+     * 返回动作：先问页面有没有开着的浮层（线路「请选择」弹层、图集、正文），有就让页面自己收起，
+     * 这一次返回到此为止；页面说没有浮层，才退页面栈。
+     *
+     * <p>海阔本体里弹层是 Dialog，返回键先被 Dialog 吃掉；海阔视图把弹层画在网页里，
+     * 宿主若直接退栈，就成了「点›弹出对话框后按返回，对话框还在、下面的页面先退了一层」。
+     */
     private void backStep() {
+        if (web != null) {
+            try {
+                web.evaluateJavascript(
+                        "(window.HikerView&&window.HikerView.backOverlay)?(window.HikerView.backOverlay()?'1':'0'):'0'",
+                        value -> {
+                            if (value != null && value.contains("1")) {
+                                SpiderDebug.log(TAG, "hikerView 返回：已先收起页面浮层");
+                                return;
+                            }
+                            stepBack();
+                        });
+                return;
+            } catch (Throwable e) {
+                SpiderDebug.log(TAG, "hikerView 返回时询问浮层失败 err=%s", HikerPageSession.describe(e));
+            }
+        }
+        stepBack();
+    }
+
+    /** 返回动作本体：让页面栈退一层，栈空了才退出视图。手势返回与返回键共用这一份。 */
+    private void stepBack() {
         if (session == null) {
             finish();
             return;

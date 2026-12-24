@@ -256,12 +256,25 @@
         });
     }
 
-    function back() {
-        // 浮层开着的时候，返回键先关浮层，不要直接把整页退掉。
+    /**
+     * 宿主返回键先问这里：页面还开着浮层（线路「请选择」、图集、正文）就由页面收起，
+     * 返回 true 让宿主这一次不要退页面栈——海阔本体里这些浮层是 Dialog，返回键先关的是它。
+     */
+    function backOverlay() {
         if (pickerEl && !pickerEl.classList.contains('hidden')) {
             closePicker();
-            return;
+            return true;
         }
+        if (overlay && !overlay.classList.contains('hidden')) {
+            closeOverlay();
+            return true;
+        }
+        return false;
+    }
+
+    function back() {
+        // 浮层开着的时候，返回键先关浮层，不要直接把整页退掉。
+        if (backOverlay()) return;
         if (!state.canBack) {
             HOST && HOST.action('exit');
             return;
@@ -553,6 +566,8 @@
     // ------------------------------------------------------------------ 启动
 
     global.HikerView = {
+        // 宿主返回键先调这个：浮层开着就收起并返回 true，宿主据此不再退页面栈。
+        backOverlay: backOverlay,
         // 只切配色，不重开页面：系统深浅色变化时宿主调这一个，
         // 页码、滚动位置、当前所在页面（列表/详情/正文）都保持不动。
         setTheme: function (theme) {

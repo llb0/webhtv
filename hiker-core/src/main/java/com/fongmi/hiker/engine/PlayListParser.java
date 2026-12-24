@@ -102,11 +102,33 @@ public final class PlayListParser {
     public static String firstUrl(String raw) {
         if (TextUtils.isEmpty(raw)) return "";
         String text = raw.trim();
-        if (!text.contains("$") && !text.contains("\n")) return text;
+        // JSON 播放数据（{"names":[…],"urls":[…],"headers":[…]}）既没有 $ 也没有换行，
+        // 但它绝不是一条地址：直接原样返回，整段 JSON 就会被当 URL 交给播放器
+        // （全能影视这类规则就是这种形态，表现是「这一集没有解析出可播放的地址」）。
+        if (!text.startsWith("{") && !text.contains("$") && !text.contains("\n")) return text;
         List<Line> lines = parse(text);
         if (lines.isEmpty()) return text;
         List<Episode> episodes = lines.get(0).episodes;
         return episodes.isEmpty() ? text : episodes.get(0).url;
+    }
+
+    /**
+     * 播放数据里带的请求头（hiker {@code PlayData.headers}）。
+     *
+     * <p>规则把 Referer/UA 塞在这段 JSON 里时，播放器必须带上，否则站点直接 403。
+     * 两种写法都认：{@code {"headers":{…}}} 与 {@code {"headers":[{…}]}}。
+     */
+    public static JSONObject headersOf(String raw) {
+        if (TextUtils.isEmpty(raw)) return null;
+        JSONObject playData = asPlayData(raw.trim());
+        if (playData == null) return null;
+        Object header = playData.get("headers");
+        if (header instanceof JSONObject) return (JSONObject) header;
+        if (header instanceof JSONArray) {
+            JSONArray array = (JSONArray) header;
+            if (array.size() > 0 && array.get(0) instanceof JSONObject) return array.getJSONObject(0);
+        }
+        return null;
     }
 
     /** 一串地址 → 同一线路下的剧集：单条地址就是一集，本身是播放列表的再展开。 */
