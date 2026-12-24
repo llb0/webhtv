@@ -158,9 +158,11 @@ public final class PlayListParser {
         String text = row.trim();
         String[] sharp = text.split("#");
         if (sharp.length > 1) {
-            boolean multi = false;
-            for (String part : sharp) if (part.contains("$")) multi = true;
-            if (multi) {
+            // 只有「每段都是 短名$地址」才算多集拼串。
+            // 4K影视 这类规则的一条集地址本身就是一段多行 JS（脚本里带 # 和 { }），
+            // 按 # 硬拆会把一条地址切成好几集，拼回去时 addEpisode 还会补「第N集」，
+            // 脚本语法直接被写坏 → 这条线路取不到地址 → 退化去嗅探网页。
+            if (looksLikeEpisodeList(sharp)) {
                 for (String part : sharp) addLine(out, part);
                 return;
             }
@@ -177,14 +179,60 @@ public final class PlayListParser {
                 return;
             }
         }
+        if (text.contains("@lazyRule=") && !looksLikeEpisodeList(sharp)) {
+            // 整段就是一段点击脚本：它就是一条地址，不参与 $ 切分。
+            addEpisode(out, "", text);
+            return;
+        }
         int cut = indexOfUrlSegment(text);
-        if (cut > 0) {
+        if (cut > 0 && isPlainEpisodeName(text.substring(0, cut))) {
             String name = text.substring(0, cut).trim();
             String url = text.substring(cut).trim();
+            JSONObject named = asPlayData(url);
+            if (named != null) {
+                // 名字$ {urls,names} 形态：名字用于兜底，真实的集名在 JSON 里。
+                JSONArray urls = named.getJSONArray("urls");
+                JSONArray names = named.getJSONArray("names");
+                if (urls != null) {
+                    for (int i = 0; i < urls.size(); i++) {
+                        String n = names != null && i < names.size() ? names.getString(i) : "";
+                        addEpisode(out, n, urls.getString(i));
+                    }
+                    return;
+                }
+            }
             addEpisode(out, name, url);
         } else {
             addEpisode(out, "", text);
         }
+    }
+
+    /**
+     * 这一段是不是「第1集$… #第2集$…」那种多集拼串。
+     *
+     * <p>判据只看结构：每段都必须是「短名字 + $ + 有内容」，且名字里不能出现 JS 的花括号、
+     * 圆括号、分号、引号、换行。规则返回的脚本地址这几个字符一定会有，用来兜住误拆。
+     */
+    private static boolean looksLikeEpisodeList(String[] parts) {
+        if (parts == null || parts.length < 2) return false;
+        for (String part : parts) {
+            int dollar = part.indexOf('$');
+            if (dollar <= 0) return false;
+            if (!isPlainEpisodeName(part.substring(0, dollar))) return false;
+            if (part.substring(dollar + 1).trim().isEmpty()) return false;
+        }
+        return true;
+    }
+
+    /** 集名形态：短、无脚本特征。{@code 第1集}、{@code 01}、{@code 正片} 都算，脚本片段不算。 */
+    private static boolean isPlainEpisodeName(String name) {
+        if (name == null) return false;
+        String n = name.trim();
+        if (n.isEmpty() || n.length() > 24) return false;
+        for (String bad : new String[]{"{", "}", "(", ")", ";", "\n", "\r", "\"", "=>", "return", "function"}) {
+            if (n.contains(bad)) return false;
+        }
+        return true;
     }
 
     /**
@@ -205,10 +253,13 @@ public final class PlayListParser {
 
     private static boolean isUrlStart(String s) {
         String t = s.trim().toLowerCase();
+        // 不认 "{"：规则的一条集地址可以是多行 JS，脚本里全是花括号，
+        // 认了它就会把一条脚本切成好几集（4K影视 那条线路断掉就是这个原因）。
+        // JSON 形态的播放数据只从整段文本开头识别，见 asPlayData。
         return t.startsWith("http://") || t.startsWith("https://") || t.startsWith("magnet:")
                 || t.startsWith("thunder:") || t.startsWith("ftp://") || t.startsWith("ed2k:")
                 || t.startsWith("hiker://") || t.startsWith("x5://") || t.startsWith("file://")
-                || t.startsWith("webview://") || t.startsWith("{");
+                || t.startsWith("webview://");
     }
 
     private static void addEpisode(List<Episode> out, String name, String url) {

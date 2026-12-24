@@ -108,6 +108,14 @@ public class HikerSpider extends Spider {
     private static final long FILTER_WARMUP_BUDGET_MS = 4000L;
     /** 预热摸到的筛选（站点 → {分类 type_id: 分组}）：规则更新后 type_id 会变，旧键自然失效。 */
     private static final java.util.Map<String, JSONObject> FILTER_WARM_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+    /**
+     * 分类名 → 它最近一次出现过的真实点击地址（键 = {@code 站点|分类名}）。
+     *
+     * <p>海阔把当前选中分类的地址置成 hiker://empty，这一项在分类栏里就没法再点回自己。
+     * 页面每次重算都会把**其它**分类的地址重新给出来，所以按标题记一份就够用：
+     * 用户点过一遍之后，任何一个分类都有真实地址。
+     */
+    private static final java.util.Map<String, String> CATE_URL_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
 
     private final String siteId;
 
@@ -176,14 +184,15 @@ public class HikerSpider extends Spider {
                 if (cateClasses.length() > 0) {
                     classes = cateClasses;
                     filters = dynFilters(items, cateClasses);
+                    // 分类页里算出来的筛选（dynContent 落进缓存）也并进来：
+                    // 海阔的筛选行只在分类页渲染时 push，首页这一层本来就没有，
+                    // 不合并的话「电影/剧集」进去永远是空筛选条。
+                    mergeCachedFilters(filters);
                     list = toVodList(rule, contents, true);
                     if (filters.length() == 0 && cateClasses.length() > 1) {
-                        // 首页这一层没有筛选控件（河豚这类：筛选只在分类页渲染时 push），
-                        // 又确实有多个分类 → 逐类预热一次，筛选条才有东西可显示。
-                        // 摸到的结果按站点缓存：同一个站点再进来不重复付这份时间。
-                        JSONObject cached = FILTER_WARM_CACHE.get(siteId);
-                        filters = cached != null ? new JSONObject(cached.toString()) : warmClassFilters(rule, cateClasses);
-                        if (cached == null && filters.length() > 0) FILTER_WARM_CACHE.put(siteId, new JSONObject(filters.toString()));
+                        // 首页这一层没有筛选控件，缓存里也没有（第一次进这个站）：逐类摸一遍。
+                        filters = warmClassFilters(rule, cateClasses);
+                        cacheFilters(filters);
                     }
                     SpiderDebug.log(TAG, "homeContent id=%s url=%s mode=dyn-classes classes=%d filters=%d items=%d cost=%dms",
                             siteId, url, classes.length(), filters.length(), list.length(), System.currentTimeMillis() - start);
@@ -435,7 +444,7 @@ public class HikerSpider extends Spider {
             vod.put("vod_id", id);
             vod.put("vod_name", name);
             vod.put("vod_remarks", meta.optString("vod_remarks"));
-            vod.put("vod_pic", poster);
+            vod.put("vod_pic", cleanPicUrl(poster));
             vod.put("vod_content", meta.optString("vod_content"));
             vod.put("vod_year", meta.optString("vod_year"));
             vod.put("vod_area", meta.optString("vod_area"));
@@ -523,7 +532,7 @@ public class HikerSpider extends Spider {
         JSONObject vod = new JSONObject();
         vod.put("vod_id", id);
         vod.put("vod_name", pending.optString("n"));
-        vod.put("vod_pic", pending.optString("pic"));
+        vod.put("vod_pic", cleanPicUrl(pending.optString("pic")));
         vod.put("vod_play_from", DEFAULT_LINE);
         vod.put("vod_play_url", TextUtils.join("#", rows));
         JSONObject root = new JSONObject();
@@ -837,6 +846,39 @@ public class HikerSpider extends Spider {
     }
 
     /**
+     * 图片地址尾部可能挂着 hiker 的请求头后缀：{@code …/a.jpg@Referer=}、{@code …/a.jpg@Referer=http://x/}、
+     * {@code …/a.jpg@User-Agent=…}。
+     *
+     * <p>这是规则 {@code parseRule} 里 {@code ref: '@Referer='} 的产物，海阔取图时会剥掉它再按值补 Referer。
+     * 宿主不剥就等于拿 `a.jpg@Referer=` 这么一个不存在的路径去请求，封面必然空白（岛这个站点就是这样）。
+     * 值非空时是站点要 Referer，实际请求头由图片加载那一侧按站点 host 补（{@code refererOf}）。
+     */
+    static String cleanPicUrl(String pic) {
+        if (TextUtils.isEmpty(pic)) return "";
+        String p = pic.trim();
+        int cut = picHeaderIndex(p);
+        return cut > 0 ? p.substring(0, cut).trim() : p;
+    }
+
+    /** 日志里只露地址开头：分类/线路的点击脚本动辄几百字符，整段打出来没法看。 */
+    static String briefUrl(String url) {
+        if (TextUtils.isEmpty(url)) return "";
+        String u = url.replace("\r", "").replace("\n", "\\n");
+        return u.length() > 80 ? u.substring(0, 80) + "…(" + u.length() + ")" : u;
+    }
+
+    /** 图片地址里第一个「@头名=」出现的位置；没有返回 -1。只认头后缀，不碰 URL 里的其它 @。 */
+    private static int picHeaderIndex(String p) {
+        String[] marks = {"@Referer=", "@referer=", "@User-Agent=", "@user-agent=", "@Cookie=", "@cookie="};
+        int best = -1;
+        for (String mark : marks) {
+            int i = p.indexOf(mark);
+            if (i >= 0 && (best < 0 || i < best)) best = i;
+        }
+        return best;
+    }
+
+    /**
      * 从详情页条目里捞元信息。
      *
      * <p>规则没有结构化的字段可读：海阔详情页是「把 vod_year / vod_area / vod_remarks / 导演 / 主演
@@ -876,7 +918,7 @@ public class HikerSpider extends Spider {
                     String p = TextUtils.isEmpty(pic) ? url : pic;
                     int hash = p.indexOf('#');
                     if (hash > 0) p = p.substring(0, hash);
-                    if (isImageUrl(p)) meta.put("vod_pic", p);
+                    if (isImageUrl(cleanPicUrl(p))) meta.put("vod_pic", cleanPicUrl(p));
                 }
             }
             boolean introItem = type.startsWith("rich_text") || url.startsWith("javascript:");
@@ -1691,6 +1733,49 @@ public class HikerSpider extends Spider {
         return url.contains("@lazyRule=") || url.contains("@rule=");
     }
 
+    /** 空控件地址：{@code hiker://empty} 及其带 #标签 的变体，等于「点了不跳转」。 */
+    private boolean isBlankChipUrl(String url) {
+        if (TextUtils.isEmpty(url)) return true;
+        String u = url.trim();
+        return "hiker://empty".equals(u) || u.startsWith("hiker://empty#") || u.startsWith("hiker://empty?");
+    }
+
+    /**
+     * 这一项是不是海阔的「筛选组名」。
+     *
+     * <p>判据来自海阔 UI 库本身，不靠位置也不靠字样：规则里的组名是 {@code UI.tag(label)} 生成的，
+     * 它恒为 {@code {url:'hiker://empty', col_type:'scroll_button', extra:{textSize:14}}}；
+     * 而选项是 {@code UI.chip(...)} 生成的，extra 除了 textSize 还会带选中态 {@code backgroundColor}
+     * 或规则自定义键（如 {@code cls:'jj_nav'}），地址也是点击脚本。
+     *
+     * <p>以前靠「行首不可点 + 后面有可点」判组名，海阔把**当前选中分类**的 url 也置成 hiker://empty，
+     * 于是选中项排在行首时整行被当成筛选组：分类栏消失，同时导航行被当成一组筛选（组名「精选推荐」，
+     * 选项是电影/剧集/…）。按 extra 判就没有这个歧义。
+     */
+    private boolean isFilterTag(ArticleList item) {
+        if (item == null || isClickableControl(item)) return false;
+        if (!isBlankChipUrl(item.getUrl())) return false;
+        String extra = item.getExtra();
+        if (TextUtils.isEmpty(extra)) return false;
+        try {
+            org.json.JSONObject ex = new org.json.JSONObject(extra);
+            if (ex.has("backgroundColor")) return false;
+            java.util.Iterator<String> keys = ex.keys();
+            while (keys.hasNext()) {
+                if (!"textSize".equals(keys.next())) return false;
+            }
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** 筛选组的选项：不是组名，且要么可点、要么是选中态 chip。 */
+    private boolean isFilterOption(ArticleList item) {
+        if (item == null || isFilterTag(item)) return false;
+        return isClickableControl(item) || isChipSelected(item);
+    }
+
     /**
      * 行内第 {@code index} 项是不是「这一组筛选的名字」。
      *
@@ -1701,12 +1786,9 @@ public class HikerSpider extends Spider {
      */
     private boolean isGroupNameAt(List<ArticleList> row, int index) {
         if (row == null || index < 0 || index >= row.size()) return false;
-        ArticleList item = row.get(index);
-        if (isClickableControl(item)) return false;
-        String title = cleanTitle(item.getTitle());
-        if (TextUtils.isEmpty(title) || title.length() > 8) return false;
+        if (!isFilterTag(row.get(index))) return false;
         for (int i = index + 1; i < row.size(); i++) {
-            if (isClickableControl(row.get(i))) return true;
+            if (isFilterOption(row.get(i))) return true;
         }
         return false;
     }
@@ -1852,14 +1934,25 @@ public class HikerSpider extends Spider {
      * 那种情况由「分类只取第一行合格行」兜住，见 {@link #cateClasses}）。
      */
     private boolean hasFilterGroupShape(List<ArticleList> row) {
-        if (row == null || row.isEmpty()) return false;
-        if (isClickableControl(row.get(0))) return false;
-        String title = cleanTitle(row.get(0).getTitle());
-        if (TextUtils.isEmpty(title)) return false;
+        if (row == null || row.size() < 2) return false;
+        // 首项必须是海阔的组名（UI.tag：extra 只有 textSize），不能只是「不可点」——
+        // 选中态 chip 也不可点，按「不可点」判会把整行导航当成一组筛选。
+        if (!isFilterTag(row.get(0))) return false;
         for (int i = 1; i < row.size(); i++) {
-            if (isClickableControl(row.get(i))) return true;
+            if (isFilterOption(row.get(i))) return true;
         }
         return false;
+    }
+
+    /** 导航行：整行都是 chip，没有任何组名（组名一旦出现就说明这是筛选组，不是导航）。 */
+    private boolean isNavRow(List<ArticleList> row) {
+        if (row == null || row.isEmpty()) return false;
+        boolean hasChip = false;
+        for (ArticleList item : row) {
+            if (isFilterTag(item)) return false;
+            hasChip = true;
+        }
+        return hasChip;
     }
 
     /**
@@ -1871,20 +1964,41 @@ public class HikerSpider extends Spider {
      */
     private JSONArray cateClasses(List<ArticleList> items) throws Exception {
         JSONArray result = new JSONArray();
-        for (List<ArticleList> row : controlRows(items)) {
-            if (hasFilterGroupShape(row)) continue;
-            for (ArticleList item : row) {
-                String url = item.getUrl();
-                if (isFoldClick(url) || isFilterClick(url)) continue;
-                String title = cleanTitle(item.getTitle());
-                if (TextUtils.isEmpty(title)) continue;
-                JSONObject c = new JSONObject();
-                c.put("type_id", CATE_ID + encode("", title, url, null, null, null));
-                c.put("type_name", title);
-                result.put(c);
+        List<List<ArticleList>> rows = controlRows(items);
+        // 海阔的分类栏就是「带选中项的那一行」：选中态由脚本标（UI.chip 在 on 时补 backgroundColor），
+        // 宿主据此定位，比「第一行合格行」稳——筛选组、频道分组都可能排在它前面。
+        List<ArticleList> pick = null;
+        for (List<ArticleList> row : rows) {
+            if (!isNavRow(row)) continue;
+            boolean selected = false;
+            for (ArticleList item : row) if (isChipSelected(item)) selected = true;
+            if (selected) { pick = row; break; }
+        }
+        if (pick == null) {
+            for (List<ArticleList> row : rows) {
+                if (isNavRow(row)) { pick = row; break; }
             }
-            // 分类栏只放一行：后面的行要么是筛选组，要么是第二排导航，塞进分类栏只会挤出真正的入口。
-            if (result.length() > 0) break;
+        }
+        if (pick == null) return result;
+        for (ArticleList item : pick) {
+            String url = item.getUrl() == null ? "" : item.getUrl().trim();
+            if (isFoldClick(url) || isFilterClick(url)) continue;
+            String title = cleanTitle(item.getTitle());
+            if (TextUtils.isEmpty(title)) continue;
+            // 选中项的地址被海阔置空（UI.chip: on && !keepUrl → hiker://empty），
+            // 拿它当分类地址就点不动。按标题缓存上一次见过的真实地址兜底，
+            // 缓存没有就留空——至少不会把空地址伪装成可跳转的分类。
+            String key = siteId + "|" + title;
+            if (!isBlankChipUrl(url)) {
+                CATE_URL_CACHE.put(key, url);
+            } else {
+                String cached = CATE_URL_CACHE.get(key);
+                if (!TextUtils.isEmpty(cached)) url = cached;
+            }
+            JSONObject c = new JSONObject();
+            c.put("type_id", CATE_ID + encode("", title, url, null, null, null));
+            c.put("type_name", title);
+            result.put(c);
         }
         return result;
     }
@@ -1911,6 +2025,43 @@ public class HikerSpider extends Spider {
             root.put(cateClasses.getJSONObject(i).optString("type_id"), new JSONArray(filters.toString()));
         }
         return root;
+    }
+
+    /** 把缓存里按分类记下的筛选组补进这份 filters（已有的不覆盖）。 */
+    private void mergeCachedFilters(JSONObject filters) {
+        JSONObject cached = FILTER_WARM_CACHE.get(siteId);
+        if (cached == null) return;
+        try {
+            java.util.Iterator<String> keys = cached.keys();
+            while (keys.hasNext()) {
+                String tid = keys.next();
+                if (filters.has(tid)) continue;
+                JSONArray groups = cached.optJSONArray(tid);
+                if (groups == null || groups.length() == 0) continue;
+                filters.put(tid, new JSONArray(groups.toString()));
+            }
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "合并缓存筛选失败 site=%s err=%s", siteId, e.toString());
+        }
+    }
+
+    /** 把 {type_id: 分组} 并进缓存：按分类覆盖，不整份替换（预热与分类页各自摸到的都要留下）。 */
+    private void cacheFilters(JSONObject filters) {
+        if (filters == null || filters.length() == 0) return;
+        JSONObject cached = FILTER_WARM_CACHE.get(siteId);
+        if (cached == null) cached = new JSONObject();
+        try {
+            java.util.Iterator<String> keys = filters.keys();
+            while (keys.hasNext()) {
+                String tid = keys.next();
+                JSONArray groups = filters.optJSONArray(tid);
+                if (groups == null || groups.length() == 0) continue;
+                cached.put(tid, new JSONArray(groups.toString()));
+            }
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "写入缓存筛选失败 site=%s err=%s", siteId, e.toString());
+        }
+        FILTER_WARM_CACHE.put(siteId, cached);
     }
 
     /** 条目里能认出来的筛选分组（两种写法合并）。 */
@@ -1993,11 +2144,24 @@ public class HikerSpider extends Spider {
             String key = keys.next();
             if (!TextUtils.isEmpty(title) && title.equals(String.valueOf(state.opt(key)).trim())) hits.add(key);
         }
+        // 维度以状态 JSON 的键名为准（type / area / year / sort …）：这是规则自己的字段名，
+        // 页面上那行标签只是给人看的文案，规则改文案、少写标签时不能被它带偏。
         String labelKey = dimensionKeyOfName(label);
         if (!TextUtils.isEmpty(labelKey) && hits.contains(labelKey)) return label;
         if (hits.size() == 1) {
-            String name = dimensionName(hits.get(0));
-            if (!TextUtils.isEmpty(name)) return name;
+            String key = hits.get(0);
+            String name = dimensionName(key);
+            // 认不出的维度就用状态里的原始键名，别丢组，也别退回页面文案。
+            return TextUtils.isEmpty(name) ? key : name;
+        }
+        if (hits.size() > 1) {
+            // "全部"这类值会同时命中多个键：先按维度名消歧（一个维度一条），
+            // 仍分不出来就用第一个键——宁可名字不漂亮，也不要把两组混成一组。
+            for (String key : hits) {
+                String name = dimensionName(key);
+                if (!TextUtils.isEmpty(name)) return name;
+            }
+            return hits.get(0);
         }
         return TextUtils.isEmpty(label) ? "" : label;
     }
@@ -2047,6 +2211,16 @@ public class HikerSpider extends Spider {
             case "lang":
             case "language":
                 return "语言";
+            case "category":
+            case "tid":
+            case "typeid":
+                return "类型";
+            case "letter":
+                return "字母";
+            case "duration":
+                return "时长";
+            case "level":
+                return "级别";
             default:
                 return "";
         }
@@ -2413,7 +2587,7 @@ public class HikerSpider extends Spider {
             String url = item.getUrl() == null ? "" : item.getUrl().trim();
             JSONObject vod = new JSONObject();
             vod.put("vod_name", title);
-            vod.put("vod_pic", item.getPic() == null ? "" : item.getPic());
+            vod.put("vod_pic", cleanPicUrl(item.getPic()));
             vod.put("vod_remarks", TextUtils.isEmpty(item.getDesc()) ? "" : stripHtml(item.getDesc()));
             // 页面型 / 功能型条目（x5:// 开网页、func://background 收窗口）不是可播放的片子，
             // 走宿主的动作卡协议，别让它们变成一条“点了进播放器却是网页”的死条目。
@@ -2636,7 +2810,7 @@ public class HikerSpider extends Spider {
             JSONObject vod = new JSONObject();
             vod.put("vod_id", textIdOf(title, url, params, data.optString("pic")));
             vod.put("vod_name", title);
-            vod.put("vod_pic", data.optString("pic"));
+            vod.put("vod_pic", cleanPicUrl(data.optString("pic")));
             vod.put("vod_remarks", "");
             list = new JSONArray();
             list.put(vod);
@@ -2674,6 +2848,11 @@ public class HikerSpider extends Spider {
     private String dynContent(ArticleListRule rule, String payload, int page, HashMap<String, String> extend) throws Exception {
         JSONObject data = decode(payload);
         String clickUrl = data == null ? "" : data.optString("u");
+        String clickName = data == null ? "" : data.optString("n");
+        // 取证明细：分类名叫什么、带的地址是什么样、有没有真的执行脚本。
+        // 以前只记 click=yes/none，看不出「点了这一项到底做了什么」，排查全靠猜。
+        SpiderDebug.log(TAG, "dynContent 点击 id=%s name=%s page=%d url=%s",
+                siteId, clickName, page, briefUrl(clickUrl));
         // 先切分类、再落筛选：分类点击可能会清掉规则自己声明的状态变量（clears），
         // 顺序反过来会把刚设好的筛选一起清掉。
         clickRule(clickUrl, rule);
@@ -2698,6 +2877,14 @@ public class HikerSpider extends Spider {
         // 分类页渲染时把筛选 chip 一起 push 了出来：顺手回给宿主（网页端会即时显示筛选条，
         // 原生端的筛选条只认 homeContent，靠首页的 warmClassFilters 预热）。
         JSONArray groups = chipFilterGroups(items);
+        // 分类页 push 出来的筛选行按这个分类的 type_id 落进缓存：宿主下次回列表（homeContent）
+        // 就能直接带上它，不必再靠首页预热去逐类重跑脚本。
+        if (groups.length() > 0 && !TextUtils.isEmpty(clickUrl)) {
+            String tid = CATE_ID + encode("", clickName, clickUrl, null, null, null);
+            JSONObject one = new JSONObject();
+            one.put(tid, groups);
+            cacheFilters(one);
+        }
         SpiderDebug.log(TAG, "dynContent id=%s page=%d click=%s items=%d filters=%d cost=%dms", siteId, page,
                 TextUtils.isEmpty(clickUrl) ? "none" : "yes", list.length(), groups.length(), System.currentTimeMillis() - start);
         if (list.length() == 0) return "";

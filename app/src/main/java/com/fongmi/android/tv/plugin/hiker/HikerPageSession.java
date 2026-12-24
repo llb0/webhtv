@@ -625,7 +625,7 @@ public class HikerPageSession {
         String detailCol = rule == null ? "" : rule.getDetail_col_type();
         String name = item != null && item.getTitle() != null
                 ? HikerSpider.stripHtml(item.getTitle()) : HikerSpider.stripHtml(title);
-        String pic = item == null || item.getPic() == null ? "" : item.getPic();
+        String pic = item == null ? "" : HikerSpider.cleanPicUrl(item.getPic());
         // 用条目自己的地址（原生列表用的也是它）：route 里可能已经跑过 @lazyRule 把它换掉了，
         // 换成执行结果会让同一个条目算不出同一个 id。
         String link = item != null && item.getUrl() != null ? item.getUrl().trim() : url;
@@ -659,8 +659,8 @@ public class HikerPageSession {
             episodes.put(ep);
         }
         if (episodes.length() < 2) return null;
-        String pic = index >= 0 && index < page.raw.size() && page.raw.get(index).getPic() != null
-                ? page.raw.get(index).getPic() : "";
+        String pic = index >= 0 && index < page.raw.size()
+                ? HikerSpider.cleanPicUrl(page.raw.get(index).getPic()) : "";
         String episode = index >= 0 && index < page.raw.size() && page.raw.get(index).getUrl() != null
                 ? page.raw.get(index).getUrl().trim() : "";
         HikerSpider.putPendingDetail(page.vodId, page.title, pic, episodes);
@@ -707,7 +707,7 @@ public class HikerPageSession {
         put(o, "index", index);
         put(o, "title", item.getTitle() == null ? "" : item.getTitle());
         put(o, "desc", item.getDesc() == null ? "" : item.getDesc());
-        put(o, "pic", item.getPic() == null ? "" : item.getPic());
+        put(o, "pic", HikerSpider.cleanPicUrl(item.getPic()));
         put(o, "img", item.getImg() == null ? "" : item.getImg());
         put(o, "type", item.getType() == null ? "" : item.getType());
         put(o, "extra", item.getExtra() == null ? "" : item.getExtra());
