@@ -1705,9 +1705,13 @@
         if (state.mode === 'webhome' || state.mode === 'hiker') state.mode = 'list';
     }
 
-    /** 海阔小程序源：网页端一律用海阔视图渲染，不跟随手机端的视图设置。 */
+    /**
+     * 海阔小程序源：网页端一律用海阔视图渲染，不跟随手机端的视图设置。
+     *
+     * <p>只认清单里的 hiker 标记：清单里的 api 已被改写成网关地址，拿 api 前缀判断永远为假。
+     */
     function isHikerSite(site) {
-        return !!(site && site.hiker && site.key);
+        return !!(site && site.key && site.hiker);
     }
 
     function hikerUrl(siteKey) {

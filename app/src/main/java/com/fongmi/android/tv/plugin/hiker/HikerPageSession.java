@@ -289,7 +289,16 @@ public class HikerPageSession {
         // 页面已经被这次点击推到新一层（进了详情/目录）就不该再重算旧页。
         if (stack.peek() == page
                 && com.fongmi.hiker.service.parser.JSEngine.getInstance().refreshPageCount() != refreshBefore) {
-            SpiderDebug.log(TAG, "hikerView 点击脚本调用 refreshPage，重算本页 site=%s index=%d", siteId, index);
+            // refreshPage 的语义是「按内存里已经改好的条目重绘本页」，不是重新抓一遍页面：
+            // 脚本常把新内容直接写进条目（简介展开、分类切换都是这么画的），
+            // 这里要是重跑规则，脚本刚写进去的状态会被重新执行一遍覆盖掉——
+            // 表现为「点展开，右上角闪一下刷新提示，简介还是折叠的」。
+            JSONObject republished = republishIfChanged(page, before, null);
+            if (republished != null) {
+                SpiderDebug.log(TAG, "hikerView 点击脚本调用 refreshPage，按内存条目重绘 site=%s index=%d", siteId, index);
+                return republished;
+            }
+            SpiderDebug.log(TAG, "hikerView 点击脚本调用 refreshPage 但条目未变，重跑本页 site=%s index=%d", siteId, index);
             return refresh();
         }
         return republishIfChanged(page, before, result);
@@ -303,19 +312,21 @@ public class HikerPageSession {
      * <p>所以点完比对一次引擎里的条目表：变了就是脚本要求重绘，把新状态推给页面。
      * 用引擎条目表（{@code JSEngine#getPageItems}）而不是重跑规则：hiker 的 refreshPage 是重绘内存里的
      * 条目，不会重新请求网络，重跑会多打一次站点、还可能丢掉脚本刚写进去的状态。
+     *
+     * @return 重绘后的整页状态；条目没变（或已经跳到别的页）时返回 {@code null}，由调用方决定后续动作
      */
-    private JSONObject republishIfChanged(Page page, String before, JSONObject result) {
-        if (stack.peek() != page) return result;
+    private JSONObject republishIfChanged(Page page, String before, JSONObject unchanged) {
+        if (stack.peek() != page) return unchanged;
         List<ArticleList> latest;
         try {
             latest = com.fongmi.hiker.service.parser.JSEngine.getInstance().getPageItems();
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "hikerView 点击后取本页条目失败 site=%s err=%s", siteId, describe(e));
-            return result;
+            return unchanged;
         }
-        if (latest == null || latest.isEmpty()) return result;
+        if (latest == null || latest.isEmpty()) return unchanged;
         String after = signatureOf(latest);
-        if (after.equals(before)) return result;
+        if (after.equals(before)) return unchanged;
         SpiderDebug.log(TAG, "hikerView 点击后条目变化，按 refreshPage 重绘 site=%s before=%s after=%s count=%d",
                 siteId, before, after, latest.size());
         page.raw.clear();

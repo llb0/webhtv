@@ -3273,6 +3273,7 @@ public class WebPlayerApi implements Process {
             JsonArray sites = root.getAsJsonArray("sites");
             if (sites == null) return text;
             JsonArray kept = new JsonArray();
+            int hiker = 0;
             for (int i = 0; i < sites.size(); i++) {
                 com.google.gson.JsonElement one = sites.get(i);
                 if (one == null || !one.isJsonObject()) {
@@ -3284,14 +3285,20 @@ public class WebPlayerApi implements Process {
                 if (WebPlayerSettings.isSiteBlocked(key)) continue;
                 // 海阔小程序源在网页端一律按海阔视图渲染：浏览器本来就是 WebView，
                 // 整页渲染比网页端自己那套列表更贴近小程序原本的排版，也和手机端视图设置无关。
+                // /vod/api 的清单里 api 已被改写成网关地址，原始 hiker://site/ 前缀在那里就没了，
+                // 所以这里以清单自带的 hiker 标记为准；matches(api) 只是给直连站点镜像的配置兜底。
+                boolean isHiker = site.has("hiker") && site.get("hiker").isJsonPrimitive() && site.get("hiker").getAsBoolean();
                 String api = site.has("api") && site.get("api").isJsonPrimitive() ? site.get("api").getAsString() : "";
-                if (com.fongmi.android.tv.plugin.hiker.HikerSpider.matches(api)) site.addProperty("hiker", true);
+                if (isHiker || com.fongmi.android.tv.plugin.hiker.HikerSpider.matches(api)) {
+                    site.addProperty("hiker", true);
+                    hiker++;
+                }
                 kept.add(site);
             }
             root.add("sites", kept);
-            if (kept.size() != sites.size()) {
-                SpiderDebug.log(TAG, "site filter hidden=%s keep=%s", sites.size() - kept.size(), kept.size());
-            }
+            // 打标结果必须留痕：网页端是不是走海阔视图只取决于这个标记，
+            // 少了它网页端就静默退回自己那套列表，从界面上看不出区别。
+            SpiderDebug.log(TAG, "site filter keep=%s hiker=%s hidden=%s", kept.size(), hiker, sites.size() - kept.size());
             return root.toString();
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "site filter failed: %s", e.getMessage());

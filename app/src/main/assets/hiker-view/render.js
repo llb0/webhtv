@@ -66,9 +66,13 @@
     function offsets(type) {
         var v = COLTYPE[type] || [GRID, 0, GRID];
         var span = isLand() ? v[2] : v[0], lr = v[1];
+        // 放不下就换行：GridLayoutManager 也是这么做的（spanIndex 超出可变列数即另起一行）。
+        // 先判再加，否则上一行用到 57 格时再来一条 span=12，会被算成「还在这一行」，
+        // 偏移按 57 算出来，整排就比下一排向右偏——正是「第一排对不齐」。
+        if (flowUsed + span > GRID) flowUsed = 0;
         var spanIndex = flowUsed;
         flowUsed += span;
-        if (flowUsed >= GRID - 1) flowUsed = 0;
+        if (flowUsed >= GRID) flowUsed = 0;
         if (!lr) return { span: span, left: 0, right: 0 };
         if (span >= GRID) return { span: span, left: lr, right: lr };
         var left = Math.round(lr * (GRID - spanIndex) / GRID * 10) / 10;
@@ -348,12 +352,20 @@
 
             case 'text_1':
             case 'text_2':
-            case 'text_3':
-            case 'text_4':
-            case 'text_5':
                 return wrap('<div class="txt' + (extra.textAlign === 'left' ? ' left' : '') + '"' +
                     sizeStyle(extra) + '>' + colorize(title) + '</div>',
                     'text', off, index);
+
+            // 三/四/五列文本在海阔里不是一个纯文字的 TextView，而是等宽的圆角格：
+            // item_rect_radius.xml —— CardView 4dp 圆角、高 40dp、底 ripple_grey(gray_rice #f7f7f7)、
+            // 文字 black_666 居中单行。选集、序号、排序这些「一格一个按钮」都是它，
+            // 按纯文本画就成了一片没底的数字，和海阔对不上。
+            case 'text_3':
+            case 'text_4':
+            case 'text_5':
+                return wrap('<div class="cell' + (extra.textAlign === 'left' ? ' left' : '') + '"' +
+                    sizeStyle(extra) + '>' + colorize(title) + '</div>',
+                    'cellitem', off, index);
 
             case 'text_center_1':
                 return wrap('<div class="txt center"' + sizeStyle(extra) + '>' + colorize(title) + '</div>',
@@ -612,6 +624,29 @@
      * @param tv     电视模式
      * @returns {string} HTML
      */
+    /**
+     * 规则里那个「收藏」按钮：渲染时丢掉。
+     *
+     * <p>海阔的脚本没有收藏 API（{@code hiker://bookmark} 只是拿收藏当数据源），这类按钮在脚本里
+     * 只能自己 toast("已收藏")，数据一条也不会写进去——留着它只会让人以为已经收好了。
+     * 收藏改由顶栏那枚宿主按钮负责（照样落进宿主的本地收藏）。
+     *
+     * <p>判据只能是文案：条目字段上没有任何东西能说明「这个按钮按了是假动作」。
+     * 所以只在按钮类条目（chip / 文本）上、且文字归一化后正好是「收藏 / 加入收藏 / 取消收藏」时才丢，
+     * 片名、简介里出现「收藏」两个字不会误伤。
+     */
+    var DEAD_FAV = /^(加入|取消)?收藏$/;
+
+    function isDeadFavorite(item) {
+        if (!item) return false;
+        var t = typeOf(item);
+        if (t !== 'flex_button' && t !== 'scroll_button' && t.indexOf('text_') !== 0) return false;
+        var text = String(item.title == null ? '' : item.title)
+            .replace(/<[^>]*>/g, '')
+            .replace(/[\s♥♡❤️\uFE0F]/g, '');
+        return DEAD_FAV.test(text);
+    }
+
     function render(items, tv) {
         var out = [];
         // 每轮整页重排都从第 0 格开始：spanIndex 决定左右偏移，不重置会越滚越偏。
@@ -622,16 +657,18 @@
             // 用 i 去点会点到别的条目上。
             if (item.__i === undefined) item.__i = typeof item.index === 'number' ? item.index : i;
             var type = typeOf(item);
+            if (isDeadFavorite(item)) continue;
 
             if (type === 'scroll_button' || type === 'flex_button') {
                 var chips = [];
                 while (i < items.length && typeOf(items[i]) === type) {
                     if (items[i].__i === undefined) items[i].__i = typeof items[i].index === 'number' ? items[i].index : i;
-                    chips.push(items[i]);
+                    if (!isDeadFavorite(items[i])) chips.push(items[i]);
                     i++;
                 }
                 i--;
-                out.push(renderChips(chips, type));
+                // 整行都是被丢掉的那种按钮时，这一行不留空壳。
+                if (chips.length) out.push(renderChips(chips, type));
                 continue;
             }
 
