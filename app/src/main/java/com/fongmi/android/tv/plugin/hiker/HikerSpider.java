@@ -2058,6 +2058,7 @@ public class HikerSpider extends Spider {
     /** 内容条目：去掉控件和排版占位（分隔块/分隔线/加载中/分页提示/搜索框），剩下的才可能是正片或目录。 */
     private List<ArticleList> contents(List<ArticleList> items) {
         List<ArticleList> out = new ArrayList<>();
+        List<ArticleList> banners = new ArrayList<>();
         if (items == null) return out;
         int skipped = 0;
         for (ArticleList item : items) {
@@ -2090,20 +2091,39 @@ public class HikerSpider extends Spider {
                 skipped++;
                 continue;
             }
-            // 横幅/轮播在规则里通常只有一条 nativeCarousel 占位（会被上面的控件过滤掉）；
-            // 拿不到轮播组件时 UI.banner 会降级 push 一张 pic_1_card 大卡，那条会混进列表当正片
-            // （河豚每个分类第一张都是同一部片就是这么来的）。先把 col/extra 记下来，
-            // 定位是「组件 require 失败」还是「规则本来就这么画」，不凭观感下手。
-            if (col.startsWith("pic_1_card") || col.startsWith("pic_1_full")) {
-                String u = item.getUrl() == null ? "" : item.getUrl();
-                SpiderDebug.log(TAG, "横幅类条目保留 col=%s title=%s extra=%s url=%s", col,
-                        cleanTitle(item.getTitle()), item.getExtra(),
-                        u.substring(0, Math.min(72, u.length())));
+            // 横幅/轮播在规则里通常是一整行的单图卡（col_type=pic_1 / pic_1_card / pic_1_full / pic_1_center，
+            // 海阔按 span=60 整行渲染）。宿主列表是固定比例的海报墙，塞一张整行大图就成了
+            // 「比例失真的巨幅海报」；而且分类点击是重跑首页脚本、banner 每次都会重新 push，
+            // 于是每个分类第一张都是同一部片（河豚：extra.id=jjBanner34、url 是 bannerGo 脚本）。
+            // 这类横幅位不进海报墙，列表里只要还剩别的正片就略过；全是横幅位时按原样保留。
+            if (isBannerSlot(item)) {
+                banners.add(item);
+                continue;
             }
             out.add(item);
         }
+        if (out.isEmpty() && !banners.isEmpty()) {
+            SpiderDebug.log(TAG, "contents 只有整行单图卡（横幅位）%d 条，没有可用的正片，按原样保留", banners.size());
+            out.addAll(banners);
+        } else if (!banners.isEmpty()) {
+            SpiderDebug.log(TAG, "contents 略过横幅位 %d 条 col=%s title=%s extra=%s", banners.size(),
+                    banners.get(0).getType(), cleanTitle(banners.get(0).getTitle()), banners.get(0).getExtra());
+        }
         if (skipped > 0) SpiderDebug.log(TAG, "contents 过滤控件/占位/纯文本 %d 条，保留 %d 条", skipped, out.size());
         return out;
+    }
+
+    /**
+     * 海阔里「跨整行的单图卡」：pic_1 / pic_1_card / pic_1_full / pic_1_center。
+     *
+     * <p>规则用它画顶部横幅/推荐位（河豚的 {@code $.require('gz46').bannerGo} 就是），海阔按整行一张大图渲染；
+     * 宿主没有这种形态，只能按海报墙的比例硬塞，看起来就是一张比例失真、还每个分类都重复的巨幅海报。
+     * 判据只看 col_type，不看标题、不看 extra 里的组件 id（那是规则自己起的名字，不同小程序不一样）。
+     */
+    private boolean isBannerSlot(ArticleList item) {
+        if (item == null) return false;
+        String col = item.getType() == null ? "" : item.getType().trim().toLowerCase();
+        return col.startsWith("pic_1");
     }
 
     /**
