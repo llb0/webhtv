@@ -108,7 +108,7 @@ public final class HikerClipboardWatcher {
     private static void resolveCloud(Activity activity, String code, String mark) {
         SpiderDebug.log(TAG, "clipboard 云剪贴板取内容 len=%d", code.length());
         CLOUD.execute(() -> {
-            String content = HikerCloudPaste.fetch(activity, code);
+            String content = HikerCloudPaste.fetch(code);
             activity.runOnUiThread(() -> {
                 if (activity.isFinishing() || activity.isDestroyed()) return;
                 if (TextUtils.isEmpty(content)) {

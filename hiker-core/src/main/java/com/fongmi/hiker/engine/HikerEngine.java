@@ -72,6 +72,10 @@ public final class HikerEngine {
         if (rule == null) return empty;
         String target = StringUtil.isNotEmpty(url) ? url : rule.getUrl();
         if (TextUtils.isEmpty(target)) return empty;
+        // 海阔 ArticleListModel 是在取分类地址时就把 proxy 替换做掉的（proxyUrl(p2, rule.getProxy())），
+        // 替换后的地址继续传下去，页面脚本里的 MY_URL / MY_HOME 拿到的也是替换后地址。
+        // 这里照此处理；fetch() 里那次替换对已替换过的地址不会再命中（old 已不在串里），是幂等的兜底。
+        if (StringUtil.isNotEmpty(rule.getProxy())) target = proxyUrl(target, rule.getProxy());
         // hiker 里「首页由子规则拼出来」的规则（url=hiker://empty##…）根本不需要网络：
         // 它们靠 find_rule 里的 request('hiker://page/xx') 读 pages 表，抓不到 html 也必须继续解析。
         // 新页面开始解析：上一页绑定的定时任务全部作废（手册：任务绑定当前显示页面）

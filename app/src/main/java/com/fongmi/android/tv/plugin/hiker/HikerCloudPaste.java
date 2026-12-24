@@ -40,7 +40,7 @@ import okhttp3.Response;
  *       响应正文就是 {@code https://pastebin.com/<key>}，换回 {@code 云1oooole/<key>} 即口令。</li>
  *   <li>{@code 云9oooole} —— txtpad.cn（TxtPadImporter）：口令 {@code 云9oooole/a/b/<name>}，
  *       正文是页面脚本填进 {@code textarea} 的，纯 GET 只能拿到空壳，必须用无头 WebView 跑
- *       {@code document.querySelector("textarea").value}（{@link HikerHeadlessPage}）；
+ *       {@code document.querySelector("textarea").value}（走 {@link HikerWebCapture}）；
  *       上传 POST {@code https://a6.qikekeji.com/txt/data/save/}，{@code txt_name} 就是口令里的 name。</li>
  * </ul>
  * 还没做的：{@code pasteme.cn} / {@code paste.yuchen.tech} / {@code paste.ubuntu.com}，
@@ -149,18 +149,17 @@ public final class HikerCloudPaste {
     /**
      * 按口令取回原文。
      *
-     * @param context 需要页面渲染的服务（云9、云2 笔记兜底）要用无头 WebView，必须有上下文
      * @return 取到的内容；口令不合法、网络失败、服务端没有内容时返回空串
      */
-    public static String fetch(android.content.Context context, String text) {
+    public static String fetch(String text) {
         String first = firstLine(text);
         if (isBailan(first)) return fetchBailan(first);
-        if (isNetcut(first)) return fetchNetcut(context, first);
+        if (isNetcut(first)) return fetchNetcut(first);
         if (isCmd(first)) return fetchDom(first.replace(CMD, CMD_HOST), CMD_DOM, CMD_HOST);
         if (isNotes(first)) return fetchDom(first.replace(NOTES, NOTES_HOST).replace(NOTES_SLOT, ""), NOTES_DOM, NOTES_HOST);
         if (isHaste(first)) return fetchDom(first.replace(HASTE, HASTE_HOST).replace(HASTE_HOST + HASTE_PATH, HASTE_REAL), HASTE_DOM, HASTE_HOST);
         if (isPaste(first)) return fetchPaste(first);
-        if (isTxtpad(first)) return fetchTxtpad(context, first);
+        if (isTxtpad(first)) return fetchTxtpad(first);
         return "";
     }
 
@@ -234,9 +233,9 @@ public final class HikerCloudPaste {
      * {@code /apidb/} 是文本库（URL-safe base64），{@code /p/} 是笔记（JSON 的 note_content）。
      *
      * <p>{@code /p/} 分支海阔在接口报错时会退回 WebView 读 {@code document.querySelector('pre').innerHTML}
-     * （{@code executeWebRule}，超时 10s），走的就是这里的 {@link HikerHeadlessPage}。
+     * （{@code executeWebRule}，超时 10s），走的就是这里的 {@link HikerWebCapture#eval}。
      */
-    private static String fetchNetcut(android.content.Context context, String first) {
+    private static String fetchNetcut(String first) {
         try {
             if (first.contains("/apidb/")) {
                 String path = first.replace(NETCUT + "/apidb/", "");
@@ -256,10 +255,11 @@ public final class HikerCloudPaste {
                 content = data == null ? "" : data.optString("note_content", "");
             }
             if (TextUtils.isEmpty(content)) {
-                // 接口没给出正文（报错 / 返回体里没有 note_content）：照海阔退 WebView 直接读页面
+                // 接口没给出正文（报错 / 返回体里没有 note_content）：照海阔 executeWebRule 退页面直接读
+                // 海阔这一步给的 timeout 是 10000，也没有带 referer，这里照原样
                 SpiderDebug.log(TAG, "云2 note 接口没给正文，改用无头页面读取 url=%s", url);
-                content = HikerHeadlessPage.text(context, url, "document.querySelector('pre').innerHTML",
-                        null, NETCUT_HOST);
+                content = HikerWebCapture.eval(url, null, null, 10000,
+                        "document.querySelector('pre').innerHTML", 250);
             }
             SpiderDebug.log(TAG, "云2 note 读取 len=%d", content.length());
             return content;
@@ -392,11 +392,13 @@ public final class HikerCloudPaste {
      * 云9 取内容，与海阔 parseSync 同一条路：口令换成马甲域名 → 取首行 → 换回真站域名 → 抹掉 {@code /a/b/}，
      * 然后在 WebView 里读 {@code textarea.value}（页面脚本填的正文，纯 HTTP 拿不到）。
      */
-    private static String fetchTxtpad(android.content.Context context, String first) {
+    private static String fetchTxtpad(String first) {
         String url = first.replace(TXTPAD, TXTPAD_MASK).split("\n")[0].trim();
         url = url.replace(TXTPAD_MASK, TXTPAD_HOST).replace(TXTPAD_TAG, "/");
-        String text = HikerHeadlessPage.text(context, url, TXTPAD_SCRIPT,
-                com.fongmi.hiker.constants.UAEnum.PC.getContent(), TXTPAD_HOST + "/");
+        // 走项目里已有的无窗口 WebView 通道（HikerWebCapture 就是海阔 fetchCodeByWebView 的宿主实现），
+        // 它会等页面渲染完再反复执行脚本直到拿到非空结果，不必自己再写一套。
+        // 海阔这一步只传 checkJs、不带任何请求头，这里同样不带头。
+        String text = HikerWebCapture.eval(url, null, null, 15000, TXTPAD_SCRIPT, 250);
         SpiderDebug.log(TAG, "云9读取 len=%d url=%s", text.length(), url);
         return text;
     }

@@ -204,7 +204,7 @@
 | CmdImporter | `云5oooole` | cmd.im | 页面 `.test_box` 文本 | ✅ 导入 |
 | NotesImporter | `云7oooole` | note.ms | 抹掉 `/x/y` 后取 `textarea` 文本 | ✅ 导入 |
 | HastebinImporter | `云10oooole/share/a/b/` | hast**d**tebin.com → hastebin.com | 换真站后取 `code` 文本 | ✅ 导入 |
-| TxtPadImporter | `云9oooole/a/b/` | txtpbbd.cn → txtpad.cn | 抹成根路径后在 WebView 跑 JS 读 `textarea.value` | ✅ 导入 + 导出 |
+| TxtPadImporter | `云9oooole/a/b/` | txtpbbd.cn → txtpad.cn | 抹成根路径后在 WebView 跑 JS 读 `textarea.value` | ⚠️ 导入 + 导出已实现，但**该服务已停运**（见下） |
 | PastemeImporter | `hscGFzdGVtZS5jbg==` | pasteme.cn | 上传走 HTTP/2 伪头帧 | ⛔ 待核 |
 | Pasteme2Importer | `hscGFzdGUueXVjaGVuLnRlY2g=` | paste.yuchen.tech | 同上，另有 `?json=true` 形态 | ⛔ 待核 |
 | UbuntuImporter | `hscGFzdGUudWJ1bnR1LmNvbQ==` | paste.ubuntu.com | 同上 | ⛔ 待核 |
@@ -215,5 +215,6 @@
 - 三个 pasteme 系的前缀是 base64（`hs` + `base64(host)`），不是「云N」形式，识别时别只匹配 `云\d+`；
 - 导入入口三处都走同一条路：剪贴板自动识别、导入框粘贴、从剪贴板导入；命中口令先联网换原文再解析；
 - 导出侧内容仍是标准分享口令（`home_rule_v2` + base64），只是换成短口令投递；云6、云2、云1、云9 四个面板都可上传；
-- 云9 与云2 的笔记分支都不是纯 HTTP 能取全的：正文由页面脚本渲染，宿主用无头 WebView（`HikerHeadlessPage`，对应海阔 `executeWebRule`/`fetchCodeByWebView`）加载页面后跑一段 JS 取值，超时 15s 按失败处理；
+- 云9 与云2 的笔记分支都不是纯 HTTP 能取全的：正文由页面脚本渲染，宿主复用已有的无窗口 WebView 通道 `HikerWebCapture`（它就是海阔 `executeWebRule`/`fetchCodeByWebView` 的宿主实现，等页面渲染完再反复执行脚本直到拿到非空值）；云9 超时 15s、云2 笔记兜底 10s，超时按失败处理；
+- **云9（txtpad）服务端已停运**：`txtpad.cn` 现在返回“文本派已停止服务”提示页（无 `textarea`），`txtpbbd.cn` 已无解析，上传域名 `a6.qikekeji.com` 亦不可达。实现按海阔原样保留，实际效果是“取不到内容”/“上传失败”，不是宿主缺陷；
 - 云2 的 `toSafeBase64` 对应 `Base64.NO_WRAP | URL_SAFE`，解不出 base64 时按失败处理，不把 base64 当原文。

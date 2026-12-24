@@ -134,7 +134,7 @@ public final class HikerImportDialog {
             SpiderDebug.log(TAG, "import text 云剪贴板口令 len=%d depth=%d", text.length(), depth);
             // 读取过程不弹提示，取不到内容也只记日志：用户点了导入就一路走到成功为止
             new Thread(() -> {
-                String content = HikerCloudPaste.fetch(activity, text);
+                String content = HikerCloudPaste.fetch(text);
                 activity.runOnUiThread(() -> {
                     if (TextUtils.isEmpty(content)) {
                         SpiderDebug.log(TAG, "import text 云剪贴板没有取到内容，口令可能已失效");

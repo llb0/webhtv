@@ -222,9 +222,10 @@
 | 云剪贴板 | 无 | 7 个面板可导入（云9/云10/云6/云5/云2/云1/云7），其中云6/云2/云1/云9 可导出 | `ui/rules/service/*Importer` 的 `ID`/`URL`/`parse`/`share` 常量 |
 | 云剪贴板联网时机 | 识别即联网 | 先弹「是否导入」，确认后才发请求；同一口令拒绝后不再问 | 联网等于把口令发给第三方站点，需用户同意 |
 | 文件类 JS API | `qrCodeToFile` 等 6 个方法宿主缺失 | `HikerHost.FileBridge` + `HikerFileBridge` 全部实现并在 `JSEngine` 暴露 | `JSEngine.smali` 同名方法签名 |
-| 规则 `proxy` 与 `options.proxy` | 字段只有 getter、无消费点；`options.proxy` 被忽略，地址原样请求 | `HikerEngine.proxyUrl` 按行 `旧=>新`、命中第一条即替换；列表/搜索抓取用 `rule.getProxy()`，JS 抓取用 `options.proxy` | `JSEngine.proxyUrl`、`ArticleListModel:159`、`SearchModel`、`JSEngine.proxyRequire` |
+| 规则 `proxy` 与 `options.proxy` | 字段只有 getter、无消费点；`options.proxy` 被忽略，地址原样请求 | `HikerEngine.proxyUrl` 按行 `旧=>新`、命中第一条即替换；解析入口（`parse`）与抓取入口（`fetch`）都用 `rule.getProxy()`，页面脚本 `MY_URL` 因此拿到替换后地址；JS 抓取用 `options.proxy` | `JSEngine.proxyUrl`、`ArticleListModel:159`、`SearchModel`、`JSEngine.proxyRequire` |
 
 仍缺（与第 5 节合看）：
 
 - `pasteme.cn` / `paste.yuchen.tech` / `paste.ubuntu.com`：上传走 HTTP/2 伪头帧，解析侧另依赖 `?json=true` 形态，未核完；
-- `png2Ts`：png 分段转 ts 的算法在海阔自带 JS 插件里，无源码可照搬。
+- `png2Ts`：png 分段转 ts 的算法在海阔自带 JS 插件里，无源码可照搬；
+- 云9（txtpad）：代码已按海阔原样补齐，但服务端已停运（`txtpad.cn` 返回“文本派已停止服务”，上传域名 `a6.qikekeji.com` 无解析），实际不可用。
