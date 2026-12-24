@@ -241,6 +241,10 @@ public class HikerPageSession {
         again.page = page.page;
         // 搜索结果页重算还是搜索结果：漏掉这个标记就会按首页脚本重跑，把结果页换成首页。
         again.search = page.search;
+        // 「这一部片」的身份必须跟着页面走：详情页里换线路/换筛选都会 refreshPage，
+        // 重建页面对象时漏掉 vodId，之后点选集就算不出整页剧集，只能退化成单条推送
+        // （播放页只有一集、没有选集、播完即停）。这是页面身份，不是数据，重算不会改变它。
+        again.vodId = page.vodId;
         // 重算的是「当前这一页」，MY_PAGE 必须还是它，否则翻到第 3 页再刷新会退回第 1 页。
         again.rule.setPage(again.page);
         if (!load(again, false)) return error("规则脚本没有给出页面内容");

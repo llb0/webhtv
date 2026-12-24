@@ -203,6 +203,10 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
 
     private void setCategories(Result result) {
         clearPages();
+        // 海阔源的首页内容就挂在规则自己的分类下（首项通常叫「精选推荐」）：宿主别再补一个「推荐」，
+        // 那会变成规则里根本没有的分类，和站点自己的分类并排出现在分类栏。
+        Site home = getHome();
+        mAdapter.setHomeEnabled(home == null || !home.isHikerSite());
         mAdapter.setItems(mResult = result);
         setPager();
         setFabVisible(0);

@@ -2125,6 +2125,37 @@ public class HikerSpider extends Spider {
         FILTER_WARM_CACHE.put(siteId, cached);
     }
 
+    /**
+     * 筛选识别为 0 时，把页面上的控件条目原样打进日志。
+     *
+     * <p>规则把分类/筛选画成控件行，判据（组名是不是 {@code UI.tag}、chip 的状态 JSON 长什么样、
+     * 行是不是靠 {@code blank_block} 切的）只能从真实条目里读出来。以前只报 {@code filters=0}，
+     * 控件是哪个 col_type、地址有没有脚本、extra 带什么键全都看不到，只能靠猜形态改判据。
+     */
+    private void dumpControlShape(List<ArticleList> items) {
+        if (items == null || items.isEmpty()) return;
+        // 不经过 controlRows 过滤：连「被当成内容条目丢掉的那些行」也要看得见，
+        // 否则一行 scroll_button 因为 url 为空被 controlRows 剔掉时，日志里根本不会出现。
+        SpiderDebug.log(TAG, "筛选取证 site=%s 条目=%d", siteId, items.size());
+        int printed = 0;
+        for (ArticleList item : items) {
+            if (item == null) continue;
+            if (printed++ >= 80) {
+                SpiderDebug.log(TAG, "筛选取证 已达 80 条上限，其余省略");
+                return;
+            }
+            SpiderDebug.log(TAG, "筛选取证 #%d col=%s title=%s url=%s extra=%s",
+                    printed - 1, trimForLog(item.getType(), 24), trimForLog(item.getTitle(), 40),
+                    trimForLog(item.getUrl(), 160), trimForLog(item.getExtra(), 160));
+        }
+    }
+
+    private static String trimForLog(String s, int max) {
+        if (s == null) return "";
+        String t = s.replace("\n", "\\n");
+        return t.length() <= max ? t : t.substring(0, max) + "…";
+    }
+
     /** 条目里能认出来的筛选分组（两种写法合并）。 */
     private JSONArray chipFilterGroups(List<ArticleList> items) throws Exception {
         java.util.LinkedHashMap<String, JSONArray> groups = new java.util.LinkedHashMap<>();
@@ -2948,6 +2979,10 @@ public class HikerSpider extends Spider {
         }
         SpiderDebug.log(TAG, "dynContent id=%s page=%d click=%s items=%d filters=%d cost=%dms", siteId, page,
                 TextUtils.isEmpty(clickUrl) ? "none" : "yes", list.length(), groups.length(), System.currentTimeMillis() - start);
+        // 筛选识别不出来时，页面里的条目长什么样必须能从日志里看出来：
+        // 以前只报 filters=0，控件是哪个 col_type、组名长什么样、chip 的 url 有没有脚本，
+        // 全都看不到，只能靠猜形态改判据。这里把控件条目原样打出来，一次就能定位。
+        if (groups.length() == 0) dumpControlShape(items);
         if (list.length() == 0) return "";
         if (page > 1 && sameAsLastPage(siteId + "|dyn|" + clickUrl, list)) {
             SpiderDebug.log(TAG, "dynContent 第 %d 页与上一页内容相同，按到底处理", page);
