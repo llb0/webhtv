@@ -13,6 +13,7 @@ import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.lab.LabFileBrowserDialog;
+import com.fongmi.android.tv.plugin.hiker.HikerCloudPaste;
 import com.fongmi.android.tv.plugin.hiker.HikerSiteStore;
 import com.fongmi.android.tv.theme.WebHtvAlertDialogBuilder;
 import com.fongmi.android.tv.utils.Notify;
@@ -115,6 +116,36 @@ public final class HikerImportDialog {
     }
 
     private static void importText(Activity activity, String text, Callback callback) {
+        importText(activity, text, callback, 0);
+    }
+
+    /**
+     * 云剪贴板口令（{@code 云6oooole/xxxxxx/…}）本身不是规则文本，先联网换回原文再走原流程。
+     *
+     * <p>取内容是网络请求，不能留在 UI 线程；{@code depth} 只用来挡住「口令里套口令」的环形内容。
+     */
+    private static void importText(Activity activity, String text, Callback callback, int depth) {
+        if (HikerCloudPaste.canParse(text)) {
+            if (depth >= 2) {
+                SpiderDebug.log(TAG, "import text 云剪贴板套娃过深，放弃");
+                Notify.show(R.string.hiker_import_failed);
+                return;
+            }
+            SpiderDebug.log(TAG, "import text 云剪贴板口令 len=%d depth=%d", text.length(), depth);
+            Notify.show("正在读取云剪贴板…");
+            new Thread(() -> {
+                String content = HikerCloudPaste.fetch(text);
+                activity.runOnUiThread(() -> {
+                    if (TextUtils.isEmpty(content)) {
+                        SpiderDebug.log(TAG, "import text 云剪贴板没有取到内容");
+                        Notify.show(R.string.hiker_import_failed + "：云剪贴板没有取到内容");
+                        return;
+                    }
+                    importText(activity, content, callback, depth + 1);
+                });
+            }, "hiker-cloud-import").start();
+            return;
+        }
         try {
             java.util.List<String> ids = HikerSiteStore.importText(text);
             SpiderDebug.log(TAG, "import text ok count=%d first=%s", ids.size(), ids.isEmpty() ? "" : ids.get(0));
@@ -172,17 +203,60 @@ public final class HikerImportDialog {
         String[] actions = {
                 activity.getString(R.string.hiker_export_copy),
                 activity.getString(R.string.hiker_export_share_file),
-                activity.getString(R.string.hiker_export_file)
+                activity.getString(R.string.hiker_export_file),
+                // 云剪贴板：把整段口令（home_rule_v2 + base64，很长）存到公共剪贴板，
+                // 只把一条短口令发给别人——照海阔 BailanImporter（云6）/ NetCutImporter（云2）的做法。
+                "上传云剪贴板（云6，短口令）",
+                "上传云剪贴板（云2，文本库）"
         };
         new WebHtvAlertDialogBuilder(activity)
                 .setTitle(title)
                 .setItems(actions, (dialog, which) -> {
                     if (which == 0) copyCommand(activity, id, title);
                     else if (which == 1) saveShareFile(activity, id, title);
-                    else savePackage(activity, id, title);
+                    else if (which == 2) savePackage(activity, id, title);
+                    else uploadCloud(activity, id, title, which == 4);
                 })
                 .setNegativeButton(R.string.dialog_negative, null)
                 .show();
+    }
+
+    /**
+     * 导出到云剪贴板：内容仍是海阔口径的分享口令，只是不再整段贴给别人，而是上传后只给出短口令。
+     *
+     * @param netcut 走云2（textdb 文本库），否则走云6（pasteme）
+     */
+    private static void uploadCloud(Activity activity, String id, String title, boolean netcut) {
+        new Thread(() -> {
+            String code = "";
+            String message;
+            try {
+                String command = HikerSiteStore.exportCommand(id);
+                if (TextUtils.isEmpty(command)) {
+                    message = "上传云剪贴板失败：规则读不出来";
+                } else {
+                    code = netcut ? HikerCloudPaste.uploadNetcut(command) : HikerCloudPaste.upload(command, "");
+                    message = TextUtils.isEmpty(code) ? "上传云剪贴板失败" : "云剪贴板口令已复制到剪贴板";
+                }
+            } catch (Throwable e) {
+                SpiderDebug.log(TAG, "export cloud fail id=%s msg=%s", id, e.getMessage());
+                message = "上传云剪贴板失败：" + e.getMessage();
+            }
+            final String value = code;
+            final String text = message;
+            activity.runOnUiThread(() -> {
+                if (!TextUtils.isEmpty(value)) {
+                    try {
+                        ClipboardManager manager = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+                        if (manager != null) manager.setPrimaryClip(ClipData.newPlainText("hiker", value));
+                        SpiderDebug.log(TAG, "export cloud ok id=%s title=%s len=%d", id, title, value.length());
+                    } catch (Throwable e) {
+                        SpiderDebug.log(TAG, "export cloud clipboard fail id=%s msg=%s", id, e.getMessage());
+                    }
+                }
+                Notify.show(text);
+            });
+        }, "hiker-cloud-export").start();
     }
 
     private static void copyCommand(Activity activity, String id, String title) {

@@ -33,6 +33,9 @@ public final class HikerClipboardWatcher {
 
     private static long lastCheckAt;
     private static boolean prompting;
+    /** 取云剪贴板要联网，放单线程里做，别把 UI 线程卡住。 */
+    private static final java.util.concurrent.ExecutorService CLOUD =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
 
     private HikerClipboardWatcher() {
     }
@@ -56,6 +59,42 @@ public final class HikerClipboardWatcher {
             if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
             if (!Setting.isHikerSitesEnabled()) return;
             String text = clipboard(activity);
+            // 云剪贴板口令（云6oooole/xxxxxx/…）：先联网换回原文，再走同一套识别。
+            // 这道判断必须放在 clipboardRuleTitle 之前——口令本身不是规则文本，直接认会一律认不出。
+            if (HikerCloudPaste.canParse(text)) {
+                resolveCloud(activity, text);
+                return;
+            }
+            prompt(activity, text);
+        } catch (Throwable e) {
+            prompting = false;
+            SpiderDebug.log(TAG, "clipboard check failed: %s", e.getMessage());
+        }
+    }
+
+    /** 云剪贴板口令要联网，取回原文后再回到主线程按普通口令处理。 */
+    private static void resolveCloud(Activity activity, String code) {
+        SpiderDebug.log(TAG, "clipboard 云剪贴板口令 len=%d", code.length());
+        CLOUD.execute(() -> {
+            String content = HikerCloudPaste.fetch(code);
+            if (TextUtils.isEmpty(content)) {
+                SpiderDebug.log(TAG, "clipboard 云剪贴板没有取到内容");
+                return;
+            }
+            activity.runOnUiThread(() -> {
+                if (activity.isFinishing() || activity.isDestroyed()) return;
+                try {
+                    prompt(activity, content);
+                } catch (Throwable e) {
+                    prompting = false;
+                    SpiderDebug.log(TAG, "clipboard 云剪贴板提示失败: %s", e.getMessage());
+                }
+            });
+        });
+    }
+
+    private static void prompt(Activity activity, String text) {
+        try {
             String title = HikerSiteStore.clipboardRuleTitle(text);
             SpiderDebug.log(TAG, "clipboard check len=%d title=%s", text.length(), title);
             if (TextUtils.isEmpty(title)) return;

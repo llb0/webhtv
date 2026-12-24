@@ -386,20 +386,20 @@ public class HikerPageSession {
         }
         // 详情页上的每一条就是这一集：地址本身已经是末层（@lazyRule 已在上文跑过，播放列表文本、
         // `url;header` 这种写法都由 playerContent 统一处理），直接交给播放器。
-        if ("detail".equals(page.kind)) return play(url, item.getTitle(), index);
+        if ("detail".equals(page.kind)) return play(url, HikerSpider.stripHtml(item.getTitle()), index);
         // 列表页反过来永远不是「播这一条」：海阔的列表点击只会进下一层（目录 / 详情），
         // 只有图集 pics://、磁力 magnet: 和本身就是视频直链的条目才当场打开。
         // 之前这里用「地址里同时有 $ 和 http 就当播放列表」的粗判据，把
         // `hiker://empty?vod_id=…&p=https%3A%2F%2F…@rule=js:$.require(…).detail()` 这种海报卡
         // （p= 带 http、脚本里带 $）判成了播放，表现就是「大部分海报点不进详情、只弹一句没有可播地址」。
-        if (isDirectMedia(url)) return play(url, item.getTitle(), index);
+        if (isDirectMedia(url)) return play(url, HikerSpider.stripHtml(item.getTitle()), index);
         // 自带详情脚本 / 规则配了详情层 / 普通网页地址：进详情。
         if (url.contains("@rule=") || !TextUtils.isEmpty(page.rule.getDetail_find_rule()) || url.startsWith("http")) {
             return openDetail(url, item.getTitle(), item.getExtra(), item);
         }
         // 没有详情层可用、地址又是播放列表文本（`第1集$http…`）：这份列表本身就是这一页的内容，
         // 只能当场交给播放器。
-        if (url.contains("$") && url.contains("http")) return play(url, item.getTitle(), index);
+        if (url.contains("$") && url.contains("http")) return play(url, HikerSpider.stripHtml(item.getTitle()), index);
         return error("这条地址无法识别");
     }
 

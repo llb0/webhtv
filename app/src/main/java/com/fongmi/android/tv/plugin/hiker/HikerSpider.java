@@ -3,6 +3,7 @@ package com.fongmi.android.tv.plugin.hiker;
 import android.text.TextUtils;
 
 import com.fongmi.hiker.engine.HikerEngine;
+import com.fongmi.hiker.engine.HikerImageHeaders;
 import com.fongmi.hiker.engine.PlayListParser;
 import com.fongmi.hiker.ui.home.model.ArticleList;
 import com.fongmi.hiker.ui.home.model.ArticleListRule;
@@ -849,15 +850,57 @@ public class HikerSpider extends Spider {
      * 图片地址尾部可能挂着 hiker 的请求头后缀：{@code …/a.jpg@Referer=}、{@code …/a.jpg@Referer=http://x/}、
      * {@code …/a.jpg@User-Agent=…}。
      *
-     * <p>这是规则 {@code parseRule} 里 {@code ref: '@Referer='} 的产物，海阔取图时会剥掉它再按值补 Referer。
-     * 宿主不剥就等于拿 `a.jpg@Referer=` 这么一个不存在的路径去请求，封面必然空白（岛这个站点就是这样）。
-     * 值非空时是站点要 Referer，实际请求头由图片加载那一侧按站点 host 补（{@code refererOf}）。
+     * <p>这是规则 {@code parseRule} 里 {@code ref: '@Referer='} 的产物，海阔取图时会剥掉它再按值补 Referer
+     * （{@code GlideUtil.getGlideUrl}）。
+     * 宿主不剥就等于拿 {@code a.jpg@Referer=} 这么一个不存在的路径去请求，封面必然空白（岛这个站点就是这样）。
+     * 剥掉之后头信息不能丢：值登记进 {@link HikerImageHeaders}，由真正发请求的两条路径
+     * （原生 {@code ImgUtil}、视图 {@code HikerViewActivity.fetch}）查回来。
      */
     static String cleanPicUrl(String pic) {
         if (TextUtils.isEmpty(pic)) return "";
         String p = pic.trim();
         int cut = picHeaderIndex(p);
-        return cut > 0 ? p.substring(0, cut).trim() : p;
+        if (cut <= 0) {
+            rememberGiteeReferer(p);
+            return p;
+        }
+        String clean = p.substring(0, cut).trim();
+        String referer = picHeaderValue(p, cut, "@Referer=");
+        if (referer == null) referer = picHeaderValue(p, cut, "@referer=");
+        if (referer != null) HikerImageHeaders.rememberReferer(clean, referer);
+        String ua = picHeaderValue(p, cut, "@User-Agent=");
+        if (ua == null) ua = picHeaderValue(p, cut, "@user-agent=");
+        if (ua != null) HikerImageHeaders.rememberUserAgent(clean, ua);
+        if (referer == null) rememberGiteeReferer(clean);
+        return clean;
+    }
+
+    /**
+     * 海阔 {@code GlideUtil.getGlideUrl}：地址含 {@code gitee.com} 又没有 {@code @Referer=} 时，
+     * 自动补 {@code Referer: https://gitee.com}（gitee 图床外链必须带它）。
+     */
+    private static void rememberGiteeReferer(String url) {
+        if (!TextUtils.isEmpty(url) && url.contains("gitee.com") && HikerImageHeaders.referer(url) == null) {
+            HikerImageHeaders.rememberReferer(url, "https://gitee.com");
+        }
+    }
+
+    /**
+     * 取某个头后缀的值：截到下一个已知后缀之前。
+     *
+     * <p>没有该后缀返回 {@code null}，有后缀但值为空返回空串——这两者海阔的处理不同
+     * （{@code @Referer=} 空值等于「不发 Referer 头」）。
+     */
+    private static String picHeaderValue(String p, int from, String marker) {
+        int start = p.indexOf(marker, from);
+        if (start < 0) return null;
+        start += marker.length();
+        int end = p.length();
+        for (String other : PIC_HEAD_MARKS) {
+            int i = p.indexOf(other, start);
+            if (i >= 0 && i < end) end = i;
+        }
+        return p.substring(start, end).trim();
     }
 
     /** 日志里只露地址开头：分类/线路的点击脚本动辄几百字符，整段打出来没法看。 */
@@ -867,11 +910,13 @@ public class HikerSpider extends Spider {
         return u.length() > 80 ? u.substring(0, 80) + "…(" + u.length() + ")" : u;
     }
 
+    /** 图片地址上可能出现的头后缀。大小写都列：规则写 {@code ref} 时大小写由规则决定。 */
+    private static final String[] PIC_HEAD_MARKS = {"@Referer=", "@referer=", "@User-Agent=", "@user-agent=", "@Cookie=", "@cookie="};
+
     /** 图片地址里第一个「@头名=」出现的位置；没有返回 -1。只认头后缀，不碰 URL 里的其它 @。 */
     private static int picHeaderIndex(String p) {
-        String[] marks = {"@Referer=", "@referer=", "@User-Agent=", "@user-agent=", "@Cookie=", "@cookie="};
         int best = -1;
-        for (String mark : marks) {
+        for (String mark : PIC_HEAD_MARKS) {
             int i = p.indexOf(mark);
             if (i >= 0 && (best < 0 || i < best)) best = i;
         }
@@ -1090,7 +1135,11 @@ public class HikerSpider extends Spider {
         String c = col == null ? "" : col.trim().toLowerCase();
         // 只认「纯控件」的 col_type。movie_* / banner 之类不在这里排除：直播盒子这类站点的剧集
         // 本身就是图片卡，按 col_type 一刀切会把整页剧集丢光。
-        if (c.startsWith("flex_button") || c.startsWith("scroll_button")
+        // scroll_button 也不能排：海阔详情页的线路、选集、排序全是 scroll_button（规则用 UI.chip 画），
+        // 排掉它等于把整页剧集丢光——「详情页只推 1 集、播放页没有选集」就是这么来的。
+        // 那些真控件（换线路/展开/收藏）由 isNonContentItem 按地址语义排（refreshPage、hiker://empty 占位），
+        // 收藏这类按钮规则自己写成 flex_button，仍在下面排除。
+        if (c.startsWith("flex_button")
                 || "button".equals(c) || "rich_text".equals(c) || "blank_block".equals(c)
                 || "input".equals(c) || "line".equals(c) || c.startsWith("line_")) return true;
         String u = url == null ? "" : url.trim().toLowerCase();
@@ -1480,7 +1529,10 @@ public class HikerSpider extends Spider {
             if (item == null) continue;
             String url = item.getUrl() == null ? "" : item.getUrl().trim();
             String type = item.getType() == null ? "" : item.getType().trim();
-            if (isDetailChrome(type, url) || isBlankUrl(url) || (hasText && isGridColType(type))) {
+            // 阅读目录里的 scroll_button 是「上一章/目录/换源」这类导航按钮，不是章节：
+            // isDetailChrome 为了详情页的选集已经不再按 scroll_button 一刀切，这里补回来。
+            boolean chrome = isDetailChrome(type, url) || type.toLowerCase().startsWith("scroll_button");
+            if (chrome || isBlankUrl(url) || (hasText && isGridColType(type))) {
                 dropped++;
                 continue;
             }

@@ -26,6 +26,7 @@ import androidx.fragment.app.FragmentActivity;
 import com.fongmi.android.tv.ui.activity.VideoActivity;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.Sniffer;
+import com.fongmi.hiker.engine.HikerImageHeaders;
 import com.github.catvod.crawler.SpiderDebug;
 
 import org.json.JSONObject;
@@ -94,10 +95,12 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
         String api = getIntent().getStringExtra(EXTRA_API);
         String name = getIntent().getStringExtra(EXTRA_NAME);
         setTitle(TextUtils.isEmpty(name) ? getString(com.fongmi.android.tv.R.string.hiker_view_title) : name);
-        applyWindowTheme();
         session = HikerPageSession.attach(siteKey, api);
         ruleUa = ruleUa();
         setContentView(build());
+        // 必须在 setContentView 之后：system bar 的外观挂在 decorView 上，
+        // 先设 insets 外观、再 setContentView，decor 重建会把外观丢掉（浅色模式下就是白底白图标）。
+        applyWindowTheme();
         setupWeb();
         // Android 13 起，清单里开了 enableOnBackInvokedCallback 的 Activity 走 OnBackInvokedDispatcher，
         // 系统的返回手势/返回键不再调 onBackPressed。只写在 onBackPressed 里的话，这台机器上
@@ -132,6 +135,8 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
             android.view.Window window = getWindow();
             boolean night = isNightMode();
             int barColor = Color.parseColor(night ? "#0F1115" : "#FFFFFF");
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS);
             window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(barColor));
             window.setStatusBarColor(barColor);
             window.setNavigationBarColor(barColor);
@@ -303,6 +308,11 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
     /**
      * 代取图片：补规则 UA 与 Referer。
      *
+     * <p>Referer 按海阔 {@code GlideUtil.getGlideUrl} 的语义来：规则在图片地址后缀里写
+     * {@code @Referer=<值>} 就发这个值，写成 {@code @Referer=}（空）就<b>不发 Referer 头</b>。
+     * 以前这里按图片自身 host 自造一个 Referer，把「明确要求空 Referer」的站点（岛那类图床）
+     * 全挡了——它们只放行无 Referer 的请求。
+     *
      * @param mimeOut 出参，回填服务端给的 Content-Type（已去掉 charset 后缀、转小写）
      */
     private byte[] fetch(String url, String[] mimeOut) {
@@ -316,7 +326,10 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
             if ("User-Agent".equalsIgnoreCase(key)) continue;
             builder.header(key, value);
         }
-        if (TextUtils.isEmpty(mediaHeaders.get("Referer"))) builder.header("Referer", refererOf(url));
+        if (TextUtils.isEmpty(mediaHeaders.get("Referer"))) {
+            String referer = HikerImageHeaders.referer(url);
+            if (!TextUtils.isEmpty(referer)) builder.header("Referer", referer);
+        }
         Request request = builder.build();
         try (Response response = HTTP.newCall(request).execute()) {
             if (mimeOut != null && mimeOut.length > 0) {
@@ -330,15 +343,6 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "hikerView 图片取不到 url=%s err=%s", url, e.toString());
             return null;
-        }
-    }
-
-    private static String refererOf(String url) {
-        try {
-            Uri uri = Uri.parse(url);
-            return uri.getScheme() + "://" + uri.getHost() + "/";
-        } catch (Throwable e) {
-            return "";
         }
     }
 
@@ -499,6 +503,14 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
     @Override
     public void onExit() {
         runOnUiThread(this::finish);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // 用户可能在系统设置里切了深浅色、或从播放器回来时宿主重设过系统栏：
+        // 每次回到前台都按当前配置重新对齐一次，别让状态栏图标和底色打架。
+        applyWindowTheme();
     }
 
     @Override

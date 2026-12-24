@@ -3964,6 +3964,494 @@ public class JSEngine {
         return ui.runAction(url);
     }
 
+    // ================= 海阔 JSEngine 暴露给 JS、宿主原先缺的方法 =================
+    // 下面这些在海阔 8.83 的 JSEngine 里都带 @JSAnnotation，也就是规则脚本能直接调到。
+    // Java 侧内部不调用它们，不代表 JS 不调用，缺一个规则就报 ReferenceError、整段脚本失败。
+
+    /** 海阔 {@code CookieJarUtil.getCookie(url)}：取该地址已存的 cookie 串。 */
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String getCookie(@Parameter("o") Object o) {
+        Object v = argsNativeObjectAdjust(o);
+        if (!(v instanceof String)) return "";
+        return cookieHeader((String) v);
+    }
+
+    /** 海阔 {@code HtmlParser.joinUrl(parent, child)}：相对地址拼绝对地址。 */
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String joinUrl(@Parameter("o1") Object o1, @Parameter("o2") Object o2) {
+        Object a = argsNativeObjectAdjust(o1);
+        Object b = argsNativeObjectAdjust(o2);
+        if (!(a instanceof String) || !(b instanceof String)) return "";
+        return CommonParser.joinUrl((String) a, (String) b);
+    }
+
+    /**
+     * 海阔 {@code toCorrectJSONString}：把「格式不太规范」的 JSON 串规整成标准 JSON。
+     *
+     * <p>海阔的做法是交给 fastjson2 解析一遍再序列化；宿主同一套语义（解析失败给 {@code "null"}，
+     * 空串给空串），用的是仓库里现有的 fastjson。
+     */
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String toCorrectJSONString(@Parameter("o") Object o) {
+        Object v = argsNativeObjectAdjust(o);
+        if (v == null) return "null";
+        String text;
+        try {
+            text = tryGetString(v);
+        } catch (Throwable e) {
+            return "null";
+        }
+        if (text == null || text.isEmpty()) return "";
+        try {
+            JSONObject object = JSON.parseObject(text);
+            return object == null ? "null" : object.toJSONString();
+        } catch (Throwable e) {
+            return "null";
+        }
+    }
+
+    /** 海阔 {@code UrlDetector.isVideoOrMusic(url)}：地址是不是音视频直链，返回 {@code "true"/"false"}。 */
+    @JSAnnotation(returnType = ReturnType.BOOL)
+    public String isVideoOrMusic(@Parameter("u") Object u) {
+        Object v = argsNativeObjectAdjust(u);
+        if (v == null) return "false";
+        return String.valueOf(isMediaUrl(String.valueOf(v)));
+    }
+
+    /**
+     * 海阔 {@code JSFunction.isShorthand()}：判断传进来的是不是箭头/简写函数。
+     *
+     * <p>Rhino 的 {@code BaseFunction.isShorthand()} 在部分版本里没有，反射调用；拿不到就按 false，
+     * 不给规则抛异常。
+     */
+    @JSAnnotation(returnType = ReturnType.BOOL)
+    public String isShorthand(@Parameter("u") Object u) {
+        Object v = argsNativeObjectAdjust(u);
+        if (!(v instanceof BaseFunction)) return "false";
+        try {
+            java.lang.reflect.Method m = BaseFunction.class.getMethod("isShorthand");
+            Object r = m.invoke(v);
+            return String.valueOf(Boolean.TRUE.equals(r));
+        } catch (Throwable e) {
+            return "false";
+        }
+    }
+
+    /** 海阔 {@code fetchPC}：和 {@code fetch} 一样，只是没指定 UA 时按 PC UA 发。 */
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String fetchPC(@Parameter("url") String url, @Parameter("options") Object options, @Parameter("ruleKey") Object ruleKey) {
+        return fetch(url, withPcUa(options), ruleKey);
+    }
+
+    /** 海阔 {@code postPC}：POST 版 {@link #fetchPC}。 */
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String postPC(@Parameter("url") String url, @Parameter("options") Object options, @Parameter("ruleKey") Object ruleKey) {
+        return post(url, withPcUa(options), ruleKey);
+    }
+
+    /** 海阔内部别名：{@code _pdfh} 与 {@code pdfh} 同义（规则里两种写法都出现过）。 */
+    @JSAnnotation(returnType = ReturnType.STRING, alias = "_pdfh")
+    public String parseDomForHtmlAlias(@Parameter("o1") Object o1, @Parameter("o2") Object o2) {
+        return parseDomForHtml(o1, o2);
+    }
+
+    /** 海阔内部别名：{@code _pdfa} 与 {@code pdfa} 同义。 */
+    @JSAnnotation(returnType = ReturnType.JSON, alias = "_pdfa")
+    public String parseDomForArrayAlias(@Parameter("o1") Object o1, @Parameter("o2") Object o2) {
+        return parseDomForArray(o1, o2);
+    }
+
+    /** 海阔内部别名：{@code _pd} 与 {@code pd} 同义。 */
+    @JSAnnotation(returnType = ReturnType.STRING, alias = "_pd")
+    public String parseDomAlias(@Parameter("o1") Object o1, @Parameter("o2") Object o2, @Parameter("urlKey") Object urlKey) {
+        return parseDom(o1, o2, urlKey);
+    }
+
+    /**
+     * 海阔 {@code _pdfl}：列表规则 + 每条规则，先按列表选择器取元素，再对每个元素跑第二条规则。
+     * 后两个参数是「每条取地址用的规则」和保留位，宿主按同一语义只用到第三条规则。
+     */
+    @JSAnnotation(returnType = ReturnType.JSON, alias = "pdfl")
+    public String parseDomForListRule(@Parameter("o1") Object o1, @Parameter("o2") Object o2,
+                                      @Parameter("o3") Object o3, @Parameter("o4") Object o4,
+                                      @Parameter("o5") Object o5) {
+        Object html = argsNativeObjectAdjust(o1);
+        Object listRule = argsNativeObjectAdjust(o2);
+        Object htmlRule = argsNativeObjectAdjust(o3);
+        if (!(html instanceof String) || !(listRule instanceof String)) return "";
+        String inner = htmlRule instanceof String && !((String) htmlRule).isEmpty()
+                ? (String) htmlRule : "Text";
+        return JSON.toJSONString(CommonParser.parseDomForHtmlList((String) html, (String) listRule, inner));
+    }
+
+    /**
+     * 海阔 {@code getMyUrl(url)}：返回一段预先定义 {@code MY_URL / MY_HOME} 的脚本片段。
+     * 规则把它拼到自己的代码前面用，等于宿主替它算好这两个变量。
+     */
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String getMyUrl(@Parameter("u") Object u) {
+        Object v = argsNativeObjectAdjust(u);
+        String url = v == null ? "" : String.valueOf(v);
+        return "var MY_URL = '" + escapeJsSingleQuote(url) + "';\n"
+                + "var MY_HOME = '" + escapeJsSingleQuote(homeOf(url)) + "';\n";
+    }
+
+    /**
+     * 海阔 {@code clearVarByRule(ruleTitle)}：清掉某条规则写过的那批变量（键前缀 {@code 规则名@}）。
+     * 规则靠它做「换分类/换线路时重置状态」。
+     */
+    @JSAnnotation(returnType = ReturnType.VOID)
+    public void clearVarByRule(@Parameter("ruleTitle") Object o) {
+        Object v = argsNativeObjectAdjust(o);
+        String rule = v == null ? "" : String.valueOf(v).trim();
+        if (rule.isEmpty()) return;
+        String prefix = rule + "@";
+        synchronized (varMap) {
+            java.util.Iterator<String> it = varMap.keySet().iterator();
+            while (it.hasNext()) {
+                String key = it.next();
+                if (key != null && key.startsWith(prefix)) it.remove();
+            }
+        }
+        HikerLog.d("clearVarByRule prefix=%s 剩余=%d", prefix, varMap.size());
+    }
+
+    /**
+     * 海阔 {@code cacheCode0(code)}：海阔把它发成 EventBus 事件，用来预编译/缓存页面脚本。
+     * 宿主的脚本执行不走那条事件总线，这里不需要动作；方法保留是为了规则调用不抛 ReferenceError。
+     */
+    @JSAnnotation(returnType = ReturnType.VOID)
+    public void cacheCode0(@Parameter("code") Object o) {
+        HikerLog.d("cacheCode0 忽略（宿主无脚本缓存事件总线，语义上等于无操作）");
+    }
+
+    /**
+     * 海阔 {@code evalLazyRule(rule, url, key)}：在「某条规则」的上下文里执行点击脚本。
+     * 宿主内部本来就有这条路径（{@code evalJS(js, input, rule)}），这里只是把它暴露给 JS。
+     */
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String evalLazyRule(@Parameter("o") Object rule, @Parameter("url") Object url, @Parameter("key") Object key) {
+        Object r = argsNativeObjectAdjust(rule);
+        Object u = argsNativeObjectAdjust(url);
+        if (!(u instanceof String) || ((String) u).isEmpty()) return "";
+        try {
+            return evalJS((String) u, "", r instanceof ArticleListRule ? (ArticleListRule) r : null);
+        } catch (Throwable e) {
+            HikerLog.w("evalLazyRule 执行失败：%s", describeError(e));
+            return "";
+        }
+    }
+
+    /** 海阔 {@code loadJavaInstance(className)}：按类名反射造对象交给规则。 */
+    @JSAnnotation(returnType = ReturnType.OBJECT)
+    public Object loadJavaInstance(@Parameter("className") Object o) {
+        Object v = argsNativeObjectAdjust(o);
+        if (!(v instanceof String) || ((String) v).isEmpty()) return null;
+        try {
+            return Class.forName((String) v).newInstance();
+        } catch (Throwable e) {
+            HikerLog.w("loadJavaInstance 失败 class=%s err=%s", v, e.toString());
+            return null;
+        }
+    }
+
+    /** 海阔 {@code clearModuleCache()}：清掉 require 的模块表，下一次 require 重新取。 */
+    @JSAnnotation(returnType = ReturnType.VOID)
+    public void clearModuleCache() {
+        try {
+            synchronized (ruleJsonMap) {
+                int before = ruleJsonMap.size();
+                ruleJsonMap.clear();
+                HikerLog.d("clearModuleCache 清空内存模块表 %d 条", before);
+            }
+        } catch (Throwable e) {
+            HikerLog.w("clearModuleCache 失败：%s", e.toString());
+        }
+    }
+
+    /** 海阔 {@code clearSchedulePool(activity)}：清掉 {@code registerTask} 排下的定时任务。 */
+    @JSAnnotation(returnType = ReturnType.VOID)
+    public void clearSchedulePool(@Parameter("activity") Object o) {
+        java.util.concurrent.ScheduledExecutorService pool = taskPool;
+        if (pool == null) return;
+        taskPool = null;
+        try {
+            pool.shutdownNow();
+            HikerLog.d("clearSchedulePool 已清空定时任务");
+        } catch (Throwable e) {
+            HikerLog.w("clearSchedulePool 失败：%s", e.toString());
+        }
+    }
+
+    /** 海阔 {@code backToHome()}：回到规则首页。 */
+    @JSAnnotation(returnType = ReturnType.VOID)
+    public void backToHome() {
+        runAction("hiker://home");
+    }
+
+    /** 海阔 {@code createQRCodeToFile(text)}：生成二维码图并返回 {@code file://} 路径。 */
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String createQRCodeToFile(@Parameter("text") Object o) {
+        String text = getString(argsNativeObjectAdjust(o));
+        if (StringUtil.isEmpty(text) || "null".equals(text)) return "toast://二维码内容不能为空";
+        HikerHost.FileBridge bridge = HikerHost.files();
+        if (bridge == null) {
+            HikerLog.w("createQRCodeToFile：宿主没有注册文件桥");
+            return "toast://生成二维码失败";
+        }
+        return bridge.qrCodeToFile(text);
+    }
+
+    /** 海阔 {@code shareDirectory(p, p2)}：把目录打包成 zip 交给系统分享；p2 为空时用「目录名.hk合集.zip」。 */
+    @JSAnnotation(returnType = ReturnType.VOID)
+    public void shareDirectory(@Parameter("p") Object p, @Parameter("p2") Object p2) {
+        String path = getString(argsNativeObjectAdjust(p));
+        String name = getString(argsNativeObjectAdjust(p2));
+        if (StringUtil.isEmpty(path)) {
+            runAction("toast://文件夹路径不能为空");
+            return;
+        }
+        HikerHost.FileBridge bridge = HikerHost.files();
+        if (bridge == null) {
+            HikerLog.w("shareDirectory：宿主没有注册文件桥");
+            return;
+        }
+        bridge.shareDirectory(path, name);
+    }
+
+    /** 海阔 {@code getEpubChapters(path)}：epub 章节列表（title/url/index）。 */
+    @JSAnnotation(returnType = ReturnType.JSON)
+    public String getEpubChapters(@Parameter("path") Object o) {
+        String path = getString(argsNativeObjectAdjust(o));
+        HikerHost.FileBridge bridge = HikerHost.files();
+        if (bridge == null || StringUtil.isEmpty(path)) {
+            HikerLog.w("getEpubChapters：缺文件桥或路径为空");
+            return "[]";
+        }
+        String json = bridge.epubChapters(path);
+        return StringUtil.isEmpty(json) ? "[]" : json;
+    }
+
+    /** 海阔 {@code getEpubContent0(path, url)}：取一章正文。 */
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String getEpubContent0(@Parameter("path") Object p, @Parameter("url") Object u) {
+        String path = getString(argsNativeObjectAdjust(p));
+        String chapter = getString(argsNativeObjectAdjust(u));
+        HikerHost.FileBridge bridge = HikerHost.files();
+        if (bridge == null || StringUtil.isEmpty(path)) {
+            HikerLog.w("getEpubContent0：缺文件桥或路径为空");
+            return "";
+        }
+        return bridge.epubContent(path, chapter);
+    }
+
+    /** 海阔 {@code getEpubMetadata(path)}：epub 元信息。 */
+    @JSAnnotation(returnType = ReturnType.JSON)
+    public String getEpubMetadata(@Parameter("path") Object o) {
+        String path = getString(argsNativeObjectAdjust(o));
+        HikerHost.FileBridge bridge = HikerHost.files();
+        if (bridge == null || StringUtil.isEmpty(path)) {
+            HikerLog.w("getEpubMetadata：缺文件桥或路径为空");
+            return "{}";
+        }
+        String json = bridge.epubMetadata(path);
+        return StringUtil.isEmpty(json) ? "{}" : json;
+    }
+
+    /**
+     * 海阔 {@code copyFiles(p, p2, dirKey)}：把 {@code dirKey/p} 复制到 {@code p2}，返回复制的文件数。
+     *
+     * <p>按 hiker 的语义：{@code dirKey} 是源所在的根目录（hiker 里是 {@code hiker://files}、
+     * 缓存目录这类 key），源可以是文件也可以是目录；目标是文件或目录，写目录时把源的名字接在后面。
+     */
+    @JSAnnotation(returnType = ReturnType.Num)
+    public String copyFiles(@Parameter("p") Object p, @Parameter("p2") Object p2, @Parameter("dirKey") Object dirKey) {
+        String from = getString(argsNativeObjectAdjust(p));
+        String to = getString(argsNativeObjectAdjust(p2));
+        String root = getString(argsNativeObjectAdjust(dirKey));
+        if (StringUtil.isEmpty(from) || StringUtil.isEmpty(to) || StringUtil.isEmpty(root)) {
+            HikerLog.w("copyFiles：文件路径不能为空");
+            return "0";
+        }
+        try {
+            File source = new File(HikerFiles.path(root), from);
+            if (!source.exists()) {
+                HikerLog.w("copyFiles 源不存在 %s", source.getAbsolutePath());
+                return "0";
+            }
+            File target = new File(HikerFiles.path(to));
+            if (source.isFile()) {
+                File dest = (to.endsWith("/") || target.isDirectory())
+                        ? new File(target, source.getName()) : target;
+                return copyFile(source, dest) ? "1" : "0";
+            }
+            File dest = new File(target, source.getName());
+            return String.valueOf(copyDir(source, dest));
+        } catch (Throwable e) {
+            HikerLog.w("copyFiles 失败：%s", e.toString());
+            return "0";
+        }
+    }
+
+    private static boolean copyFile(File source, File target) throws Exception {
+        File parent = target.getParentFile();
+        if (parent != null && !parent.exists()) parent.mkdirs();
+        try (java.io.InputStream in = new java.io.FileInputStream(source);
+             java.io.OutputStream out = new java.io.FileOutputStream(target)) {
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = in.read(buffer)) > 0) out.write(buffer, 0, read);
+        }
+        return target.exists() && target.length() == source.length();
+    }
+
+    private static int copyDir(File source, File target) {
+        File[] children = source.listFiles();
+        if (children == null) return 0;
+        int count = 0;
+        for (File child : children) {
+            try {
+                if (child.isDirectory()) {
+                    count += copyDir(child, new File(target, child.getName()));
+                } else if (copyFile(child, new File(target, child.getName()))) {
+                    count++;
+                }
+            } catch (Throwable e) {
+                HikerLog.w("copyFiles 复制 %s 失败：%s", child.getName(), e.toString());
+            }
+        }
+        return count;
+    }
+
+    /**
+     * 海阔 {@code checkPrivacyPassword(pwd)}：宿主没有「隐私密码」这一层设置，
+     * 只有海阔那个万能串成立，其余一律不通过。
+     */
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String checkPrivacyPassword(@Parameter("pwd") Object o) {
+        Object v = argsNativeObjectAdjust(o);
+        return String.valueOf(v != null && "88888888088888888".equals(String.valueOf(v)));
+    }
+
+    /** 海阔 {@code getPrivacyPasswordLen()}：宿主没设隐私密码，长度恒为 0。 */
+    @JSAnnotation(returnType = ReturnType.Num)
+    public String getPrivacyPasswordLen() {
+        return "0";
+    }
+
+    /** 海阔 {@code getCurrentActivity()}：宿主不给规则塞 Activity 引用，返回 null。 */
+    @JSAnnotation(returnType = ReturnType.OBJECT)
+    public Object getCurrentActivity(@Parameter("o") Object o) {
+        return null;
+    }
+
+    /** 海阔 {@code onDestroy()}：宿主由页面生命周期统一回收，规则调用时无动作。 */
+    @JSAnnotation(returnType = ReturnType.VOID)
+    public void onDestroy() {
+    }
+
+    /**
+     * 海阔 {@code convertArticleLists(json)}：把条目 JSON 数组转成条目对象列表。
+     * 用的是宿主 {@link #setResult} 同一条转换路径（字段映射一致）。
+     */
+    @JSAnnotation(returnType = ReturnType.JSON)
+    public String convertArticleLists(@Parameter("o") Object o) {
+        Object v = argsNativeObjectAdjust(o);
+        String text;
+        try {
+            text = v == null ? "" : tryGetString(v);
+        } catch (Throwable e) {
+            return "[]";
+        }
+        if (StringUtil.isEmpty(text)) return "[]";
+        JSONArray out = new JSONArray();
+        try {
+            JSONArray array = JSON.parseArray(text);
+            if (array == null) return "[]";
+            for (int i = 0; i < array.size(); i++) {
+                JSONObject json = array.getJSONObject(i);
+                if (json == null) continue;
+                out.add(JSON.toJSON(convertToArticleList(json)));
+            }
+        } catch (Throwable e) {
+            HikerLog.w("convertArticleLists 解析失败：%s", e.toString());
+            return "[]";
+        }
+        return out.toJSONString();
+    }
+
+    /** 给 options 补 PC UA：已显式写 UA 的不覆盖（对齐海阔 generateRequestOptions(options, true)）。 */
+    private Object withPcUa(Object options) {
+        try {
+            JSONObject object;
+            if (options instanceof JSONObject) {
+                object = (JSONObject) options;
+            } else if (options instanceof String && !((String) options).isEmpty()) {
+                object = JSON.parseObject((String) options);
+            } else {
+                object = new JSONObject();
+            }
+            if (object == null) object = new JSONObject();
+            JSONObject headers = object.getJSONObject("headers");
+            if (headers == null) headers = new JSONObject();
+            boolean hasUa = false;
+            for (String key : headers.keySet()) {
+                if ("user-agent".equalsIgnoreCase(key)) {
+                    hasUa = true;
+                    break;
+                }
+            }
+            if (!hasUa) headers.put("User-Agent", UAEnum.PC.getContent());
+            object.put("headers", headers);
+            return object;
+        } catch (Throwable e) {
+            return options;
+        }
+    }
+
+    /** 音视频直链判断：与海阔 UrlDetector 的扩展名集合一致（大小写都认）。 */
+    private static boolean isMediaUrl(String url) {
+        if (StringUtil.isEmpty(url)) return false;
+        String lower = url.toLowerCase();
+        int q = lower.indexOf('?');
+        String path = q > 0 ? lower.substring(0, q) : lower;
+        for (String ext : MEDIA_EXTENSIONS) {
+            if (path.endsWith(ext)) return true;
+        }
+        return false;
+    }
+
+    private static String homeOf(String url) {
+        if (StringUtil.isEmpty(url)) return "";
+        try {
+            int scheme = url.indexOf("://");
+            if (scheme < 0) return "";
+            int start = scheme + 3;
+            int end = url.length();
+            for (int i = start; i < url.length(); i++) {
+                char c = url.charAt(i);
+                if (c == '/' || c == '?' || c == '#') {
+                    end = i;
+                    break;
+                }
+            }
+            return url.substring(0, end) + "/";
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
+    private static String escapeJsSingleQuote(String text) {
+        if (text == null) return "";
+        return text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\r", "");
+    }
+
+    private static final String[] MEDIA_EXTENSIONS = {
+            ".mp4", ".m3u8", ".mkv", ".mov", ".avi", ".flv", ".wmv", ".ts", ".3gp", ".webm", ".m4v",
+            ".mp3", ".m4a", ".flac", ".wav", ".ogg", ".aac", ".wma",
+            ".mp4.jp", ".mp4.png"
+    };
+
     public enum ReturnType {
         VOID, STRING, JSON, BOOL, Num, OBJECT
     }

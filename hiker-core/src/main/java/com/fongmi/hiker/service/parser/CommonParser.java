@@ -354,7 +354,8 @@ public class CommonParser {
         }
     }
 
-    private static String joinUrl(String parent, String child) {
+    /** 相对地址拼绝对地址（海阔 {@code HtmlParser.joinUrl} 同义）；JS 侧 {@code joinUrl} 用它。 */
+    public static String joinUrl(String parent, String child) {
         if (StringUtil.isEmpty(parent)) {
             return child;
         }

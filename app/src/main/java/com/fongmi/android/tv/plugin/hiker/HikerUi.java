@@ -39,6 +39,9 @@ public final class HikerUi implements HikerHost.UiBridge {
 
     public static void install() {
         HikerHost.setUiBridge(new HikerUi());
+        // 文件类 API（createQRCodeToFile / shareDirectory / getEpub*）要位图、系统分享、epub 解包，
+        // 只能在 app 侧实现，跟界面桥一起注册。
+        HikerHost.setFileBridge(new HikerFileBridge());
     }
 
     private static Activity activity() {

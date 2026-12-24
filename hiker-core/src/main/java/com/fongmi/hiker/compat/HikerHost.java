@@ -127,6 +127,40 @@ public final class HikerHost {
         String base();
     }
 
+    /**
+     * 文件类 JS API 的宿主能力：{@code createQRCodeToFile}、{@code shareDirectory}、{@code getEpub*}。
+     *
+     * <p>这几件事都要 Android 侧的位图编码、系统分享、epub 解包，hiker-core 里没有这些，
+     * 所以按手册语义在宿主实现，引擎只做参数转换。返回值约定与海阔一致：
+     * 成功给结果（路径/JSON/正文），失败给 {@code toast://} 说明。
+     */
+    public interface FileBridge {
+        /** 手册 createQRCodeToFile(text)：生成二维码图片，返回 {@code file://} 绝对路径。 */
+        String qrCodeToFile(String text);
+
+        /** 手册 shareDirectory(path, name)：把目录打包成 zip 并交给系统分享。 */
+        void shareDirectory(String path, String name);
+
+        /** 手册 getEpubChapters(path)：章节列表 JSON（字段对齐 BookChapter：title/url/index）。 */
+        String epubChapters(String path);
+
+        /** 手册 getEpubContent0(path, chapter)：章节正文。 */
+        String epubContent(String path, String chapter);
+
+        /** 手册 getEpubMetadata(path)：元信息 JSON。 */
+        String epubMetadata(String path);
+    }
+
+    private static volatile FileBridge files;
+
+    public static void setFileBridge(FileBridge bridge) {
+        files = bridge;
+    }
+
+    public static FileBridge files() {
+        return files;
+    }
+
     private static volatile WebBridge web;
     private static volatile ProxyBridge proxy;
 

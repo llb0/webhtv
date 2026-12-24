@@ -25,6 +25,7 @@ import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.impl.CustomTarget;
+import com.fongmi.hiker.engine.HikerImageHeaders;
 import com.github.catvod.utils.Json;
 import com.google.common.net.HttpHeaders;
 
@@ -166,6 +167,14 @@ public class ImgUtil {
         if (url.contains("@User-Agent=")) builder.addHeader(HttpHeaders.USER_AGENT, param = url.split("@User-Agent=")[1].split("@")[0]);
         int directive = ImageHeaderPolicy.firstDirective(url);
         url = directive < 0 ? url : url.substring(0, directive);
+        // 海阔规则图的请求头：hiker 侧剥掉地址后缀时把「这张图要什么 Referer」登记在 HikerImageHeaders。
+        // 登记为空串表示规则明确写 `@Referer=`（要的就是不带 Referer），也必须算作「已有决定」，
+        // 不能被后面豆瓣兜底顶掉。别的站点/插件不在表里，这里查不到就等于没这回事。
+        String hikerReferer = HikerImageHeaders.referer(url);
+        if (hikerReferer != null) {
+            if (!TextUtils.isEmpty(hikerReferer)) builder.addHeader(HttpHeaders.REFERER, hikerReferer);
+            hasReferer = true;
+        }
         String referer = ImageHeaderPolicy.doubanImageReferer(url, hasReferer);
         if (!TextUtils.isEmpty(referer)) builder.addHeader(HttpHeaders.REFERER, referer);
         return TextUtils.isEmpty(url) ? null : new GlideUrl(url, builder.build());
