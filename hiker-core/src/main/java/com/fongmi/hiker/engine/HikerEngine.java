@@ -90,6 +90,17 @@ public final class HikerEngine {
         String html = localOnly ? "" : fetch(rule, target);
         boolean jsRule = StringUtil.isNotEmpty(findRule) && findRule.startsWith("js:");
         if (TextUtils.isEmpty(html) && !jsRule) return empty;
+        // 抓取失败（超时、被取消、站点无响应）时 fetch 按本体语义返回空串，脚本却照样会被执行：
+        // 页面里的 pdfa/pdfh 分段选择在中间节点取不到之后会对 null 调 select(String)，直接 NPE，
+        // 报错看起来像规则写错，真正原因只是没抓到页面。这里按「抓取失败」明确抛出，
+        // 让宿主提示站点的真实状态，而不是一串 NPE 噪音。
+        // localOnly（hiker://empty 这类本地页）不在此列：内容本来就由脚本自己取。
+        // 翻页（page>1）也不抛：抓不到就当这一页没有内容，交给上层按「到底」处理，
+        // 别把「已经翻完了」显示成解析失败。
+        if (TextUtils.isEmpty(html) && jsRule && !localOnly && rule.getPage() <= 1) {
+            HikerLog.e("%s 抓取失败（空页面），不再执行脚本解析 url=%s", type, target);
+            throw new IllegalStateException("页面抓取失败（超时或站点无响应）：" + target);
+        }
         HikerLog.d("%s html len=%d localOnly=%s url=%s", type, html.length(), String.valueOf(localOnly), target);
         HikerLog.d("%s start id=%s jsRule=%s page=%d paramsLen=%d htmlLen=%d", type, rule.getTitle(),
                 StringUtil.isEmpty(findRule) ? "" : findRule.substring(0, Math.min(24, findRule.length())),

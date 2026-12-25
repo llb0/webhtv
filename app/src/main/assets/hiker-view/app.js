@@ -563,6 +563,11 @@
             // 这一步必须排在「点一下翻一屏」前面：整块富文本带 extra.click 时，
             // 先滚屏就把链接吞掉了，展开永远点不动。
             var link = event.target.closest ? event.target.closest('a[href]') : null;
+            if (link) {
+                // 链接的跳转交给宿主（click 里带上 href 当地址处理），这里不能让浏览器按
+                // href 自己导航，否则遥控按 OK 时整页会被换掉，展开动作反而丢了。
+                event.preventDefault();
+            }
             if (!link && el.classList && el.classList.contains('rich-click')) {
                 // 富文本的「点一下翻一屏」：海阔本体就是这么处理的（extra.click），
                 // 不是把这一条当条目再点开一次。

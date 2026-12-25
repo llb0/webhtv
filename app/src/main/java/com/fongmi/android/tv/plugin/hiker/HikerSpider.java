@@ -955,10 +955,23 @@ public class HikerSpider extends Spider {
         return GRP_OTHER;
     }
 
-    /** 海阔判定「这个 chip 是选中项」的唯一依据：extra 里出现 backgroundColor。 */
+    /**
+     * 这个 chip 是不是当前选中项。
+     *
+     * <p>两条路：{@code UI.chip} 推出来的带 {@code extra.backgroundColor}；规则直接手写 layout 的
+     * 没有 extra，靠标题前缀表态 ——{@code ““””名称} 和 {@code ‘‘名称’’} 都是规则在说「我是选中项」
+     * （Av大聚合的站点行用前者、分类行用后者，「岛」的 dynamicClass 封装全都用前者）。
+     * 只认 backgroundColor 时，这些规则的选中项一律认不出来：分类栏靠「第一行」侥幸对上，
+     * 动态分类那些子类行则完全进不了筛选。
+     */
     private static boolean isChipSelected(ArticleList item) {
+        if (item == null) return false;
         String extra = item.getExtra();
-        return extra != null && extra.length() > 0 && extra.contains("backgroundColor");
+        if (extra != null && extra.length() > 0 && extra.contains("backgroundColor")) return true;
+        String title = item.getTitle();
+        if (TextUtils.isEmpty(title)) return false;
+        String t = title.trim();
+        return t.startsWith("“") || t.startsWith("‘");
     }
 
     /**
@@ -2285,7 +2298,12 @@ public class HikerSpider extends Spider {
         String url = item.getUrl() == null ? "" : item.getUrl().trim();
         if (isFoldClick(url) || isFilterClick(url) || isDeadAction(title)) return false;
         String extra = item.getExtra();
-        if (TextUtils.isEmpty(extra)) return false;
+        if (TextUtils.isEmpty(extra)) {
+            // 规则自己手写的行标签（「站点：」「分类：」）：它们就是 UI.tag 推的组名，
+            // 只是规则没走 UI.tag、没带 extra。以前这里直接 return false，
+            // 于是「站点：」被当成一个分类，「分类：」后面那串真分类反而进不了筛选。
+            return isRowLabelTitle(title);
+        }
         try {
             org.json.JSONObject ex = new org.json.JSONObject(extra);
             // 组名是 UI.tag 推出来的：不可点、地址置空、没有选中底色。
@@ -2302,6 +2320,33 @@ public class HikerSpider extends Spider {
     private boolean isFilterOption(ArticleList item) {
         if (item == null || isFilterTag(item)) return false;
         return isClickableControl(item) || isChipSelected(item);
+    }
+
+    /** 行标签的写法：短、以冒号结尾（「站点：」「分类：」「类型:」）。 */
+    private boolean isRowLabelTitle(String title) {
+        String t = cleanTitle(title);
+        if (TextUtils.isEmpty(t) || t.length() > 12) return false;
+        return t.endsWith("：") || t.endsWith(":");
+    }
+
+    /**
+     * 分类行：整行都是并列 chip，或者行首是一个行标签（「分类：」这种），标签之后才是 chip。
+     *
+     * <p>「站点：蕾丝 YTB 小蝌蚪」「分类：全部 吃瓜爆料 国产」在海阔里就是两行普通 chip，
+     * 标签是规则手写进行首的；组名夹在行**中间**才是真正的筛选组（「组名：选项…」），
+     * 那种行不能当分类行。
+     */
+    private boolean isClassRow(List<ArticleList> row) {
+        if (row == null || row.size() < 2) return false;
+        int tagAt = filterTagIndex(row);
+        return tagAt < 0 || tagAt == 0;
+    }
+
+    /** 行标签的文字（行首是组名时），用来分辨这一行是「站点」还是「分类」。 */
+    private String rowLabel(List<ArticleList> row) {
+        if (row == null || row.isEmpty()) return "";
+        if (!isGroupNameAt(row, 0)) return "";
+        return cleanTitle(row.get(0).getTitle());
     }
 
     /**
@@ -2497,39 +2542,69 @@ public class HikerSpider extends Spider {
     }
 
     /**
-     * 分类控件 → 宿主分类栏。
+     * 挑出要放进分类栏的那一行。
      *
-     * <p>只取**第一行合格的分类行**：海阔的页面是「先一行导航、后若干行筛选」，
-     * 屏幕上的分类栏也只能容一行。以前把所有 scroll_button 一股脑塞进来，
-     * 筛选组的组名和选项全被当成分类，分类栏就成了「电影/综艺/…/内地/香港/…/2026/…/最热」。
+     * <p>海阔的分类栏就是「带选中项的那一行」：选中态由脚本标（UI.chip 在 on 时补 backgroundColor），
+     * 宿主据此定位，比「第一行合格行」稳——筛选组、频道分组都可能排在它前面。
+     *
+     * <p>一页里可能有好几行都带选中项：「站点：蕾丝/YTB…」和「分类：全部/吃瓜…」。
+     * 站点的分类栏是**站点**，某个站点的分类只是它的子集，属于筛选，所以优先取「站点」这一行。
      */
-    private JSONArray cateClasses(List<ArticleList> items) throws Exception {
-        JSONArray result = new JSONArray();
+    private List<ArticleList> pickClassRow(List<ArticleList> items) {
         List<List<ArticleList>> rows = controlRows(items);
-        // 海阔的分类栏就是「带选中项的那一行」：选中态由脚本标（UI.chip 在 on 时补 backgroundColor），
-        // 宿主据此定位，比「第一行合格行」稳——筛选组、频道分组都可能排在它前面。
         List<ArticleList> pick = null;
+        List<ArticleList> named = null;
+        List<ArticleList> other = null;
         for (List<ArticleList> row : rows) {
             // 分类是一行并列的 chips；单独的「展开/筛选」按钮也长这样（展开态还带选中底色），
             // 被当成分类行就会把分类栏换成一个「筛选」。单元素行不算分类行。
-            if (!isNavRow(row) || row.size() < 2) continue;
+            if (!isClassRow(row)) continue;
             boolean selected = false;
             for (ArticleList item : row) if (isChipSelected(item)) selected = true;
-            if (selected) { pick = row; break; }
+            if (!selected) continue;
+            String label = rowLabel(row);
+            // 站点 > 分类 > 其它：一页里「站点：…」「分类：…」都带选中项时，分类栏放站点，
+            // 分类是这个站点下的子集，归筛选条。
+            if (label.contains("站点")) {
+                pick = row;
+                break;
+            }
+            if (label.contains("分类")) {
+                if (named == null) named = row;
+            } else if (other == null) {
+                other = row;
+            }
         }
+        if (pick == null) pick = named;
+        if (pick == null) pick = other;
         if (pick == null) {
             // 整站只有一个分类的站点：分类栏是单元素行，不能只按「两项以上」判。
             // 这里排除「展开/收起/筛选」这类动作按钮（它们是 UI.chip 推出来的，长得一模一样）。
             for (List<ArticleList> row : rows) {
-                if (!isNavRow(row) || row.isEmpty()) continue;
+                if (!isClassRow(row) || row.isEmpty()) continue;
                 String only = chipName(row.get(0).getTitle());
                 if (only.contains("展开") || only.contains("收起") || only.contains("筛选")) continue;
                 pick = row;
                 break;
             }
         }
+        return pick;
+    }
+
+    /** 这一行是不是分类栏那一行（按行首元素认，两次 controlRows 出来的元素是同一批对象）。 */
+    private boolean isSameRow(List<ArticleList> row, List<ArticleList> other) {
+        if (row == null || other == null || row.isEmpty() || other.isEmpty()) return false;
+        return row.get(0) == other.get(0);
+    }
+
+    private JSONArray cateClasses(List<ArticleList> items) throws Exception {
+        JSONArray result = new JSONArray();
+        List<ArticleList> pick = pickClassRow(items);
         if (pick == null) return result;
-        for (ArticleList item : pick) {
+        for (int i = 0; i < pick.size(); i++) {
+            ArticleList item = pick.get(i);
+            // 行首的「分类：」「站点：」是这一行的标题，不是可选项：收进分类栏就是一个点了没反应的死分类。
+            if (isGroupNameAt(pick, i)) continue;
             String url = item.getUrl() == null ? "" : item.getUrl().trim();
             if (isFoldClick(url) || isFilterClick(url)) continue;
             // 规则用 UI.button 推出来的「♡收藏」也是不可点的 chip 形状，会混进分类栏；
@@ -2714,9 +2789,13 @@ public class HikerSpider extends Spider {
         // ② 脚本自己管的筛选：按 blank_block 分行，行首那个不可点的短标题就是这一组的组名。
         //    以前靠「没有点击地址的短标题」顺手记一个 label，但那要求 chip 先被 controls() 收进来，
         //    而 controls() 当时只认 @lazyRule=，组名（hiker://empty）和选中态全被扔掉，于是 filters 恒为 0。
+        List<ArticleList> classRow = pickClassRow(items);
         for (List<ArticleList> row : controlRows(items)) {
             int tagAt = filterTagIndex(row);
             if (tagAt < 0) continue;
+            // 已经进分类栏的那一行（「站点：…」）不再是筛选：同一个东西既占分类栏又占筛选条，
+            // 用户点哪边都别扭。这一行的子集（「分类：全部/吃瓜…」）才是筛选。
+            if (isSameRow(row, classRow)) continue;
             String label = cleanTitle(row.get(tagAt).getTitle());
             if (TextUtils.isEmpty(label)) continue;
             for (int i = tagAt + 1; i < row.size(); i++) {
@@ -2739,6 +2818,36 @@ public class HikerSpider extends Spider {
                 value.put("n", title);
                 value.put("v", url);
                 values.put(value);
+            }
+        }
+        // ③ 动态分类封装（yi/dynamicClass 这类）：先一组「大类」chip，然后每个大类各跟一组子类 chip，
+        //    子类行既没有组名也没有标签，只能靠排布对应 —— 第 N 组子类属于第 N 个分类。
+        //    海阔里这些行都能直接点；宿主只有一行分类栏，所以分类栏放大类，筛选条放**当前大类**的子类。
+        List<List<ArticleList>> noLabelRows = new ArrayList<>();
+        for (List<ArticleList> row : controlRows(items)) {
+            if (!isClassRow(row) || filterTagIndex(row) >= 0) continue;
+            boolean selected = false;
+            for (ArticleList item : row) if (isChipSelected(item)) selected = true;
+            if (selected) noLabelRows.add(row);
+        }
+        if (noLabelRows.size() > 1) {
+            List<ArticleList> major = noLabelRows.get(0);
+            int active = -1;
+            for (int i = 0; i < major.size(); i++) if (isChipSelected(major.get(i))) { active = i; break; }
+            int target = 1 + Math.max(0, active);
+            if (target < noLabelRows.size() && !groups.containsKey("分类")) {
+                JSONArray values = new JSONArray();
+                for (ArticleList item : noLabelRows.get(target)) {
+                    String url = item.getUrl() == null ? "" : item.getUrl().trim();
+                    if (isFoldClick(url)) continue;
+                    String title = cleanTitle(item.getTitle());
+                    if (TextUtils.isEmpty(title)) continue;
+                    JSONObject value = new JSONObject();
+                    value.put("n", title);
+                    value.put("v", url);
+                    values.put(value);
+                }
+                if (values.length() > 0) groups.put("分类", values);
             }
         }
         JSONArray filters = new JSONArray();
@@ -3088,6 +3197,23 @@ public class HikerSpider extends Spider {
         String c = colType.trim().toLowerCase();
         return c.startsWith("movie") || c.startsWith("icon") || c.startsWith("pic")
                 || c.startsWith("banner") || c.startsWith("img") || c.startsWith("card");
+    }
+
+    /**
+     * 分类页第 N 页的地址：{@code fypage} 填成页码。
+     *
+     * <p>{@link #firstPageUrl} 只给第一页（{@code fypage} 恒为 1）。以前动态分类翻页也用它，
+     * 于是 page=2/3 请求的还是第 1 页地址，抓回来的 html 与第一页逐字节相同（日志里
+     * 「home start page=2 htmlLen=23686」和第一页一模一样），列表自然翻不动、还会被判成「与上一页重复」。
+     * 地址里没有 {@code fypage} 的规则（靠页面上的「下一页」chip 翻页）保持原样。
+     */
+    private String pagedUrl(ArticleListRule rule, int page) {
+        String raw = rule.getUrl() == null ? "" : rule.getUrl();
+        if (page <= 1 || !raw.contains("fypage")) return firstPageUrl(rule);
+        String u = raw;
+        if (u.startsWith("hiker://empty##")) u = u.substring("hiker://empty##".length());
+        else if (u.startsWith("hiker://empty#")) u = u.substring("hiker://empty#".length());
+        return com.fongmi.hiker.service.parser.CommonParser.parsePageClassUrl(u, page, rule);
     }
 
     /**
@@ -3605,7 +3731,7 @@ public class HikerSpider extends Spider {
         }
         rule.setPage(page);
         applyEnv(rule, classIndexByName(rule, clickName));
-        String url = firstPageUrl(rule);
+        String url = page > 1 ? pagedUrl(rule, page) : firstPageUrl(rule);
         long start = System.currentTimeMillis();
         List<ArticleList> items = run(rule, url);
         // 这一页的分类栏里，除了「当前选中项」之外的分类都带着真实地址：趁这时候记下来，

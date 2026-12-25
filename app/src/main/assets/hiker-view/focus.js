@@ -56,6 +56,10 @@
         // 「请选择」这类浮层打开时，背后的条目不该还能被遥控选中。
         var cover = document.getElementById('picker');
         if (cover && !cover.classList.contains('hidden') && !cover.contains(el)) return false;
+        // 富文本块里带可点链接时（简介的「展开」「收起」、正文里的跳转），焦点要落在链接上，
+        // 不能停在整块上：整块按 OK 走的是 extra.click 的「翻一屏」，简介永远展不开。
+        if (el.classList && el.classList.contains('rich')
+                && el.querySelector && el.querySelector('a[href]')) return false;
         var style = window.getComputedStyle(el);
         if (!style || style.visibility === 'hidden' || style.display === 'none') return false;
         if (style.pointerEvents === 'none' && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') return false;
@@ -73,7 +77,9 @@
     }
 
     function focusables() {
-        var nodes = document.querySelectorAll('.focusable, button, input, textarea');
+        // 富文本里的链接同样要能被遥控选中：简介的「展开」在规则里就是 <a href>，
+        // 它不带你自己的 .focusable 类，不单独收进来就永远拿不到焦点。
+        var nodes = document.querySelectorAll('.focusable, button, input, textarea, .rich a[href]');
         var out = [];
         for (var i = 0; i < nodes.length; i++) if (isShown(nodes[i])) out.push(nodes[i]);
         return out;
@@ -327,6 +333,9 @@
         var nodes = document.querySelectorAll('[data-i="' + index + '"]');
         for (var i = 0; i < nodes.length; i++) {
             if (isShown(nodes[i])) return focusTo(nodes[i]);
+            // 富文本块自己不再占焦点（里面有链接），焦点要还给块里的那个链接。
+            var link = nodes[i].querySelector ? nodes[i].querySelector('a[href]') : null;
+            if (link && isShown(link)) return focusTo(link);
         }
         return false;
     };

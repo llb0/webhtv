@@ -858,6 +858,23 @@ html.tv-mode .focusable:focus {
     transform: scale(1.02);
 }
 
+/* 富文本里的链接（简介「展开」、正文跳转）也要有焦点提示：它是 <a>，不带 .focusable 类 */
+.rich a[href] {
+    outline: none;
+    border-radius: 2px;
+}
+
+.rich a[href]:focus {
+    outline: none;
+    background: rgba(16, 157, 88, .16);
+    box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+html.tv-mode .rich a[href]:focus {
+    background: rgba(16, 157, 88, .22);
+    box-shadow: inset 0 0 0 3px var(--accent), 0 6px 20px rgba(16, 157, 88, .28);
+}
+
 /* ---------------------------------------------------------------- 「请选择」浮层 */
 
 #picker {

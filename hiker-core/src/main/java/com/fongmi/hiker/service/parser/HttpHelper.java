@@ -443,9 +443,29 @@ public class HttpHelper {
         StringBuilder sb = new StringBuilder();
         for (String key : jsonObject.keySet()) {
             if (sb.length() > 0) sb.append('&');
-            sb.append(key).append('=').append(jsonObject.getString(key));
+            sb.append(key).append('=').append(paramValue(jsonObject.get(key)));
         }
         return sb.toString();
+    }
+
+    /**
+     * 参数值的字符串形态。
+     *
+     * <p>规则里的数字来自 JS，而 JS 只有一种数字（double），到了 Java 侧就是 {@code 3.0}。
+     * 直接 {@code getString} 会拼出 {@code page=3.0}，站点只认 {@code page=3}：
+     * 实测某个站点对 {@code page=2.0/3.0} 一律返回**第 1 页**，于是原生列表和网页端都表现为
+     * 「翻页内容重复、翻不动」。整数值必须按整数输出，带小数的原样保留。
+     */
+    private static String paramValue(Object value) {
+        if (value == null) return "";
+        if (value instanceof Number) {
+            double d = ((Number) value).doubleValue();
+            if (!Double.isNaN(d) && !Double.isInfinite(d) && d == Math.rint(d)) {
+                return String.valueOf((long) d);
+            }
+            return String.valueOf(d);
+        }
+        return String.valueOf(value);
     }
 
     public static String arrayToString(String[] list, int fromIndex, String cha) {
