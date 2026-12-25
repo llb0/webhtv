@@ -438,6 +438,14 @@ public class HikerSpider extends Spider {
                 if (readLine != null) lines.add(readLine);
             } else if (!TextUtils.isEmpty(detailRule)) {
                 ArticleListRule parent = rule();
+                // 详情规则真正要抓的是「页面」，不是条目那一整串宿主指令：
+                // 岛的选集条目是 https://…/nid/1/#immersiveTheme#@lazyRule=.js:(…)，#标记# 是宿主指令、
+                // @lazyRule= 之后是播放解析脚本。整串丢给 fetch 抓回来的是 14738 字节的残页，
+                // 规则再按整页解析 → 一部只有 1 集的片子变出几十条「剧集」，且第 1 条才是真地址。
+                String detailPage = detailPageUrl(url);
+                if (!detailPage.equals(url)) {
+                    SpiderDebug.log(TAG, "detail 抓详情用页面地址 name=%s url=%s", name, briefUrl(detailPage));
+                }
                 // 条目显式带了详情规则（海阔视图点进来的详情页、或条目 url 自带 @rule）时以它为准：
                 // 这条内容真正跑的就是这条规则，主规则里的 detail_find_rule 只是默认值，
                 // 两者不同还按主规则跑，重取回来的就是另一张页面（剧集也因此对不上）。
@@ -449,11 +457,11 @@ public class HikerSpider extends Spider {
                     if (explicit != null) {
                         explicit.setDetail_find_rule(detailRule);
                         if (!TextUtils.isEmpty(detailCol)) explicit.setDetail_col_type(detailCol);
-                        next = HikerEngine.ruleFromDetail(explicit, url, extra);
+                        next = HikerEngine.ruleFromDetail(explicit, detailPage, extra);
                         SpiderDebug.log(TAG, "detail 使用条目自带的详情规则 name=%s ruleLen=%d", name, detailRule.length());
                     }
                 }
-                if (next == null) next = HikerEngine.ruleFromDetail(parent, url, extra);
+                if (next == null) next = HikerEngine.ruleFromDetail(parent, detailPage, extra);
                 if (next == null) {
                     // 深层目录里 parent 可能是临时拼出来的规则（没有 detail_find_rule），
                     // 用条目自带的那条 detail 规则补一个父规则再还原，别因为缺字段直接丢掉这一层。
@@ -461,7 +469,7 @@ public class HikerSpider extends Spider {
                             : com.alibaba.fastjson.JSON.parseObject(com.alibaba.fastjson.JSON.toJSONString(parent), ArticleListRule.class);
                     if (fake != null) {
                         fake.setDetail_find_rule(detailRule);
-                        next = HikerEngine.ruleFromDetail(fake, url, extra);
+                        next = HikerEngine.ruleFromDetail(fake, detailPage, extra);
                     }
                 }
                 if (next != null) {
@@ -506,15 +514,21 @@ public class HikerSpider extends Spider {
                             items == null ? 0 : items.size(), lines.size(), System.currentTimeMillis() - start);
                 }
             }
-            if (lines.isEmpty()) lines.addAll(PlayListParser.parse(url));
+            // 条目本身就是一条播放地址（@lazyRule 动态解析、地址里带 #标记#）时必须先按单集交付，
+            // 绝不能交给 PlayListParser：它按 $ 和 # 切线路/剧集，一条带脚本的地址会被切成一串假剧集。
+            // Av大聚合 就是这样：真正只有 1 集的片子被切成「第1集…第N集」，脚本正文被 #第N集$ 劈开
+            // （日志 js=(() => {#第2集$ var url = JSON.parse(fetch(input, {#第3集$ …），lazyRule 拿到半截
+            // 脚本必然语法错误 → 退化成嗅探 → 接口返回的是 JSON 不是页面 → 也播不出来。
             if (lines.isEmpty() && directPlay) {
                 PlayListParser.Line line = PlayListParser.newLine(DEFAULT_LINE,
                         java.util.Collections.singletonList(PlayListParser.newEpisode(name, url)));
                 if (line != null) {
                     lines.add(line);
-                    SpiderDebug.log(TAG, "detail 条目本身就是播放地址，按单集交付 name=%s", name);
+                    SpiderDebug.log(TAG, "detail 条目本身就是播放地址，按单集交付 name=%s url=%s", name,
+                            url.substring(0, Math.min(96, url.length())));
                 }
             }
+            if (lines.isEmpty()) lines.addAll(PlayListParser.parse(url));
             if (lines.isEmpty() && isOpenablePage(url)) {
                 // 详情解析不出剧集（页面被拦、规则改版、风控返回残页）时，别再拉倒：
                 // 给一条「网页播放」入口，就是这张详情页本身，交给宿主嗅探/网页播放。
@@ -981,7 +995,7 @@ public class HikerSpider extends Spider {
     private static String chipName(String title) {
         String name = stripHtml(title);
         if (TextUtils.isEmpty(name)) return "";
-        name = name.replaceAll("^[“”\\s]+", "").replaceAll("[“”\\s]+$", "");
+        name = name.replaceAll("^[“”‘’\\s]+", "").replaceAll("[“”‘’\\s]+$", "");
         return name.trim();
     }
 
@@ -1106,6 +1120,30 @@ public class HikerSpider extends Spider {
             blocks.add(TextUtils.join("#", rows));
         }
         return TextUtils.join("$$$", blocks);
+    }
+
+    /**
+     * 条目地址 → 真正要抓的「页面地址」。
+     *
+     * <p>海阔的条目地址可以是一段宿主指令加脚本：{@code 页面#noHistory##immersiveTheme#@lazyRule=.js:(…)}。
+     * 其中 {@code #…#} 是宿主标记、{@code @rule=}/{@code @lazyRule=} 之后是脚本。抓详情页时这两段都不能带上，
+     * 否则 fetch 到的是一张残页（岛的选集条目就是这样：整串抓回 14738 字节，规则按整页解析，
+     * 一部只有 1 集的片子解析出几十条「剧集」）。
+     *
+     * <p>没有这两个指令时原样返回——地址里带 {@code #} 的 SPA 路由不能被误伤。
+     */
+    private String detailPageUrl(String url) {
+        if (TextUtils.isEmpty(url)) return "";
+        int cut = -1;
+        int lazy = url.indexOf("@lazyRule=");
+        int rule = url.indexOf("@rule=");
+        if (lazy >= 0) cut = lazy;
+        if (rule >= 0 && (cut < 0 || rule < cut)) cut = rule;
+        if (cut < 0) return url;
+        String page = url.substring(0, cut);
+        int hash = page.indexOf('#');
+        if (hash > 0) page = page.substring(0, hash);
+        return TextUtils.isEmpty(page) ? url : page;
     }
 
     /**
@@ -3125,7 +3163,11 @@ public class HikerSpider extends Spider {
     /** 标题去掉 hiker 的颜色标记（{@code ““””} 表示不着色）与 html 标签。 */
     private String cleanTitle(String text) {
         if (TextUtils.isEmpty(text)) return "";
-        String s = text.replace("““””", "").replace("‘‘’’", "");
+        // 规则用引号给「选中项」做标记，而且常常是一个引号套前面、一个套后面：
+        // Av大聚合 的选中项是 ‘‘全部’’（一对单引号分列标题两侧），河豚 是 ““””标题。
+        // 以前只 remove 成对的 ““””/‘‘’’，两个引号被标题隔开就一条也剥不掉，
+        // 筛选条上于是直接露出 ‘‘全部’’。这里按字符清，成对不成对都干净。
+        String s = text.replaceAll("[“”‘’]", "");
         s = s.replaceAll("<[^>]+>", "");
         return s.trim();
     }
@@ -3310,7 +3352,7 @@ public class HikerSpider extends Spider {
         for (int i = 0; i < nameArr.length; i++) {
             if (TextUtils.isEmpty(nameArr[i])) continue;
             JSONObject item = new JSONObject();
-            item.put("n", nameArr[i]);
+            item.put("n", cleanTitle(nameArr[i]));
             item.put("v", i < urlArr.length ? urlArr[i] : "");
             values.put(item);
         }
@@ -3694,18 +3736,37 @@ public class HikerSpider extends Spider {
         }
         // 先切分类、再落筛选：分类点击可能会清掉规则自己声明的状态变量（clears），
         // 顺序反过来会把刚设好的筛选一起清掉。
-        if (!homeClick) clickRule(clickUrl, rule);
-        if (extend != null) {
-            for (java.util.Map.Entry<String, String> entry : extend.entrySet()) {
-                String key = entry.getKey();
-                if (key == null || !key.startsWith(FILTER_KEY)) continue;
-                clickRule(entry.getValue(), rule);
-                // 传进来的到底是哪一项：只打组名看不出「点年份=2025 却按全部去取」这种错位，
-                // 宿主筛这一条链路上唯一能自证的就是这份脚本载荷。
-                SpiderDebug.log(TAG, "dynContent filter key=%s value=%s", key, briefUrl(entry.getValue()));
+        //
+        // 但翻页（page > 1）时不能再重放这两组点击：这类脚本头一句就是 clearMyVar/putMyVar 重置状态，
+        // 而「岛（AV岛）」的下一页地址就藏在脚本自己的变量里——首页脚本 autoPage 已经把它从
+        // …/page/1/ 推进到 …/page/2/（日志里 putVar change …page/2/ 就是这一步），
+        // 翻页时重新点一次分类会把变量清回 …/vod/show/id/1.html，抓回的必然是第 1 页，
+        // 接着被判「与上一页相同」到底，表现就是「翻不动」和「翻页内容重复」。
+        // 海阔本体翻页同样不重放点击，只按当前状态把页面脚本再跑一遍。
+        if (page <= 1) {
+            if (!homeClick) clickRule(clickUrl, rule);
+            if (extend != null) {
+                for (java.util.Map.Entry<String, String> entry : extend.entrySet()) {
+                    String key = entry.getKey();
+                    if (key == null || !key.startsWith(FILTER_KEY)) continue;
+                    clickRule(entry.getValue(), rule);
+                    // 传进来的到底是哪一项：只打组名看不出「点年份=2025 却按全部去取」这种错位，
+                    // 宿主筛这一条链路上唯一能自证的就是这份脚本载荷。
+                    SpiderDebug.log(TAG, "dynContent filter key=%s value=%s", key, briefUrl(entry.getValue()));
+                }
             }
+        } else {
+            SpiderDebug.log(TAG, "dynContent 翻页不重放分类/筛选点击 key=%s|%s page=%d", siteId, clickName, page);
         }
         String nextKey = siteId + "|" + clickName;
+        if (page <= 1) {
+            // 重新进这个分类等于从头再来：上一次判「到底」的结论和上一版的页签名都要清掉，
+            // 否则修好了翻页、旧标记还在内存里，照样一翻就回「已到底」。
+            PAGE_NO_MORE.remove(nextKey);
+            synchronized (PAGE_SIG) {
+                PAGE_SIG.remove(nextKey);
+            }
+        }
         if (page > 1) {
             // 已经确认过到底的分类，一律不再请求：列表滚到底会持续要下一页，
             // 而规则不认页码时每要一次都是同一个请求，最后一屏铺不满就会连着发。
