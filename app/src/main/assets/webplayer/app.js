@@ -148,6 +148,15 @@
     var stack = [{ view: 'list', tid: '', mode: 'list', page: 1 }];
     /** 用户按「首页」时，把返回栈整体重置到列表，而不是退回上一层详情。 */
     var pendingHome = false;
+    /**
+     * 点「首页」时要回收的历史条目数。
+     *
+     * <p>history.go(-N) 会连发 N 次 popstate。这一串返回是「回首页」这个动作造成的，
+     * 必须让父页面栈一格一格消费掉；半路被海阔视图截走，go() 剩下的回退会和补的哨兵交错，
+     * 首页就落不干净。用计数而不是 pendingHome 判：pendingHome 依赖 popstate 里 index 有效
+     * 才会被清掉，一旦某次 index 无效它就一直挂着，海阔视图的返回反而被永久禁用。
+     */
+    var homeHops = 0;
 
     function pushView(view) {
         stack.push(view);
@@ -169,29 +178,37 @@
     }
 
     window.addEventListener('popstate', function (evt) {
-        var st = evt && evt.state;
-        // 这一格是海阔视图的哨兵：这次返回属于海阔视图自己的层级，父页面栈一点不动。
-        // 用「哪个 state」而不是 state.mode 判断 —— 进历史/书架/直播时 mode 仍是 hiker，
-        // 按 mode 判会把那些视图里的返回全部吞掉，父页面就再也退不动了。
-        if (st && st.hikerGuard) {
-            if (hikerVisible()) {
-                hikerGuard = 1;
-                try { history.pushState({ hikerGuard: 1 }, ''); } catch (e) { }
-                postHikerFrame({ type: 'hiker-back' });
-                return;
-            }
-            // 哨兵没人用（海阔视图正被书架/历史盖住，或已经退出）：跳过它继续退一步，
-            // 否则用户会白按一次返回。
-            hikerGuard = 0;
-            try { history.back(); } catch (e) { }
+        // 海阔视图此刻真的露在面上：这次返回属于它自己的层级（浮层→详情→列表首页），
+        // 转给 iframe 去退，然后把哨兵原地补回去，父页面栈一动不动。
+        //
+        // 判据只能是「界面现在是不是海阔视图」。不能看 evt.state：popstate 拿到的是**退到之后**
+        // 那一条的状态，而哨兵恰恰是被退掉的那一条。用它判断永远错位——退到哨兵前一条时
+        // state 里没有 hikerGuard，就被当成普通返回继续往下退，用户看到的就是
+        // 「不管多少层，一下直接离开网播页」。
+        //
+        // 也不能用 state.mode === 'hiker'：进历史/书架/直播时只把整页 iframe 收起来，mode 仍是 hiker，
+        // 那样判会把那些视图里的返回全吞掉，父页面再也退不动。
+        // homeHops：用户点了「首页」，正由 history.go(-N) 连着往回退。这一串返回属于
+        // 「回首页」这个动作，要交给父页面栈消费（并在根上把 pendingHome 用完），
+        // 半路不能被海阔视图截走，否则 go() 的剩余回退会和补的哨兵交错、首页落不干净。
+        if (homeHops > 0) {
+            homeHops--;
+        } else if (hikerVisible()) {
+            hikerGuard = 1;
+            try { history.pushState({ hikerGuard: 1 }, ''); } catch (e) { }
+            postHikerFrame({ type: 'hiker-back' });
             return;
         }
+        var st = evt && evt.state;
         var value = st ? st.i : undefined;
         var index = typeof value === 'number' ? value : -1;
         if (index < 0 || index >= stack.length) return;
         stack.length = index + 1;
         if (pendingHome) {
             pendingHome = false;
+            // 已经落到根上了，回首页这件事到这里结束：剩下的跳数作废，
+            // 免得万一 go(-N) 少退了几步，把后面用户正常按的返回也当成「回首页」吞掉。
+            homeHops = 0;
             stack = [{ view: 'list', tid: '', mode: 'list', page: 1 }];
         }
         applyView();
@@ -1713,7 +1730,7 @@
      * 用 mode 判断的话，那些视图里的返回会被转给看不见的海阔视图，父页面栈就再也退不动了。
      */
     function hikerVisible() {
-        return state.mode === 'hiker' && !!el.webhome && !el.webhome.hidden;
+        return state.mode === 'hiker' && !!el.webhome && !el.webhome.hidden && !!el.main && el.main.hidden;
     }
 
     /**
@@ -5655,6 +5672,7 @@
             // 已经在海阔视图里：交给它自己一路退回栈底，父页面不重开 iframe（否则丢当前位置）。
             if (stack.length > 1) {
                 pendingHome = true;
+                homeHops = stack.length - 1;
                 history.go(-(stack.length - 1));
             }
             // 海阔视图可能正被书架/历史/直播盖着，首页必须把它露回来。
@@ -5668,6 +5686,7 @@
         state.page = 1;
         el.searchInput.value = '';
         pendingHome = true;
+        homeHops = Math.max(0, stack.length - 1);
         if (stack.length > 1) history.go(-(stack.length - 1));
         else { pendingHome = false; closePlayer(); loadList(true); }
     };
