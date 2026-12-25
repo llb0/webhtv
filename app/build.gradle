@@ -201,6 +201,7 @@ dependencies {
     implementation libs.bundles.glide
     implementation libs.bundles.jupnp
     implementation libs.commons.compress
+    implementation libs.commons.net
     implementation libs.conscrypt.android
     implementation libs.customactivityoncrash
     implementation libs.eventbus

@@ -591,9 +591,12 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
                 headers.put(key, header.optString(key));
             }
         }
+        // 海阔视图把 lazyRule 的结果直接交过来，可能是 x5Play://{urls:[…],headers:[…]} 播放包：
+        // 按本体语义剥前缀、取第一条地址，并把包里的 Referer/UA 并进请求头，否则播放器拿不到流。
+        String playUrl = HikerPlay.resolve(url, headers);
         runOnUiThread(() -> {
             try {
-                VideoActivity.push(this, Sniffer.pushPayload(url, headers, name), name);
+                VideoActivity.push(this, Sniffer.pushPayload(playUrl, headers, name), name);
             } catch (Throwable e) {
                 SpiderDebug.log(TAG, "hikerView 起播失败 url=%s err=%s", Sniffer.pushUrl(url), e.toString());
                 Notify.show(com.fongmi.android.tv.R.string.hiker_view_play_failed);

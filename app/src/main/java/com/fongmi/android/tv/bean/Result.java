@@ -175,8 +175,22 @@ public class Result implements Parcelable {
     private Drm drm;
     @SerializedName("timeshift")
     private Timeshift timeshift;
+    /**
+     * 本集自带的嗅探规则（海阔 video:// 的 extra：videoRules / videoExcludeRules / blockRules…）。
+     * 播放页起播时交给 WebView 嗅探器，按「本次播放」生效，不放到全局状态里。
+     */
+    @SerializedName("playerRule")
+    private String playerRule;
 
     public Result() {
+    }
+
+    public String getPlayerRule() {
+        return playerRule;
+    }
+
+    public void setPlayerRule(String playerRule) {
+        this.playerRule = playerRule;
     }
 
     @Nullable

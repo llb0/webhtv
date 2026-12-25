@@ -895,6 +895,14 @@ public class HikerSpider extends Spider {
     /** 没有 tag、或 tag 名认不出来：仍当候选，靠「跑出来的剧集集合是否相同」判定是不是真线路。 */
     private static final int GRP_OTHER = 3;
 
+    /**
+     * 详情页条目自带的 extra（海阔 {@code video://} 的 videoRules / videoExcludeRules 等）。
+     *
+     * <p>宿主播放时只拿得到「一集的 url」，条目对象到这里就断了，所以按 url 记一份。
+     * 只服务紧随其后的播放请求，超过 200 条就整体丢弃，不留无用状态。
+     */
+    private static final java.util.Map<String, String> VIDEO_EXTRA = new java.util.concurrent.ConcurrentHashMap<>();
+
     /** 详情页控件结构：分组 tag、选中的 chip、可点的 chip 及其所属分组。 */
     private static final class DetailChips {
         String tagName = "";
@@ -1164,6 +1172,30 @@ public class HikerSpider extends Spider {
                 List<PlayListParser.Episode> parsed = PlayListParser.episodesOf(itemUrl);
                 if (!parsed.isEmpty()) {
                     episodes.addAll(parsed);
+                    continue;
+                }
+            }
+            // video:// 的自定义嗅探规则放在条目 extra 里，播放时就拿不到条目了，按 url 记一份。
+            if (itemUrl.startsWith("video://") && !TextUtils.isEmpty(item.getExtra())) {
+                if (VIDEO_EXTRA.size() > 200) VIDEO_EXTRA.clear();
+                VIDEO_EXTRA.put(itemUrl, item.getExtra());
+            }
+            // 手册 #concat#：一条地址里用 #concat# 连多个分段视频，海阔播放器顺序连播。
+            // 宿主没有「一个条目里放多段」的播放入口，就在详情阶段把它摊成同一线路下的多集：
+            // 选集显示「01-1 / 01-2」，第一段播完自动下一集，效果等于连播。
+            if (!singleScriptUrl && itemUrl.contains("#concat#")) {
+                String[] parts = itemUrl.split("#concat#");
+                int total = parts.length;
+                int kept = 0;
+                for (int pi = 0; pi < total; pi++) {
+                    String seg = parts[pi].trim();
+                    if (TextUtils.isEmpty(seg)) continue;
+                    String segName = total > 1 ? title + "-" + (pi + 1) : title;
+                    episodes.add(PlayListParser.newEpisode(segName, seg));
+                    kept++;
+                }
+                if (kept > 1) {
+                    SpiderDebug.log(TAG, "toLine 剧集「%s」含 #concat# 分段 %d 段，摊成同线路多集", title, kept);
                     continue;
                 }
             }
@@ -1720,6 +1752,13 @@ public class HikerSpider extends Spider {
                     url = stripMarks(resolved);
                     SpiderDebug.log(TAG, "player lazyRule 解析出地址 url=%s", url);
                 }
+                // x5Play:// 是「播放包」前缀（本体 clearTag 先剥它，再由 getPlayData 解析 {urls:[…]}）。
+                // 不剥，下面「地址是不是 {…} 播放数据」的判断不成立，整包会被当地址交给播放器。
+                if (url != null && url.startsWith("x5Play://")) {
+                    url = HikerPlay.stripPlayScheme(url);
+                    SpiderDebug.log(TAG, "player 地址是 x5Play 播放包，剥前缀后按播放数据解析 len=%d",
+                            url.length());
+                }
             }
             // 海阔末层也可能是一整段播放列表文本（剧集名$地址 / 多行 / $$$ 线路 / {"names":[],"urls":[]}）。
             // 这种先按 hiker 的 getPosUrl 取第一条线路的第一集，绝不能把整段当成一个地址丢给播放器。
@@ -1739,6 +1778,7 @@ public class HikerSpider extends Spider {
             // 海阔用 #xxx=true# 这种后缀标记地址属性（isVideo=true 直链、noLoading 不显示加载等），
             // 它们是给海阔自己的 UI 看的，不能带进播放器地址，否则播放器会把 #后面整段当 fragment。
             url = stripMarks(url);
+            if (url.startsWith("x5Play://")) url = HikerPlay.stripPlayScheme(url);
             // 手册「从二级页面跳转多图模式」：pics://图1&&图2&&…，海阔自己识别成多图/漫画模式，下拉走下一集。
             // webhtv 对应的通道是 Result.content：一串整页图片交给看图链路，不能当成一条视频地址去嗅探
             // （m3u8 嗅探对一张 jpg 只会超时，最后报「媒体解析失败」）。
@@ -1756,6 +1796,29 @@ public class HikerSpider extends Spider {
                 }
                 SpiderDebug.log(TAG, "player pics 地址里没有可用图片：%s", url);
                 return "";
+            }
+            // 手册「自动提取视频（视频提取）」：video://https://xxx.html 表示「直接进播放器并对这个网页
+            // 做嗅探」，和悬浮嗅探同原理。规则常把它当解析失败时的兜底按钮（麦田：🕸 网页嗅探播放 =
+            // video:// + 播放页地址）。宿主以前把 video://… 当普通地址，isHttpUrl 判否直接返回空，
+            // 兜底按钮点了等于没反应。
+            if (url.toLowerCase().startsWith("video://")) {
+                String page = url.substring("video://".length()).trim();
+                if (isHttpUrl(page)) {
+                    JSONObject root = new JSONObject();
+                    root.put("parse", 1);
+                    root.put("url", page);
+                    root.put("header", playHeader());
+                    String extra = VIDEO_EXTRA.get(url);
+                    if (!TextUtils.isEmpty(extra)) {
+                        // 规则自带的嗅探规则（videoRules/videoExcludeRules）跟着这一集走，
+                        // 播放页起播时交给 WebView，按本次会话判定，不进全局状态。
+                        root.put("playerRule", extra);
+                        SpiderDebug.log(TAG, "player video:// 带上本集嗅探规则 len=%d", extra.length());
+                    }
+                    SpiderDebug.log(TAG, "player video:// 转网页嗅探 page=%s", page);
+                    return root.toString();
+                }
+                SpiderDebug.log(TAG, "player video:// 后面不是网页地址，忽略：%s", page);
             }
             // 海阔对末层有三种处理：直链直接播、网页嗅探、调解析。webhtv 里对应 parse=0 / parse=1。
             // 但嗅探只对 http(s) 有意义：把 hiker:// / #标记 / magnet: 这类地址丢给嗅探，
@@ -1780,6 +1843,39 @@ public class HikerSpider extends Spider {
                 // 方法/编码段只对「抓取」有意义：宿主播放器只发 GET，也不改编码，
                 // 所以这里只记事实，不据此改播放行为（改行为属于功能变更，要单独确认）。
                 SpiderDebug.log(TAG, "player 地址带请求段 method=%s charset=%s flag=%s", meth, charset, flag);
+            }
+            // 手册里 magnet/thunder/ed2k 不是网页地址，而是「交给下载器边下边播」：
+            // 宿主 Thunder extractor 正好认 scheme ∈ {magnet, thunder, ed2k}（含种子内选文件）。
+            // 以前被 isHttpUrl 一刀切掉，规则给的磁力/电驴链接点了没反应。
+            String lower = url == null ? "" : url.toLowerCase();
+            if (lower.startsWith("magnet:") || lower.startsWith("thunder:") || lower.startsWith("ed2k:")) {
+                JSONObject torrent = new JSONObject();
+                torrent.put("parse", 0);
+                torrent.put("url", url);
+                torrent.put("header", playHeader());
+                SpiderDebug.log(TAG, "player 磁力/电驴地址交给宿主边下边播：%s", briefForLog(url));
+                return torrent.toString();
+            }
+            if (lower.startsWith("ftp://")) {
+                // 宿主其实有 ftp 能力：JianPian extractor 的 match 已含 "ftp"，它把地址交给
+                // P2Pdox（P2PClass），由本机 http://127.0.0.1:port/ 代理出流 —— 边下边播、可拖进度。
+                // Source.resolve 命中 extractor 后会把 parse 归 0，这里直接交出去。
+                JSONObject ftp = new JSONObject();
+                ftp.put("parse", 0);
+                ftp.put("url", url);
+                ftp.put("header", playHeader());
+                SpiderDebug.log(TAG, "player ftp 地址交给宿主 P2Pdox 边下边播：%s", briefForLog(url));
+                return ftp.toString();
+            }
+            if (lower.startsWith("ftps://")) {
+                // FTPS 由宿主 Ftps extractor 接管：本机 FtpPlaybackProxy 用 FTPSClient 连服务器，
+                // 暴露成 127.0.0.1 的 HTTP 直链，播放器按 Range 请求，服务器支持 REST 就能拖进度。
+                JSONObject ftps = new JSONObject();
+                ftps.put("parse", 0);
+                ftps.put("url", url);
+                ftps.put("header", playHeader());
+                SpiderDebug.log(TAG, "player ftps 交宿主 FTP 代理播放：%s", briefForLog(url));
+                return ftps.toString();
             }
             if (!isHttpUrl(sniffUrl)) {
                 SpiderDebug.log(TAG, "player 取到的不是 http(s) 地址，不做嗅探兜底 flag=%s url=%s", flag,
@@ -2638,8 +2734,9 @@ public class HikerSpider extends Spider {
         // web:// 是本体里的「内置浏览器打开」（IArticleWebHolder: goWeb），是动作，不是一集。
         // video:// 相反：UrlDetector 把 url.contains("video://") 直接判成视频地址，
         // 它是「这条已经能播（或交给嗅探）」，必须留在选集里，不能当动作排掉。
+        // editFile:// / openFile:// 手册里是「进入编辑文件界面」「用第三方软件打开文件」，同样是动作。
         String[] prefixes = {"toast://", "copy://", "share://", "func://", "x5://", "x5Rule://",
-                "web://"};
+                "web://", "editFile://", "openFile://"};
         for (String prefix : prefixes) {
             if (u.startsWith(prefix)) return true;
         }
@@ -4001,14 +4098,9 @@ public class HikerSpider extends Spider {
      * 挑不出来就原样返回，走嗅探分支。
      */
     /** 去掉海阔的 {@code #isVideo=true#} / {@code #noLoading#} 这类地址标记（只认已知标记，别动正常 fragment）。 */
+    /** 剥掉地址上的海阔标记（手册 help_tag 全表），细则见 {@link HikerPlay#stripTags(String)}。 */
     private String stripMarks(String url) {
-        if (TextUtils.isEmpty(url)) return url;
-        String out = url;
-        String[] marks = {"#isVideo=true#", "#noLoading#", "#ignoreMusic=true#", "#isLive=true#"};
-        for (String mark : marks) {
-            if (out.contains(mark)) out = out.replace(mark, "");
-        }
-        return out.trim();
+        return HikerPlay.stripTags(url);
     }
 
     private String unwrapHikerUrl(String url) {

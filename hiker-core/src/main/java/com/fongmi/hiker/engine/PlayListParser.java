@@ -306,9 +306,23 @@ public final class PlayListParser {
         if (TextUtils.isEmpty(text) || !text.startsWith("{") || !text.endsWith("}")) return null;
         try {
             JSONObject json = JSONObject.parseObject(text);
+            if (json != null && json.containsKey("urls")) return json;
+        } catch (Throwable e) {
+            // 落到下面的宽松解析：规则拿 JS 对象直接拼地址是常态，不是异常。
+        }
+        // 规则常写成 "x5Play://" + {urls:[…],names:[…],headers:[{…}]} —— 这是 JS 对象，
+        // key 没有引号，值里的 UA/Referer 又带 : / ; 这类字符。不补引号，整包就解析不出来，
+        // 播放页只能报「播放地址加载失败」。
+        try {
+            JSONObject json = JSONObject.parseObject(quoteBareKeys(text));
             return json != null && json.containsKey("urls") ? json : null;
         } catch (Throwable e) {
             return null;
         }
+    }
+
+    /** 给 {@code {urls:…,names:…}} 这种 JS 对象的裸 key 补引号；已在引号里的不动。 */
+    private static String quoteBareKeys(String text) {
+        return text.replaceAll("([{,])\\s*([A-Za-z_$][A-Za-z0-9_$\\-]*)\\s*:", "$1\"$2\":");
     }
 }
