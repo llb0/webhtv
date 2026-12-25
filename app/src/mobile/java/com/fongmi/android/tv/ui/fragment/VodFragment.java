@@ -632,9 +632,8 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     /**
      * 首页返回键先问海阔视图。
      *
-     * <p>层级是「页面里的浮层 → 页面栈上一层 → 到底了才轮到全屏和退出」：
-     * 面板自己逐层退，退到根时回调 {@link #onHikerExit()}；全屏就先退全屏，
-     * 非全屏才真正退出页面。
+     * <p>面板自己逐层退（页面里的浮层 → 上一页 → …），退到根时回调 {@link #onHikerExit()}，
+     * 那一次交回首页走退出流程。
      *
      * @return true 表示这次返回已经被海阔视图消费
      */
@@ -959,8 +958,10 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         // 面板是异步逐层退的（要等页面答完「有没有浮层」），所以这一次必须算已消费。
         if (mHiker != null && isHikerVisible()) {
             if (mHikerExitPassthrough) {
-                // 页面栈已经到底、这一次是「交回首页」的那次重放：不再消费，往下走退出流程。
+                // 页面栈已经到底、这一次是「交回首页」的那次重放：直接交给退出流程，
+                // 不再往下退分类/退列表页——那几层都被面板盖着，退了也看不见，只像按键失灵。
                 mHikerExitPassthrough = false;
+                return true;
             } else {
                 onHikerBack();
                 return false;
