@@ -16,12 +16,8 @@
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<div id="topbar">
-    <div id="back" class="focusable" tabindex="0" role="button" aria-label="返回">‹</div>
-    <div id="title">海阔视图</div>
-    <div id="refresh" class="focusable" tabindex="0" role="button" aria-label="刷新">⟳</div>
-    <div id="status"></div>
-</div>
+<!-- 页面自己只留一个居中转圈：标题由宿主顶栏给，返回走系统返回键，刷新没有按钮。 -->
+<div id="loading" class="hidden"></div>
 <main id="page"></main>
 <div id="sentinel"></div>
 <div id="overlay" class="hidden">

@@ -5,7 +5,6 @@ import android.content.Context;
 import android.graphics.Color;
 import android.text.TextUtils;
 import android.util.LruCache;
-import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -17,7 +16,6 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
-import android.widget.ProgressBar;
 
 import com.fongmi.hiker.engine.HikerImageHeaders;
 import com.github.catvod.crawler.SpiderDebug;
@@ -84,7 +82,6 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
 
     private WebView web;
     /** 首屏加载提示：与首页那条进度一样，居中一个转圈，不出文字。 */
-    private ProgressBar loading;
     private HikerPageSession session;
     private HikerViewBridge bridge;
     private String ruleUa = "";
@@ -132,15 +129,10 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
         // 想靠它把内核的 prefers-color-scheme 掰到与宿主一致；实测无效：
         // 加了之后日志里 night=true 时页面仍报 dark:0，说明 WebView 不从这里取偏好。
         // 内核「别暗化」这件事只由页面 head 里的 color-scheme 声明负责，见 index.html。
+        // 加载提示只留页面自己那个居中转圈（hiker-view 的 #loading）：宿主不再叠一个 ProgressBar，
+        // 否则首屏加载时两个圈同时转。页面那边的时机覆盖打开页面、翻页、返回与回首页。
         web = new WebView(getContext());
         addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        // 加载提示只表达「这一页还没画出来】：居中一个转圈就够，标题、文字都不要——
-        // 页面自己会画标题和状态，宿主再压一行字是两层东西。
-        loading = new ProgressBar(getContext());
-        loading.setIndeterminate(true);
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.gravity = Gravity.CENTER;
-        addView(loading, lp);
     }
 
     /**
@@ -200,7 +192,6 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
         web.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageFinished(WebView view, String url) {
-                if (loading != null) loading.setVisibility(View.GONE);
                 // 电视上不给 WebView 焦点，方向键就落不到网页里
                 view.requestFocus();
                 boolean tv = com.fongmi.android.tv.utils.Util.isLeanback();

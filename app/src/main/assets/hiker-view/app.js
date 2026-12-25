@@ -26,8 +26,7 @@
 
     var page = document.getElementById('page');
     var sentinel = document.getElementById('sentinel');
-    var titleEl = document.getElementById('title');
-    var statusEl = document.getElementById('status');
+    var loadingEl = document.getElementById('loading');
     var toastEl = document.getElementById('toast');
     var pickerEl = document.getElementById('picker');
     var pickerGrid = document.getElementById('picker-grid');
@@ -79,9 +78,10 @@
         }, 2200);
     }
 
-    function setBusy(busy, text) {
+    /** 忙不忙只看页面自己的居中转圈：不往宿主传状态，免得再加一层桥接。 */
+    function setBusy(busy) {
         state.busy = busy;
-        statusEl.textContent = busy ? (text || '加载中…') : '';
+        if (loadingEl) loadingEl.classList.toggle('hidden', !busy);
     }
 
     /** chip 行放不下时才露右侧展开按钮（和本体一致：裁切 + 圆形箭头）。 */
@@ -128,10 +128,10 @@
         click(parseInt(target, 10), '');
     }
 
+    /** 站点名只给宿主顶栏用（document.title 供网页端），页面里不再自己画一条标题。 */
     function setTitle(text) {
         if (text === undefined || text === null) return;
         state.title = text;
-        titleEl.textContent = text || '海阔视图';
         document.title = state.title || '海阔视图';
     }
 
@@ -234,16 +234,6 @@
         }).catch(function () {
             setBusy(false);
             state.canPage = false;
-        });
-    }
-
-    function refresh() {
-        setBusy(true, '正在刷新…');
-        call('refresh').then(function (result) {
-            setBusy(false);
-            renderState(result, false);
-        }).catch(function () {
-            setBusy(false);
         });
     }
 
@@ -502,8 +492,7 @@
     }
 
     function bind() {
-        document.getElementById('back').addEventListener('click', back);
-        document.getElementById('refresh').addEventListener('click', refresh);
+        // 页面里没有返回/刷新按钮：返回走系统返回键（宿主转给 back()），刷新由宿主/规则触发。
 
         pickerEl.addEventListener('click', function (event) {
             var cell = event.target.closest ? event.target.closest('[data-p]') : null;
