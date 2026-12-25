@@ -104,10 +104,10 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     private int mHomeWebTopMargin;
     private Device pendingApkDevice;
     /** 海阔视图这一次进页面已经拉起过没有：避免 loadHome 被反复触发时叠出多个页面。 */
-    /** 海阔视图内嵌面板：海阔源直接在列表区域渲染，不再跳到独立整页。 */
+    /** 海阔视图内嵌面板：海阔源直接在列表区域渲染，不套宿主的顶栏与工具条。 */
     private HikerViewPanel mHiker;
-    /** 内嵌面板当前是不是全屏（设置里没开全屏时恒为 false，工具条也不给全屏按钮）。 */
-    private boolean mHikerFullscreen;
+    /** 海阔页面栈已经到底、这次返回该交回首页的退出流程（只对紧接着的那一次返回生效）。 */
+    private boolean mHikerExitPassthrough;
 
     public static VodFragment newInstance() {
         return new VodFragment();
@@ -405,14 +405,6 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     }
 
     private void onWebHomeFullscreen() {
-        // 海阔视图：与 WebHome 同一个按钮、同一个语义——点了就切。全屏时工具条本身是藏起来的，
-        // 按钮点不到，所以「非全屏只能从全屏退回」靠的是看不见它，不需要在这里做单向限制。
-        if (isHikerVisible()) {
-            if (!Setting.isHikerViewFullscreen()) return;
-            mHikerFullscreen = !mHikerFullscreen;
-            applyHikerChrome();
-            return;
-        }
         if (!Setting.isWebHomeFullscreen()) return;
         if (mWeb == null || !mWeb.isVisible()) return;
         JsonObject payload = new JsonObject();
@@ -424,11 +416,9 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         Menu menu = mBinding.toolbar.getMenu();
         MenuItem fullscreen = menu.findItem(R.id.web_home_fullscreen);
         if (fullscreen != null) {
-            // 海阔视图的全屏按钮只在设置里开了「海阔视图全屏」时才出现：开关关着就整条不给。
+            // 全屏按钮只属于 WebHome；海阔视图不套宿主 chrome，也没有全屏这一档。
             boolean webHome = Setting.isWebHomeFullscreen() && mWeb != null && mWeb.isVisible();
-            // 与 WebHome 一致：只要开关开着、海阔视图在场就有这个按钮（全屏时工具条藏起来自然点不到）。
-            boolean hiker = Setting.isHikerViewFullscreen() && isHikerVisible();
-            fullscreen.setVisible(webHome || hiker);
+            fullscreen.setVisible(webHome);
         }
         MenuItem download = menu.findItem(R.id.download_config);
         if (download != null) download.setVisible(ConfigDownload.shouldShow(VodConfig.getUrl()));
@@ -584,22 +574,27 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
             mBinding.hikerView.addView(mHiker, new android.widget.FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
-        // 与 WebHome 一致：进入和刷新都只看这个开关，不沿用上一轮的状态。
-        mHikerFullscreen = Setting.isHikerViewFullscreen();
         // 以前的占位卡（标题+说明+进入按钮）从这里彻底退场：列表区域直接就是海阔视图。
+        mHikerExitPassthrough = false;
         mBinding.state.setVisibility(View.GONE);
         mBinding.hikerView.setVisibility(View.VISIBLE);
         if (mWeb != null) mWeb.hide();
         hideNativeContent();
         applyHikerChrome();
         updateToolbarMenu();
+        // 首页的进度圈属于「拉分类 → 铺列表」那条流程：海阔源不走那条路，没人会替它收尾，
+        // 启动/换源时就一直转（切到非海阔源、首页加载完才停）。这一页由规则自己渲染，这里直接收掉。
+        hideProgress();
     }
 
     /** 收起海阔视图但不丢会话：切回同一个源时页面还停在原处（页面栈与滚动位置都在会话里）。 */
     private void hideHikerPage() {
         if (mHiker == null) return;
         mBinding.hikerView.setVisibility(View.GONE);
-        mHikerFullscreen = false;
+        mHikerExitPassthrough = false;
+        // 海阔视图把宿主顶栏整条收起来了，收起面板时得还回去：下一页可能是 WebHome 或原生列表，
+        // 它们都要用这条顶栏（WebHome 的 chrome 模式由它自己的状态机决定）。
+        requestNormalChrome();
     }
 
     /** 彻底拆掉面板；换源或离开页面时用，{@code releaseSession} 决定要不要连页面栈一起丢。 */
@@ -610,28 +605,23 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
             mHiker = null;
         }
         mBinding.hikerView.setVisibility(View.GONE);
-        mHikerFullscreen = false;
-    }
-
-    /** 设置里切了「海阔视图全屏」：正看着的海阔视图立刻跟上，关掉开关就当场退出全屏。 */
-    public void applyHikerFullscreenSetting() {
-        if (mHiker == null) return;
-        mHikerFullscreen = Setting.isHikerViewFullscreen() && mHikerFullscreen;
-        applyHikerChrome();
     }
 
     private boolean isHikerVisible() {
         return mHiker != null && mBinding.hikerView.getVisibility() == View.VISIBLE;
     }
 
-    /** 全屏只影响顶栏和海阔面板的上边距，别的一概不动：布局就是 WebHome 那一套。 */
+    /**
+     * 海阔视图不套宿主 chrome：标题、刷新、状态提示都由规则页面自己画，宿主再压一层顶栏
+     * 只是两道重复的东西。所以面板一律顶到容器最上沿（不预留 actionBar 的高度），
+     * 宿主的 appBar 整条收起；位置仍与 WebHome 同一块区域，别的一概不动。
+     */
     private void applyHikerChrome() {
-        boolean full = mHikerFullscreen && isHikerVisible();
         mBinding.appBar.setExpanded(true, false);
-        mBinding.appBar.setVisibility(full ? View.GONE : View.VISIBLE);
+        mBinding.appBar.setVisibility(View.GONE);
         ViewGroup.LayoutParams params = mBinding.hikerView.getLayoutParams();
         if (params instanceof ViewGroup.MarginLayoutParams margins) {
-            margins.topMargin = full ? 0 : mHomeWebTopMargin;
+            margins.topMargin = 0;
             mBinding.hikerView.setLayoutParams(margins);
         }
         updateToolbarMenu();
@@ -652,16 +642,17 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         return true;
     }
 
+    /**
+     * 页面栈到底了：这一次返回不再由海阔视图消费，交回首页那条既有的返回流程
+     * （首页根页面就是「退出 App」，该停的服务、该立的退出标记都在那里）。
+     * 直接 finish() 会绕过那套收尾，进程常驻服务还会被系统拉起来。
+     */
     private void onHikerExit() {
-        if (mHikerFullscreen) {
-            mHikerFullscreen = false;
-            applyHikerChrome();
-            com.github.catvod.crawler.SpiderDebug.log("hiker", "海阔视图返回：页面栈到底，先退出全屏");
-            return;
-        }
-        // 非全屏且页面栈到底：交给首页退出
         HomeActivity activity = homeActivity();
-        if (activity != null) activity.finish();
+        if (activity == null) return;
+        mHikerExitPassthrough = true;
+        com.github.catvod.crawler.SpiderDebug.log("hiker", "海阔视图页面栈到底，返回交回首页退出流程");
+        activity.getOnBackPressedDispatcher().onBackPressed();
     }
 
     private final HikerViewPanel.Listener mHikerListener = new HikerViewPanel.Listener() {
@@ -954,11 +945,16 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
 
     @Override
     public boolean canBack() {
-        // 海阔视图在场时返回归它：页面浮层 → 页面栈上一层 → 到底后退全屏 → 非全屏才退出 App。
+        // 海阔视图在场时返回归它：页面浮层 → 页面栈上一层 → 到底了才交回首页退出 App。
         // 面板是异步逐层退的（要等页面答完「有没有浮层」），所以这一次必须算已消费。
         if (mHiker != null && isHikerVisible()) {
-            onHikerBack();
-            return false;
+            if (mHikerExitPassthrough) {
+                // 页面栈已经到底、这一次是「交回首页」的那次重放：不再消费，往下走退出流程。
+                mHikerExitPassthrough = false;
+            } else {
+                onHikerBack();
+                return false;
+            }
         }
         if (mWeb != null && mWeb.handleBack()) return false;
         if (isNativeChromeHidden()) {

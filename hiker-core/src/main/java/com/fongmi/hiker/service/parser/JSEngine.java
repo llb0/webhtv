@@ -118,6 +118,8 @@ public class JSEngine {
     private final Map<String, String> ruleJsonMap = new ConcurrentHashMap<>();
     private String jsPlugin;
     private String jsLazyPlugin;
+    /** hiker 内置 CryptoJS 库源码（assets/aes.js），由 {@link #getCryptoJS()} 按需读一次。 */
+    private String cryptoJs;
     private List<String> logs = new ArrayList<>();
     public static final String AES_DEFAULT_KEY = "1234567890kkkk";
 
@@ -3423,6 +3425,25 @@ public class JSEngine {
             jsLazyPlugin = HikerEnv.assetString("plugin.js");
         }
         return jsLazyPlugin == null ? "" : jsLazyPlugin;
+    }
+
+    /**
+     * hiker 内置的 {@code getCryptoJS()}：返回 CryptoJS 库源码，规则里 {@code eval(getCryptoJS())} 之后再调
+     * {@code CryptoJS.enc.Utf8} / {@code CryptoJS.AES}。
+     *
+     * <p>移植时把这一整套加解密按「宿主用不到」删掉了，但规则是真的在用：顺丰的 aes 页面第一行就是
+     * {@code eval(getCryptoJS())}，宿主没有它就只能返回空串，紧接着 {@code CryptoJS.enc.Utf8.parse}
+     * 抛 ReferenceError，整页解析失败（日志「顺丰解析失败 … CryptoJS 未定义」）。
+     * 库本身早就在 {@code hiker-core/src/main/assets/aes.js} 里，这里补回取用入口即可。
+     */
+    @JSAnnotation(returnType = ReturnType.STRING)
+    public String getCryptoJS() {
+        if (cryptoJs == null) {
+            String code = HikerEnv.assetString("aes.js");
+            cryptoJs = code == null ? "" : code;
+            HikerLog.d("getCryptoJS len=%d", cryptoJs.length());
+        }
+        return cryptoJs;
     }
 
     /** batchExecute 的回调抽象（hiker 用 lambda，这里用同名接口）。 */

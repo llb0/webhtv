@@ -26,7 +26,6 @@ import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.bean.Class;
 import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.plugin.hiker.HikerSpider;
-import com.fongmi.android.tv.plugin.hiker.HikerViewEntry;
 import com.fongmi.android.tv.setting.SiteViewSetting;
 import com.fongmi.android.tv.theme.WebHtvAlertDialogBuilder;
 import com.fongmi.android.tv.utils.Notify;
@@ -74,11 +73,11 @@ public final class SiteViewDialog {
             if (holder[0] != null) holder[0].dismiss();
             show(activity, siteKey, categories, onChanged);
         };
-        // 用户明确点了「海阔视图」这一档：这就是「我要进海阔视图」的意思，直接开。
-        // 只写进配置的话，首页那边还停在入口空态上（它按 key 记过「已自动进过」），点了毫无反应。
+        // 用户点了「海阔视图」这一档：档位已经写进配置、onChanged 也已经把首页重载了，
+        // 面板由首页挂在列表区域里，这里只需收掉弹窗。以前这里会 startActivity 一个整页的
+        // 海阔视图，等于「内嵌一份 + 又开一份整页」，返回还得按两次。
         Runnable openHiker = () -> {
             if (holder[0] != null) holder[0].dismiss();
-            HikerViewEntry.open(activity, siteKey);
         };
         holder[0] = new WebHtvAlertDialogBuilder(activity, R.style.Theme_WebHTV_Dialog)
                 .setCustomTitle(buildTitle(activity))

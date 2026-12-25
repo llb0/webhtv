@@ -125,7 +125,14 @@ public class HikerPageSession {
         page.kind = "list";
         page.title = rule.getTitle();
         page.rule = rule;
-        page.url = com.fongmi.hiker.utils.HttpParser.getFirstPageUrl(rule.getUrl());
+        // 进站时各维度的「当前取值」只留第一段（hiker 的 ArticleListFragment.setText 就是这么做的：
+        // class_url/area_url/year_url/sort_url 一律 split("&")[0]）。不留的话规则里的 fyclass
+        // 占位会被整串「a&b&c」替换进去，地址直接是坏的。
+        rule.setClass_url(firstOf(rule.getClass_url()));
+        rule.setArea_url(firstOf(rule.getArea_url()));
+        rule.setYear_url(firstOf(rule.getYear_url()));
+        rule.setSort_url(firstOf(rule.getSort_url()));
+        page.url = firstPageUrl(rule);
         // 脚本里的 MY_PAGE 取的是规则对象上的页码（HikerEngine.parse → rule.getPage()），
         // 不写回这里，首页之后翻页读到的还是上一次留下的页码。
         page.rule.setPage(page.page);
@@ -592,6 +599,38 @@ public class HikerPageSession {
         SpiderDebug.log(TAG, "hikerView 装载 site=%s kind=%s 条数=%d canPage=%s url=%s",
                 siteId, page.kind, page.raw.size(), String.valueOf(page.canPage), brief(page.url));
         return true;
+    }
+
+    /** 多段取值（{@code a&b&c}）只留第一段；空值原样返回。 */
+    private static String firstOf(String value) {
+        if (TextUtils.isEmpty(value)) return value;
+        int amp = value.indexOf('&');
+        return amp < 0 ? value : value.substring(0, amp);
+    }
+
+    /**
+     * 首页地址：按 hiker 的 MY_URL 语义落定。
+     *
+     * <p>规则里的 {@code http://fyclass}、{@code …/fyAll} 都是占位符，进首页要用第一个分类的
+     * 地址段替换（hiker 的 ArticleListFragment 进站时 class_url 就取第一段，见 {@link #open()}）。
+     * 以前这里直接拿规则原文去请求，"http://fyclass" 连主机名都解析不了——直播盒子这类纯 API
+     * 规则的首页永远空着（日志：{@code fetch 连接失败 Unable to resolve host "fyclass"}）。
+     */
+    private String firstPageUrl(ArticleListRule rule) {
+        String raw = rule.getUrl();
+        if (TextUtils.isEmpty(raw)) return raw;
+        // hiker://empty#http… / hiker://empty##http… 是「伪协议里塞真地址」：先按 hiker 的
+        // HttpParser 把那层壳剥掉，再当普通网址做占位替换，免得壳一直留在 MY_URL 里。
+        String shell = raw.startsWith("hiker://empty##http") ? "hiker://empty##"
+                : raw.startsWith("hiker://empty#http") ? "hiker://empty#" : null;
+        if (shell != null) {
+            return CommonParser.parsePageClassUrl(raw.substring(shell.length()), 1, rule);
+        }
+        if (raw.startsWith("hiker://") && !raw.startsWith("hiker://files/")) {
+            // hiker://empty##fypage 这类本地伪页：地址交给脚本自取，只做页码运算（与旧行为一致）。
+            return com.fongmi.hiker.utils.HttpParser.getFirstPageUrl(raw);
+        }
+        return CommonParser.parsePageClassUrl(raw, 1, rule);
     }
 
     private ArticleListRule rule() {

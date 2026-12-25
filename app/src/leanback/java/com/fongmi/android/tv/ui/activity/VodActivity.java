@@ -73,12 +73,8 @@ public class VodActivity extends BaseActivity implements TypeAdapter.OnClickList
     }
 
     private static void start(Activity activity, String key, Result result, int position, boolean home, int historyResumeCid, String historyResumeKey, int historyResumeTargetCid) {
-        // 海阔视图：这个源整站由规则自己渲染，宿主这一层没有分类/列表可开，
-        // 直接把入口换成海阔页面。续播（带 historyResumeCid）不拦，用户是来接着看某一集的。
-        if (historyResumeCid < 0 && com.fongmi.android.tv.plugin.hiker.HikerViewEntry.enabled(key)) {
-            com.fongmi.android.tv.plugin.hiker.HikerViewEntry.open(activity, key);
-            return;
-        }
+        // 海阔视图没有「整页 Activity」这一档了：它内嵌在首页列表区域里，由首页自己挂面板。
+        // 这里以前会把入口换成独立整页的海阔视图，等于同一份页面开两处，返回还得按两次。
         if (result == null || result.getTypes().isEmpty()) return;
         Intent intent = new Intent(activity, VodActivity.class);
         intent.putExtra("key", key);

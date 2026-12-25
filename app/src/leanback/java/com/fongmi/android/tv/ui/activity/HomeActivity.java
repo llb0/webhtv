@@ -144,7 +144,6 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     /** 海阔视图内嵌面板：与 WebHome 同一块 overlay 位置，布局与顶栏完全一致。 */
     private HikerViewPanel mHiker;
     /** 海阔视图是不是全屏。设置里开了「海阔视图全屏」时，进来源就是全屏入口。 */
-    private boolean mHikerFullscreen;
     private WebView mHomeWeb;
     private Result mResult;
     private Result mHomeResult;
@@ -1127,22 +1126,21 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
             mBinding.hikerOverlay.addView(mHiker, new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         }
-        // 与 WebHome 一致：进入和刷新都只看这个开关，不沿用上一轮的状态。
-        mHikerFullscreen = Setting.isHikerViewFullscreen();
         mBinding.hikerOverlay.setVisibility(View.VISIBLE);
         if (mWeb != null) mWeb.hide();
         hideWebOverlay();
         mBinding.recycler.setDescendantFocusability(android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         applyHikerChrome();
-        SpiderDebug.log("hiker", "hikerView 电视内嵌 key=%s fullscreen=%s", home.getKey(),
-                String.valueOf(mHikerFullscreen));
+        SpiderDebug.log("hiker", "hikerView 电视内嵌 key=%s", home.getKey());
     }
 
     /** 收起海阔面板但不丢会话：切回同源时页面还停在原处。 */
     private void hideHikerPage() {
         if (mHiker == null) return;
         mBinding.hikerOverlay.setVisibility(View.GONE);
-        mHikerFullscreen = false;
+        // 海阔视图把顶栏收起来了（TV_FULL）：面板一收就得把 chrome 交回常态，
+        // 后面的 WebHome / 原生列表都按 NORMAL 摆位。
+        applyTvChrome(TV_NORMAL);
     }
 
     private void destroyHikerPage(boolean releaseSession) {
@@ -1152,17 +1150,15 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
             mHiker = null;
         }
         mBinding.hikerOverlay.setVisibility(View.GONE);
-        mHikerFullscreen = false;
     }
 
     private boolean isHikerVisible() {
         return mHiker != null && mBinding.hikerOverlay.getVisibility() == View.VISIBLE;
     }
 
-    /** 全屏 = 收起顶栏，别的一概不动：位置与 WebHome 完全一致。 */
+    /** 海阔视图不套宿主 chrome：标题、刷新、状态提示由页面自己画，顶栏整条收起。 */
     private void applyHikerChrome() {
-        boolean full = mHikerFullscreen && isHikerVisible();
-        applyTvChrome(full ? TV_FULL : TV_OVERLAY);
+        applyTvChrome(TV_FULL);
         syncHikerOverlayLayout();
         if (mHiker != null && mHiker.webView() != null) mHiker.webView().requestFocus();
     }
@@ -1175,13 +1171,6 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         mBinding.hikerOverlay.setLayoutParams(params);
     }
 
-    /** 设置里切了「海阔视图全屏」：正在看的海阔视图立刻跟上，关掉开关就当场退出全屏。 */
-    public void refreshHikerViewFullscreenState() {
-        if (mHiker == null) return;
-        mHikerFullscreen = Setting.isHikerViewFullscreen() && mHikerFullscreen;
-        applyHikerChrome();
-    }
-
     /** 返回键先给海阔视图：层级是「页面浮层 → 页面栈上一层 → 到底了退全屏 → 非全屏才退出」。 */
     private boolean consumeHikerBack() {
         if (!isHikerVisible() || mHiker == null) return false;
@@ -1190,12 +1179,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     }
 
     private void onHikerExit() {
-        if (mHikerFullscreen) {
-            mHikerFullscreen = false;
-            applyHikerChrome();
-            SpiderDebug.log("hiker", "海阔视图返回：页面栈到底，先退出全屏");
-            return;
-        }
+        // 页面栈到底：这一次返回不再由海阔视图消费，走首页自己的退出流程。
         exitHome();
     }
 

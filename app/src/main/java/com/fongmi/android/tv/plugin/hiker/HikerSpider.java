@@ -1298,7 +1298,7 @@ public class HikerSpider extends Spider {
      * （{@code GlideUtil.getGlideUrl}）。
      * 宿主不剥就等于拿 {@code a.jpg@Referer=} 这么一个不存在的路径去请求，封面必然空白（岛这个站点就是这样）。
      * 剥掉之后头信息不能丢：值登记进 {@link HikerImageHeaders}，由真正发请求的两条路径
-     * （原生 {@code ImgUtil}、视图 {@code HikerViewActivity.fetch}）查回来。
+     * （原生 {@code ImgUtil}、视图 {@code HikerViewPanel} 代取）查回来。
      */
     static String cleanPicUrl(String pic) {
         if (TextUtils.isEmpty(pic)) return "";

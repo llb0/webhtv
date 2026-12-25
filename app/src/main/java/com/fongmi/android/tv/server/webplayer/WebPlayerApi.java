@@ -1657,7 +1657,7 @@ public class WebPlayerApi implements Process {
         }
     }
 
-    /** 规则 UA（与手机端 {@code HikerViewActivity.ruleUa} 同一条取值顺序）：header 里的优先，其次顶层 ua。 */
+    /** 规则 UA（与手机端 {@code HikerViewPanel.ruleUa} 同一条取值顺序）：header 里的优先，其次顶层 ua。 */
     private String hikerUa(String siteKey) {
         try {
             if (TextUtils.isEmpty(siteKey)) return "";

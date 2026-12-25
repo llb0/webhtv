@@ -17,7 +17,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
-import android.widget.TextView;
+import android.widget.ProgressBar;
 
 import com.fongmi.hiker.engine.HikerImageHeaders;
 import com.github.catvod.crawler.SpiderDebug;
@@ -41,11 +41,11 @@ import okhttp3.ResponseBody;
  *
  * <p>以前它只有一个「整页 Activity」形态，于是首页碰到海阔源只能留一张占位卡再把用户推去另一个页面，
  * 来回跳的割裂感就是这么来的。这里把「页面 + 会话 + 桥」抽成 View：首页列表区域直接放它，
- * 顶栏、工具条、全屏、返回全都沿用首页那一套；独立入口仍然可以用一层壳装它（{@link HikerViewActivity}）。
+ * 顶栏、工具条与返回都沿用首页那一套，没有独立的整页界面。
  *
  * <p>返回语义按页面的真实结构分层，由宿主决定最后一步：
  * 页面里开着的浮层 → 页面栈上一层 → 栈到底了交给 {@link Listener#onExitRequested()}，
- * 那时是全屏就退全屏、不是全屏才退出页面。面板本身不碰窗口状态。
+ * 由宿主接回首页那条既有的返回流程。面板本身不碰窗口状态。
  */
 public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host {
 
@@ -54,7 +54,7 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
         /** 起播、外部跳转、吐司这些动作交给宿主：面板不持有 Activity 身份。 */
         HikerViewBridge.Host host();
 
-        /** 页面栈已经退到底（页面里的浮层也没有了）：退全屏还是退出页面，由宿主按当前状态决定。 */
+        /** 页面栈已经退到底（页面里的浮层也没有了）：接下来的返回交给宿主处理。 */
         void onExitRequested();
 
         /** 宿主外观当前是不是深色：海阔视图跟着宿主的深浅色走。 */
@@ -83,7 +83,8 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
     private final String api;
 
     private WebView web;
-    private TextView hint;
+    /** 首屏加载提示：与首页那条进度一样，居中一个转圈，不出文字。 */
+    private ProgressBar loading;
     private HikerPageSession session;
     private HikerViewBridge bridge;
     private String ruleUa = "";
@@ -133,14 +134,13 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
         // 内核「别暗化」这件事只由页面 head 里的 color-scheme 声明负责，见 index.html。
         web = new WebView(getContext());
         addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        hint = new TextView(getContext());
-        hint.setText(com.fongmi.android.tv.R.string.hiker_view_loading);
-        hint.setTextColor(Color.parseColor("#99FFFFFF"));
-        hint.setTextSize(15);
-        hint.setGravity(Gravity.CENTER);
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        // 加载提示只表达「这一页还没画出来】：居中一个转圈就够，标题、文字都不要——
+        // 页面自己会画标题和状态，宿主再压一行字是两层东西。
+        loading = new ProgressBar(getContext());
+        loading.setIndeterminate(true);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.gravity = Gravity.CENTER;
-        addView(hint, lp);
+        addView(loading, lp);
     }
 
     /**
@@ -200,7 +200,7 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
         web.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageFinished(WebView view, String url) {
-                if (hint != null) hint.setVisibility(View.GONE);
+                if (loading != null) loading.setVisibility(View.GONE);
                 // 电视上不给 WebView 焦点，方向键就落不到网页里
                 view.requestFocus();
                 boolean tv = com.fongmi.android.tv.utils.Util.isLeanback();

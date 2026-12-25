@@ -114,7 +114,6 @@ public class SettingEnhanceFragment extends BaseFragment {
         mBinding.webHomeExtension.setOnLongClickListener(this::clearWebHomeExtension);
         mBinding.webHomeTheme.setOnClickListener(view -> WebHomeThemeDialog.show(requireActivity(), this::setText));
         mBinding.webHomeFullscreen.setOnClickListener(this::setWebHomeFullscreen);
-        mBinding.hikerViewFullscreen.setOnClickListener(this::setHikerViewFullscreen);
         mBinding.cspWarmup.setOnClickListener(this::setCspWarmup);
         mBinding.playbackArtworkWall.setOnClickListener(this::setPlaybackArtworkWall);
         mBinding.playbackWebhook.setOnClickListener(view -> ViewingRecordSyncDialog.show(this, this::setText));
@@ -198,7 +197,6 @@ public class SettingEnhanceFragment extends BaseFragment {
         });
         safeSet("webHomeTheme", mBinding.webHomeThemeText, () -> WebHomeThemeDialog.summary(requireContext()));
         safeSet("webHomeFullscreen", mBinding.webHomeFullscreenText, () -> getSwitch(Setting.isWebHomeFullscreen()));
-        safeSet("hikerViewFullscreen", mBinding.hikerViewFullscreenText, () -> getSwitch(Setting.isHikerViewFullscreen()));
         safeSet("cspWarmup", mBinding.cspWarmupText, this::getCspWarmupText);
         safeSet("playbackArtworkWall", mBinding.playbackArtworkWallText, () -> getSwitch(Setting.isPlaybackArtworkWall()));
         safeSet("playbackWebhook", mBinding.playbackWebhookText, () -> ViewingRecordSyncStore.summary(requireContext()));
@@ -361,12 +359,6 @@ public class SettingEnhanceFragment extends BaseFragment {
             }
             activity.refreshWebHomeChromeState();
         }
-    }
-
-    private void setHikerViewFullscreen(View view) {
-        Setting.putHikerViewFullscreen(!Setting.isHikerViewFullscreen());
-        setSummary(mBinding.hikerViewFullscreenText, getSwitch(Setting.isHikerViewFullscreen()));
-        if (requireActivity() instanceof HomeActivity activity) activity.refreshHikerViewFullscreenState();
     }
 
     private void setCspWarmup(View view) {
