@@ -99,7 +99,18 @@ public class SettingEnhanceActivity extends BaseActivity {
         mBinding.shortDramaSource.setOnClickListener(this::setShortDramaSource);
         mBinding.debugLog.setOnClickListener(this::setDebugLog);
         mBinding.fileSites.setOnClickListener(view -> SourceBlockDialog.show(this, this::setText));
-        mBinding.hikerImport.setOnClickListener(view -> HikerImportDialog.show(this, this::setText));
+        mBinding.hikerImport.setOnClickListener(view -> HikerImportDialog.show(this, new HikerImportDialog.Callback() {
+            @Override
+            public void onChanged() {
+                setText();
+            }
+
+            @Override
+            public void onJumped() {
+                // 电视端增强功能是独立页：结束它回到首页，首页已由换源事件刷新
+                finish();
+            }
+        }));
         mBinding.siteHealthSort.setOnClickListener(view -> SiteHealthDialog.show(this, this::setText));
         mBinding.siteHealthSort.setOnLongClickListener(this::clearSiteHealth);
         mBinding.webHomeExtension.setOnClickListener(view -> WebHomeExtensionDialog.show(this, this::setText));

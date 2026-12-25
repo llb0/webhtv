@@ -37,7 +37,17 @@ public final class HikerImportDialog {
     private static final String TAG = "hiker";
 
     public interface Callback {
+        /** 站点列表变了，页面跟着刷新摘要。 */
         void onChanged();
+
+        /**
+         * 用户确认「跳转到刚导入的站点」之后调用：当前页面自己回到点播首页。
+         * 手机端是切回首页、电视端是结束增强功能页——{@code setHome} 只切源并刷新首页数据，
+         * 不会替你翻页，设置页上确认跳转后仍停在设置页就是这个原因。
+         * 不实现也行：自动识别剪贴板那条路径本来就在首页。
+         */
+        default void onJumped() {
+        }
     }
 
     private HikerImportDialog() {
@@ -333,7 +343,7 @@ public final class HikerImportDialog {
      * 站点从刷新后的站点列表里按 key 取，拿不到对象就不问（宁可不跳，也不能把 home 指到一个不在列表里的站点）。
      */
     /** @return 是否真的弹了询问（没弹时调用方要自己补一次首页刷新）。 */
-    private static boolean askJump(Activity activity, java.util.List<String> ids) {
+    private static boolean askJump(Activity activity, java.util.List<String> ids, Callback callback) {
         if (activity == null || activity.isFinishing() || ids == null || ids.size() != 1) return false;
         Site site = null;
         String key = "HIKER_" + ids.get(0);
@@ -356,6 +366,14 @@ public final class HikerImportDialog {
                     SpiderDebug.log(TAG, "askJump go key=%s", key);
                     // setHome 内部会发一次首页刷新，这一次就是导入后的重载
                     VodConfig.get().setHome(target);
+                    // 页面还停在增强功能里：由调用方把自己带回点播首页
+                    if (callback != null) {
+                        try {
+                            callback.onJumped();
+                        } catch (Throwable e) {
+                            SpiderDebug.log(TAG, "jump back fail msg=%s", e.getMessage());
+                        }
+                    }
                 })
                 .setNegativeButton(R.string.dialog_negative, (d, which) -> refreshHome())
                 .create();
@@ -382,7 +400,7 @@ public final class HikerImportDialog {
             }
         }
         // 弹了就等用户回答：跳转由 setHome 自己刷一次，取消/点外部也补一次刷新
-        if (askJump(activity, ids)) return;
+        if (askJump(activity, ids, callback)) return;
         refreshHome();
     }
 

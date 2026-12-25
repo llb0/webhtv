@@ -473,6 +473,19 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
         if (fragment != null) fragment.openVodHome();
     }
 
+    /**
+     * 导入后跳到刚导入的站点：只把页面切回点播首页，不再取一次首页。
+     *
+     * <p>换源那一步（{@code VodConfig.setHome}）已经发过 {@code RefreshEvent.home()}，
+     * 这里再走 {@link #openVod()} 就会让同一个站点连取两次（首页闪一下、多一次请求）。
+     */
+    public void showVodAfterJump() {
+        resetVodChrome();
+        setNavigationVisible(true);
+        mBinding.navigation.setSelectedItemId(R.id.vod);
+        changeFragment(0);
+    }
+
     public void openEnhanceFromVod() {
         returnVodFromEnhance = true;
         setNavigationVisible(true);
