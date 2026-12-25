@@ -704,7 +704,8 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
                 }
             }
             String playUrl = com.fongmi.android.tv.plugin.hiker.HikerPlay.resolve(url, headers);
-            final android.app.Activity activity = getActivity();
+            // VideoActivity.push 要 FragmentActivity（它要挂结果回调），getActivity() 正好是它。
+            final androidx.fragment.app.FragmentActivity activity = getActivity();
             if (activity == null) return;
             activity.runOnUiThread(() -> {
                 try {
