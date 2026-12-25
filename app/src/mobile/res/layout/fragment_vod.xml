@@ -99,6 +99,18 @@
         android:focusableInTouchMode="true"
         android:visibility="gone" />
 
+    <!--
+        海阔视图的内嵌容器：与 homeWeb 同位置、同尺寸，一次只显示一个。
+        以前海阔源只能先显示占位卡再跳到另一个整页 Activity，列表区域被整块换掉，
+        来回跳的割裂感就是这么来的；现在它就是列表区域里的一块 View。
+    -->
+    <FrameLayout
+        android:id="@+id/hikerView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_marginTop="?attr/actionBarSize"
+        android:visibility="gone" />
+
     <include
         android:id="@+id/progress"
         layout="@layout/view_progress"

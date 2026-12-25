@@ -98,8 +98,12 @@ public final class HikerEngine {
         // 翻页（page>1）也不抛：抓不到就当这一页没有内容，交给上层按「到底」处理，
         // 别把「已经翻完了」显示成解析失败。
         if (TextUtils.isEmpty(html) && jsRule && !localOnly && rule.getPage() <= 1) {
-            HikerLog.e("%s 抓取失败（空页面），不再执行脚本解析 url=%s", type, target);
-            throw new IllegalStateException("页面抓取失败（超时或站点无响应）：" + target);
+            // 海阔本体对 js: 规则从不因为首页抓不到就放弃：脚本自己用 $.fetch 取数，
+            // html 只是传进脚本的一个参数。像 url=http://fyclass（fypage 的占位域名）这种
+            // 本来就不该真去请求，以前在这里抛错，「直播盒子」这类纯 API 规则永远进不去。
+            // 保留严格化的初衷（页面没抓到时的诊断）：继续执行，但把原因记下来，
+            // 脚本若因为空 html 报错，日志里能立刻分清是抓取失败还是规则写错。
+            HikerLog.w("%s 页面没抓到，仍按 js 规则继续执行（脚本自取）url=%s", type, target);
         }
         HikerLog.d("%s html len=%d localOnly=%s url=%s", type, html.length(), String.valueOf(localOnly), target);
         HikerLog.d("%s start id=%s jsRule=%s page=%d paramsLen=%d htmlLen=%d", type, rule.getTitle(),

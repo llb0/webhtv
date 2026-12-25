@@ -644,6 +644,7 @@
     <string name="setting_web_home_theme_recovery_success">主题版本已更新</string>
     <string name="setting_web_home_theme_recovery_failed">无法更新主题版本</string>
     <string name="setting_web_home_fullscreen">WebHome 主页全屏</string>
+    <string name="setting_hiker_view_fullscreen">海阔视图全屏</string>
     <string name="setting_csp_warmup">CSP预热</string>
     <string name="setting_csp_warmup_default">默认</string>
     <string name="setting_csp_warmup_custom">自定义</string>

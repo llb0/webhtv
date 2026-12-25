@@ -59,6 +59,18 @@
         android:visibility="gone"
         tools:visibility="gone" />
 
+    <!--
+        海阔视图的内嵌容器：与 webOverlay 同位置、同尺寸，一次只显示一个。
+        以前海阔源只能先给一张「进入海阔视图」的空态卡、再跳去独立整页 Activity，
+        顶栏/工具条/全屏/返回全是另一套；现在它就是 overlay 里的一块 View，布局与 WebHome 一致。
+    -->
+    <FrameLayout
+        android:id="@+id/hikerOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone"
+        tools:visibility="gone" />
+
     <androidx.appcompat.widget.LinearLayoutCompat
         android:id="@+id/toolbar"
         android:layout_width="match_parent"

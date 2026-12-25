@@ -613,6 +613,7 @@
     <string name="setting_web_home_theme_recovery_success">主題版本已更新</string>
     <string name="setting_web_home_theme_recovery_failed">無法更新主題版本</string>
     <string name="setting_web_home_fullscreen">WebHome 主頁全屏</string>
+    <string name="setting_hiker_view_fullscreen">海闊視圖全屏</string>
     <string name="setting_csp_warmup">CSP預熱</string>
     <string name="setting_csp_warmup_default">預設</string>
     <string name="setting_csp_warmup_custom">自訂</string>

@@ -420,6 +420,14 @@ public class HikerPageSession {
             }
             SpiderDebug.log(TAG, "hikerView 点击 hiker://empty 带 @rule=，按详情路由 index=%d url=%s", index, brief(url));
         }
+        // 播放包：脚本 return 的是 {"urls":[…],"names":[…],"headers":[…]}，不是页面地址。
+        // 本体 UrlDetector 判它是视频、HttpParser.getPlayData 把它解析成 PlayData 再播；
+        // 以前这里没有这个分支，JSON 被当成详情页地址往下走，解析必然为空，
+        // 表现就是「点了没反应」（汽水音乐点歌、点播列表里带播包源的剧集）。
+        if (looksLikePlayData(url)) {
+            SpiderDebug.log(TAG, "hikerView 点击返回播放包，直接交给播放器 len=%d", url.length());
+            return play(url, HikerSpider.stripHtml(item.getTitle()), index);
+        }
         // 详情页上的每一条就是这一集：地址本身已经是末层（@lazyRule 已在上文跑过，播放列表文本、
         // `url;header` 这种写法都由 playerContent 统一处理），直接交给播放器。
         if ("detail".equals(page.kind)) return play(url, HikerSpider.stripHtml(item.getTitle()), index);
@@ -809,6 +817,19 @@ public class HikerPageSession {
      * 在列表页上它们只会出现在详情入口的地址里（海报卡的 p= 参数、detail() 脚本），
      * 拿它们判「这条可播」等于把详情入口吃成播放。海阔列表页也从不在这类地址上直接起播。
      */
+    /**
+     * 点击结果是不是一份「播放包」。
+     *
+     * <p>海阔的播放数据是一段 JSON：{@code {"urls":[…],"names":[…],"headers":[…]}}，键也可能不带引号。
+     * 它不是页面地址，任何 URL 判定对它都没意义，必须直接进播放器。
+     */
+    private static boolean looksLikePlayData(String url) {
+        if (TextUtils.isEmpty(url)) return false;
+        String value = url.trim();
+        if (!value.startsWith("{")) return false;
+        return value.contains("\"urls\"") || value.contains("urls:");
+    }
+
     private static boolean isDirectMedia(String url) {
         if (TextUtils.isEmpty(url)) return false;
         String lower = url.toLowerCase();

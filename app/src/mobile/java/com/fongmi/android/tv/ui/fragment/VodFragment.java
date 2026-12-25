@@ -43,6 +43,7 @@ import com.fongmi.android.tv.lab.LabActivity;
 import com.fongmi.android.tv.lab.LabConfig;
 import com.fongmi.android.tv.model.SiteViewModel;
 import com.fongmi.android.tv.plugin.hiker.HikerViewEntry;
+import com.fongmi.android.tv.plugin.hiker.HikerViewPanel;
 import com.fongmi.android.tv.setting.Setting;
 import com.fongmi.android.tv.setting.AppBranding;
 import com.fongmi.android.tv.ui.activity.HomeActivity;
@@ -103,7 +104,10 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     private int mHomeWebTopMargin;
     private Device pendingApkDevice;
     /** 海阔视图这一次进页面已经拉起过没有：避免 loadHome 被反复触发时叠出多个页面。 */
-    private boolean hikerLaunched;
+    /** 海阔视图内嵌面板：海阔源直接在列表区域渲染，不再跳到独立整页。 */
+    private HikerViewPanel mHiker;
+    /** 内嵌面板当前是不是全屏（设置里没开全屏时恒为 false，工具条也不给全屏按钮）。 */
+    private boolean mHikerFullscreen;
 
     public static VodFragment newInstance() {
         return new VodFragment();
@@ -401,6 +405,14 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     }
 
     private void onWebHomeFullscreen() {
+        // 海阔视图：与 WebHome 同一个按钮、同一个语义——点了就切。全屏时工具条本身是藏起来的，
+        // 按钮点不到，所以「非全屏只能从全屏退回」靠的是看不见它，不需要在这里做单向限制。
+        if (isHikerVisible()) {
+            if (!Setting.isHikerViewFullscreen()) return;
+            mHikerFullscreen = !mHikerFullscreen;
+            applyHikerChrome();
+            return;
+        }
         if (!Setting.isWebHomeFullscreen()) return;
         if (mWeb == null || !mWeb.isVisible()) return;
         JsonObject payload = new JsonObject();
@@ -411,7 +423,13 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     private void updateToolbarMenu() {
         Menu menu = mBinding.toolbar.getMenu();
         MenuItem fullscreen = menu.findItem(R.id.web_home_fullscreen);
-        if (fullscreen != null) fullscreen.setVisible(Setting.isWebHomeFullscreen() && mWeb != null && mWeb.isVisible());
+        if (fullscreen != null) {
+            // 海阔视图的全屏按钮只在设置里开了「海阔视图全屏」时才出现：开关关着就整条不给。
+            boolean webHome = Setting.isWebHomeFullscreen() && mWeb != null && mWeb.isVisible();
+            // 与 WebHome 一致：只要开关开着、海阔视图在场就有这个按钮（全屏时工具条藏起来自然点不到）。
+            boolean hiker = Setting.isHikerViewFullscreen() && isHikerVisible();
+            fullscreen.setVisible(webHome || hiker);
+        }
         MenuItem download = menu.findItem(R.id.download_config);
         if (download != null) download.setVisible(ConfigDownload.shouldShow(VodConfig.getUrl()));
         MenuItem following = menu.findItem(R.id.following);
@@ -536,10 +554,10 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         WebHomeChromeStartup.remember(getConfig(), home);
         setTitle();
         if (home != null && HikerViewEntry.enabled(home.getKey())) {
-            showHikerEntry(home);
+            showHikerPage(home);
             return;
         }
-        hikerLaunched = false;
+        hideHikerPage();
         if (mWeb != null && mWeb.load(home)) {
             clearPagerTypes();
             hideProgress();
@@ -553,26 +571,196 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     /**
      * 海阔视图：这个源整站由规则自己渲染，宿主的分类/列表在这条路上没有意义。
      *
-     * <p>这里不把首页留成一片空白（退出海阔页面后会停在这里），而是保留顶栏与底栏、
-     * 给一句说明和一个「进入海阔视图」的动作；进来时自动推一次，之后靠这个入口再进，
-     * 不再自动弹回去——否则用户按返回想退出，立刻又被推回来。
+     * <p>以前这里留一张「进入海阔视图」的占位卡，再把用户推去另一个整页 Activity——顶栏、工具条、
+     * 全屏、返回全是另一套，来回跳很割裂。现在面板（{@link HikerViewPanel}）直接放在列表区域的
+     * 位置里，顶栏和工具条沿用首页这一套，返回键也按首页的层级走。
      */
-    private void showHikerEntry(Site home) {
-        requestNormalChrome();
-        showNativeContent();
-        setCategories(Result.empty());
-        mBinding.state.setVisibility(View.VISIBLE);
-        mBinding.state.setEmptyContent(
-                R.string.hiker_view_title,
-                R.string.hiker_view_entry_desc,
-                R.string.hiker_view_entry_action,
-                view -> HikerViewEntry.open(requireActivity(), home.getKey()));
-        mBinding.state.showEmpty();
-        if (!hikerLaunched) {
-            hikerLaunched = true;
-            HikerViewEntry.open(requireActivity(), home.getKey());
+    private void showHikerPage(Site home) {
+        boolean same = mHiker != null && TextUtils.equals(mHiker.getSiteKey(), home.getKey());
+        if (!same) {
+            destroyHikerPage(true);
+            mHiker = new HikerViewPanel(requireActivity(), home.getKey(), home.getApi(), mHikerListener);
+            mBinding.hikerView.removeAllViews();
+            mBinding.hikerView.addView(mHiker, new android.widget.FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
+        // 与 WebHome 一致：进入和刷新都只看这个开关，不沿用上一轮的状态。
+        mHikerFullscreen = Setting.isHikerViewFullscreen();
+        // 以前的占位卡（标题+说明+进入按钮）从这里彻底退场：列表区域直接就是海阔视图。
+        mBinding.state.setVisibility(View.GONE);
+        mBinding.hikerView.setVisibility(View.VISIBLE);
+        if (mWeb != null) mWeb.hide();
+        hideNativeContent();
+        applyHikerChrome();
+        updateToolbarMenu();
     }
+
+    /** 收起海阔视图但不丢会话：切回同一个源时页面还停在原处（页面栈与滚动位置都在会话里）。 */
+    private void hideHikerPage() {
+        if (mHiker == null) return;
+        mBinding.hikerView.setVisibility(View.GONE);
+        mHikerFullscreen = false;
+    }
+
+    /** 彻底拆掉面板；换源或离开页面时用，{@code releaseSession} 决定要不要连页面栈一起丢。 */
+    private void destroyHikerPage(boolean releaseSession) {
+        if (mHiker != null) {
+            mBinding.hikerView.removeAllViews();
+            mHiker.destroy(releaseSession);
+            mHiker = null;
+        }
+        mBinding.hikerView.setVisibility(View.GONE);
+        mHikerFullscreen = false;
+    }
+
+    /** 设置里切了「海阔视图全屏」：正看着的海阔视图立刻跟上，关掉开关就当场退出全屏。 */
+    public void applyHikerFullscreenSetting() {
+        if (mHiker == null) return;
+        mHikerFullscreen = Setting.isHikerViewFullscreen() && mHikerFullscreen;
+        applyHikerChrome();
+    }
+
+    private boolean isHikerVisible() {
+        return mHiker != null && mBinding.hikerView.getVisibility() == View.VISIBLE;
+    }
+
+    /** 全屏只影响顶栏和海阔面板的上边距，别的一概不动：布局就是 WebHome 那一套。 */
+    private void applyHikerChrome() {
+        boolean full = mHikerFullscreen && isHikerVisible();
+        mBinding.appBar.setExpanded(true, false);
+        mBinding.appBar.setVisibility(full ? View.GONE : View.VISIBLE);
+        ViewGroup.LayoutParams params = mBinding.hikerView.getLayoutParams();
+        if (params instanceof ViewGroup.MarginLayoutParams margins) {
+            margins.topMargin = full ? 0 : mHomeWebTopMargin;
+            mBinding.hikerView.setLayoutParams(margins);
+        }
+        updateToolbarMenu();
+    }
+
+    /**
+     * 首页返回键先问海阔视图。
+     *
+     * <p>层级是「页面里的浮层 → 页面栈上一层 → 到底了才轮到全屏和退出」：
+     * 面板自己逐层退，退到根时回调 {@link #onHikerExit()}；全屏就先退全屏，
+     * 非全屏才真正退出页面。
+     *
+     * @return true 表示这次返回已经被海阔视图消费
+     */
+    public boolean onHikerBack() {
+        if (!isHikerVisible() || mHiker == null) return false;
+        mHiker.back();
+        return true;
+    }
+
+    private void onHikerExit() {
+        if (mHikerFullscreen) {
+            mHikerFullscreen = false;
+            applyHikerChrome();
+            com.github.catvod.crawler.SpiderDebug.log("hiker", "海阔视图返回：页面栈到底，先退出全屏");
+            return;
+        }
+        // 非全屏且页面栈到底：交给首页退出
+        HomeActivity activity = homeActivity();
+        if (activity != null) activity.finish();
+    }
+
+    private final HikerViewPanel.Listener mHikerListener = new HikerViewPanel.Listener() {
+
+        @Override
+        public com.fongmi.android.tv.plugin.hiker.HikerViewBridge.Host host() {
+            return mHikerHost;
+        }
+
+        @Override
+        public void onExitRequested() {
+            if (getActivity() == null) return;
+            getActivity().runOnUiThread(VodFragment.this::onHikerExit);
+        }
+
+        @Override
+        public boolean isNight() {
+            try {
+                return (getResources().getConfiguration().uiMode
+                        & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                        == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+            } catch (Throwable e) {
+                return false;
+            }
+        }
+    };
+
+    /** 海阔视图的起播/外跳：和整页形态共用同一套做法，区别只是这里用 Fragment 的身份。 */
+    private final com.fongmi.android.tv.plugin.hiker.HikerViewBridge.Host mHikerHost =
+            new com.fongmi.android.tv.plugin.hiker.HikerViewBridge.Host() {
+
+        @Override
+        public void onPlay(String url, org.json.JSONObject header, String name) {
+            java.util.Map<String, String> headers = new java.util.LinkedHashMap<>();
+            if (header != null) {
+                java.util.Iterator<String> it = header.keys();
+                while (it.hasNext()) {
+                    String key = it.next();
+                    headers.put(key, header.optString(key));
+                }
+            }
+            String playUrl = com.fongmi.android.tv.plugin.hiker.HikerPlay.resolve(url, headers);
+            final android.app.Activity activity = getActivity();
+            if (activity == null) return;
+            activity.runOnUiThread(() -> {
+                try {
+                    com.fongmi.android.tv.ui.activity.VideoActivity.push(activity,
+                            com.fongmi.android.tv.utils.Sniffer.pushPayload(playUrl, headers, name), name);
+                } catch (Throwable e) {
+                    com.github.catvod.crawler.SpiderDebug.log("hiker", "hikerView 起播失败 url=%s err=%s",
+                            com.fongmi.android.tv.utils.Sniffer.pushUrl(url), e.toString());
+                    com.fongmi.android.tv.utils.Notify.show(R.string.hiker_view_play_failed);
+                }
+            });
+        }
+
+        @Override
+        public void onPlayVod(String vodId, String name, String pic, String episodeUrl) {
+            final android.app.Activity activity = getActivity();
+            Site home = getHome();
+            if (activity == null || home == null) return;
+            final String siteKey = home.getKey();
+            activity.runOnUiThread(() -> {
+                try {
+                    com.fongmi.android.tv.ui.activity.VideoActivity.startEpisode(activity, siteKey, vodId, name, pic, "", episodeUrl);
+                } catch (Throwable e) {
+                    com.github.catvod.crawler.SpiderDebug.log("hiker", "hikerView 起播失败 vod=%s episode=%s err=%s",
+                            vodId, episodeUrl, e.toString());
+                    com.fongmi.android.tv.utils.Notify.show(R.string.hiker_view_play_failed);
+                }
+            });
+        }
+
+        @Override
+        public void onMediaHeaders(org.json.JSONObject header) {
+            // 请求头由面板自己存（页面里的图片要按它去代取），这里不用做别的。
+        }
+
+        @Override
+        public void onToast(String text) {
+            if (!TextUtils.isEmpty(text)) com.fongmi.android.tv.utils.Notify.show(text);
+        }
+
+        @Override
+        public void onExternal(String url) {
+            final android.app.Activity activity = getActivity();
+            if (TextUtils.isEmpty(url) || activity == null) return;
+            try {
+                activity.startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url)));
+            } catch (Throwable e) {
+                com.fongmi.android.tv.utils.Notify.show(R.string.hiker_view_failed);
+            }
+        }
+
+        @Override
+        public void onExit() {
+            onHikerExit();
+        }
+    };
 
     private void clearPagerTypes() {
         clearPages();
@@ -765,6 +953,12 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
 
     @Override
     public boolean canBack() {
+        // 海阔视图在场时返回归它：页面浮层 → 页面栈上一层 → 到底后退全屏 → 非全屏才退出 App。
+        // 面板是异步逐层退的（要等页面答完「有没有浮层」），所以这一次必须算已消费。
+        if (mHiker != null && isHikerVisible()) {
+            onHikerBack();
+            return false;
+        }
         if (mWeb != null && mWeb.handleBack()) return false;
         if (isNativeChromeHidden()) {
             requestNormalChrome();
@@ -779,6 +973,8 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     @Override
     public void onDestroyView() {
         requestNormalChrome();
+        // 视图销毁就把面板拆掉（WebView 不拆会漏）；会话留着，回来还在原页面。
+        destroyHikerPage(false);
         if (mWeb != null) mWeb.destroy();
         followingBadge = null;
         EventBus.getDefault().unregister(this);
@@ -789,8 +985,6 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     public void onResume() {
         super.onResume();
         if (mWeb != null) mWeb.onResume();
-        // 从海阔视图退回来时复位：下次刷新/切源才重新自动进，不会被反复推回去。
-        hikerLaunched = false;
         updateToolbarMenu();
     }
 
@@ -895,6 +1089,7 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     }
 
     private void showNativeContent() {
+        hideHikerPage();
         requestNormalChrome();
         mBinding.type.setVisibility(View.VISIBLE);
         updateTypeMoreVisible();

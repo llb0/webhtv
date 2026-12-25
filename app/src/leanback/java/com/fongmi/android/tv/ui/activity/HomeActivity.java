@@ -63,6 +63,7 @@ import com.fongmi.android.tv.service.DLNARendererService;
 import com.fongmi.android.tv.ui.activity.SmbBrowserActivity;
 import com.fongmi.android.tv.setting.AppBranding;
 import com.fongmi.android.tv.setting.CustomCspSetting;
+import com.fongmi.android.tv.plugin.hiker.HikerViewPanel;
 import com.fongmi.android.tv.setting.Setting;
 import com.fongmi.android.tv.setting.SiteViewSetting;
 import com.fongmi.android.tv.theme.WebHtvAlertDialogBuilder;
@@ -140,6 +141,10 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     private TypeAdapter mTypeAdapter;
     private FolderFragment mFolder;
     private HomeWebController mWeb;
+    /** 海阔视图内嵌面板：与 WebHome 同一块 overlay 位置，布局与顶栏完全一致。 */
+    private HikerViewPanel mHiker;
+    /** 海阔视图是不是全屏。设置里开了「海阔视图全屏」时，进来源就是全屏入口。 */
+    private boolean mHikerFullscreen;
     private WebView mHomeWeb;
     private Result mResult;
     private Result mHomeResult;
@@ -160,7 +165,6 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
      * 的入口上，不再自动弹回去。所以要记「已经为哪个源推过」，不用布尔位——换到别的源再
      * 回来，仍然应该自动进。
      */
-    private String hikerLaunchedKey;
     /**
      * 配置重载期间的首页刷新防抖，与定制布局同一套判据：首启、手动刷新、刚加载完 1 秒内
      * 到来的 VOD 事件都不要再发一次 HOME，否则首页会取两遍、闪一下（失败回滚也是这条路径）。
@@ -1068,10 +1072,11 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         // 判据与手机端同一份（HikerViewEntry），且不看 forceNative——「回退到原生列表」
         // 的那几条路径也不能把一个配了海阔视图的源拉回网格。
         if (com.fongmi.android.tv.plugin.hiker.HikerViewEntry.enabled(getHome().getKey())) {
-            showHikerEntry(getHome());
+            showHikerPage(getHome());
             return;
         }
-        // 不是海阔源：把 showHikerEntry 封掉的列表焦点还回来，否则整页方向键都动不了。
+        // 不是海阔源：收起海阔面板，并把 showHikerPage 封掉的列表焦点还回来，否则整页方向键都动不了。
+        hideHikerPage();
         mBinding.recycler.setDescendantFocusability(android.view.ViewGroup.FOCUS_AFTER_DESCENDANTS);
         if (!forceNative && WebHomeTarget.canLoad(getHome())) {
             ensureWebView();
@@ -1104,61 +1109,187 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     }
 
     /**
-     * 海阔视图源在电视首页的落点。
+     * 海阔视图：这个源整站由规则自己渲染，首页这一层的分类/网格没有意义。
      *
-     * <p>不留一片空白：收起分类行与网格，换成「标题 + 说明 + 进入海阔视图」的空态，
-     * 并按源 key 记一次自动进入，退出后停在这个入口上、不再自动弹回（与手机端
-     * {@code VodFragment.showHikerEntry} 同一套语义）。
+     * <p>面板（{@link HikerViewPanel}）直接放进 overlay，和 WebHome 是同一块位置、同一套顶栏，
+     * 不再先给一张空态卡再跳到独立整页。设置里开了「海阔视图全屏」时，换源与 App 启动
+     * 进来就是全屏；非全屏只能由返回键从全屏退回，不能手动切。
      *
-     * <p>焦点必须交给空态里的主动作：电视上此时网格与分类行都被收起，若焦点无处可落，
-     * 遥控器的确认键就没有对象，用户只能按返回。
+     * <p>焦点：overlay 盖住网格时，底层列表仍可聚焦，方向键一按焦点就钻进去、屏幕上却没有焦点框。
+     * 所以期间把 recycler 的焦点整块封住，焦点交给网页。
      */
-    private void showHikerEntry(Site home) {
+    private void showHikerPage(Site home) {
+        boolean same = mHiker != null && TextUtils.equals(mHiker.getSiteKey(), home.getKey());
+        if (!same) {
+            destroyHikerPage(true);
+            mHiker = new HikerViewPanel(this, home.getKey(), home.getApi(), mHikerListener);
+            mBinding.hikerOverlay.removeAllViews();
+            mBinding.hikerOverlay.addView(mHiker, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        }
+        // 与 WebHome 一致：进入和刷新都只看这个开关，不沿用上一轮的状态。
+        mHikerFullscreen = Setting.isHikerViewFullscreen();
+        mBinding.hikerOverlay.setVisibility(View.VISIBLE);
         if (mWeb != null) mWeb.hide();
         hideWebOverlay();
-        applyTvChrome(TV_NORMAL);
-        mBinding.recycler.setVisibility(View.VISIBLE);
-        // 空态是盖在列表上的一层，底下的功能行/历史行仍然可聚焦：方向键一按焦点就钻进去，
-        // 屏幕上没有焦点框、也退不回按钮，用户只能刷新或重启。空态期间把底层焦点整块封住。
         mBinding.recycler.setDescendantFocusability(android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS);
-        mBinding.typeRecycler.setVisibility(View.GONE);
-        mResult = Result.empty();
-        mHomeResult = Result.empty();
-        loadingHomeCategory = false;
-        // 不清 mAdapter：顶部功能行与历史行是 setFunc()/getHistory() 建的，切回非海阔源时
-        // getVideo() 不会再重建它们，清掉会让首页少一块。空态本身会把整个内容区盖住，
-        // 背后的列表看不到。
-        mBinding.progressLayout.setEmptyContent(R.string.hiker_view_title,
-                R.string.hiker_view_entry_desc, R.string.hiker_view_entry_action,
-                view -> com.fongmi.android.tv.plugin.hiker.HikerViewEntry.open(this, home.getKey()));
-        mBinding.progressLayout.showEmpty();
-        mBinding.progressLayout.post(() -> {
-            View action = mBinding.progressLayout.findViewById(R.id.action);
-            if (action != null && action.getVisibility() == View.VISIBLE) action.requestFocus();
-        });
-        String key = home.getKey();
-        SpiderDebug.log("hiker", "hikerView 电视首页入口 key=%s auto=%s", key,
-                String.valueOf(!TextUtils.equals(hikerLaunchedKey, key)));
-        if (!TextUtils.equals(hikerLaunchedKey, key)) {
-            hikerLaunchedKey = key;
-            com.fongmi.android.tv.plugin.hiker.HikerViewEntry.open(this, key);
-        }
+        applyHikerChrome();
+        SpiderDebug.log("hiker", "hikerView 电视内嵌 key=%s fullscreen=%s", home.getKey(),
+                String.valueOf(mHikerFullscreen));
     }
 
-    @Subscribe(threadMode = ThreadMode.MAIN)
-    public void onHomeContent(RefreshEvent.HomeContent event) {
-        Site site = getHome();
-        if (!event.matchesSite(site.getKey())) return;
-        if (mWeb != null && mWeb.isVisible()) {
-            if (!mWeb.load(site, true)) getVideo(true);
+    /** 收起海阔面板但不丢会话：切回同源时页面还停在原处。 */
+    private void hideHikerPage() {
+        if (mHiker == null) return;
+        mBinding.hikerOverlay.setVisibility(View.GONE);
+        mHikerFullscreen = false;
+    }
+
+    private void destroyHikerPage(boolean releaseSession) {
+        if (mHiker != null) {
+            mBinding.hikerOverlay.removeAllViews();
+            mHiker.destroy(releaseSession);
+            mHiker = null;
+        }
+        mBinding.hikerOverlay.setVisibility(View.GONE);
+        mHikerFullscreen = false;
+    }
+
+    private boolean isHikerVisible() {
+        return mHiker != null && mBinding.hikerOverlay.getVisibility() == View.VISIBLE;
+    }
+
+    /** 全屏 = 收起顶栏，别的一概不动：位置与 WebHome 完全一致。 */
+    private void applyHikerChrome() {
+        boolean full = mHikerFullscreen && isHikerVisible();
+        applyTvChrome(full ? TV_FULL : TV_OVERLAY);
+        syncHikerOverlayLayout();
+        if (mHiker != null && mHiker.webView() != null) mHiker.webView().requestFocus();
+    }
+
+    private void syncHikerOverlayLayout() {
+        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) mBinding.hikerOverlay.getLayoutParams();
+        int top = constrainWebBelowToolbar() ? toolbarHeight() : 0;
+        if (params.topMargin == top) return;
+        params.topMargin = top;
+        mBinding.hikerOverlay.setLayoutParams(params);
+    }
+
+    /** 设置里切了「海阔视图全屏」：正在看的海阔视图立刻跟上，关掉开关就当场退出全屏。 */
+    public void refreshHikerViewFullscreenState() {
+        if (mHiker == null) return;
+        mHikerFullscreen = Setting.isHikerViewFullscreen() && mHikerFullscreen;
+        applyHikerChrome();
+    }
+
+    /** 返回键先给海阔视图：层级是「页面浮层 → 页面栈上一层 → 到底了退全屏 → 非全屏才退出」。 */
+    private boolean consumeHikerBack() {
+        if (!isHikerVisible() || mHiker == null) return false;
+        mHiker.back();
+        return true;
+    }
+
+    private void onHikerExit() {
+        if (mHikerFullscreen) {
+            mHikerFullscreen = false;
+            applyHikerChrome();
+            SpiderDebug.log("hiker", "海阔视图返回：页面栈到底，先退出全屏");
             return;
         }
-        if (loadingHomeCategory) {
-            loadingHomeCategory = false;
-            mAdapter.remove("progress");
-        }
-        mViewModel.refreshHomeContent(site);
+        exitHome();
     }
+
+    private final HikerViewPanel.Listener mHikerListener = new HikerViewPanel.Listener() {
+
+        @Override
+        public com.fongmi.android.tv.plugin.hiker.HikerViewBridge.Host host() {
+            return mHikerHost;
+        }
+
+        @Override
+        public void onExitRequested() {
+            runOnUiThread(HomeActivity.this::onHikerExit);
+        }
+
+        @Override
+        public boolean isNight() {
+            try {
+                return (getResources().getConfiguration().uiMode
+                        & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                        == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+            } catch (Throwable e) {
+                return true;
+            }
+        }
+    };
+
+    private final com.fongmi.android.tv.plugin.hiker.HikerViewBridge.Host mHikerHost =
+            new com.fongmi.android.tv.plugin.hiker.HikerViewBridge.Host() {
+
+        @Override
+        public void onPlay(String url, org.json.JSONObject header, String name) {
+            java.util.Map<String, String> headers = new java.util.LinkedHashMap<>();
+            if (header != null) {
+                java.util.Iterator<String> it = header.keys();
+                while (it.hasNext()) {
+                    String key = it.next();
+                    headers.put(key, header.optString(key));
+                }
+            }
+            String playUrl = com.fongmi.android.tv.plugin.hiker.HikerPlay.resolve(url, headers);
+            runOnUiThread(() -> {
+                try {
+                    com.fongmi.android.tv.ui.activity.VideoActivity.push(HomeActivity.this,
+                            com.fongmi.android.tv.utils.Sniffer.pushPayload(playUrl, headers, name), name);
+                } catch (Throwable e) {
+                    SpiderDebug.log("hiker", "hikerView 起播失败 url=%s err=%s",
+                            com.fongmi.android.tv.utils.Sniffer.pushUrl(url), e.toString());
+                    com.fongmi.android.tv.utils.Notify.show(R.string.hiker_view_play_failed);
+                }
+            });
+        }
+
+        @Override
+        public void onPlayVod(String vodId, String name, String pic, String episodeUrl) {
+            Site home = getHome();
+            if (home == null) return;
+            final String siteKey = home.getKey();
+            runOnUiThread(() -> {
+                try {
+                    com.fongmi.android.tv.ui.activity.VideoActivity.startEpisode(HomeActivity.this, siteKey, vodId, name, pic, "", episodeUrl);
+                } catch (Throwable e) {
+                    SpiderDebug.log("hiker", "hikerView 起播失败 vod=%s episode=%s err=%s",
+                            vodId, episodeUrl, e.toString());
+                    com.fongmi.android.tv.utils.Notify.show(R.string.hiker_view_play_failed);
+                }
+            });
+        }
+
+        @Override
+        public void onMediaHeaders(org.json.JSONObject header) {
+            // 请求头由面板自己存，页面里的图片要按它去代取。
+        }
+
+        @Override
+        public void onToast(String text) {
+            if (!TextUtils.isEmpty(text)) com.fongmi.android.tv.utils.Notify.show(text);
+        }
+
+        @Override
+        public void onExternal(String url) {
+            if (TextUtils.isEmpty(url)) return;
+            try {
+                startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)));
+            } catch (Throwable e) {
+                com.fongmi.android.tv.utils.Notify.show(R.string.hiker_view_failed);
+            }
+        }
+
+        @Override
+        public void onExit() {
+            onHikerExit();
+        }
+    };
 
     private void showWebOverlay() {
         mBinding.webOverlay.setVisibility(View.VISIBLE);
@@ -1938,7 +2069,9 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
 
     @Override
     protected void onBackInvoked() {
-        if (mWeb != null && mWeb.isVisible() && mWeb.handleBack()) {
+        if (consumeHikerBack()) {
+            return;
+        } else if (mWeb != null && mWeb.isVisible() && mWeb.handleBack()) {
             return;
         } else if (mWeb != null && mWeb.isVisible() && consumeTvFullscreenBack()) {
             return;

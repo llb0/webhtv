@@ -106,6 +106,7 @@ public class SettingEnhanceActivity extends BaseActivity {
         mBinding.webHomeExtension.setOnLongClickListener(this::clearWebHomeExtension);
         mBinding.webHomeTheme.setOnClickListener(view -> WebHomeThemeDialog.show(this, this::setText));
         mBinding.webHomeFullscreen.setOnClickListener(this::setWebHomeFullscreen);
+        mBinding.hikerViewFullscreen.setOnClickListener(this::setHikerViewFullscreen);
         mBinding.cspWarmup.setOnClickListener(this::setCspWarmup);
         mBinding.playbackArtworkWall.setOnClickListener(this::setPlaybackArtworkWall);
         mBinding.playbackWebhook.setOnClickListener(view -> ViewingRecordSyncDialog.show(this, this::setText));
@@ -206,6 +207,7 @@ public class SettingEnhanceActivity extends BaseActivity {
         });
         safeSet("webHomeTheme", mBinding.webHomeThemeText, () -> WebHomeThemeDialog.summary(this));
         safeSet("webHomeFullscreen", mBinding.webHomeFullscreenText, () -> getSwitch(Setting.isWebHomeFullscreen()));
+        safeSet("hikerViewFullscreen", mBinding.hikerViewFullscreenText, () -> getSwitch(Setting.isHikerViewFullscreen()));
         safeSet("cspWarmup", mBinding.cspWarmupText, this::getCspWarmupText);
         safeSet("playbackArtworkWall", mBinding.playbackArtworkWallText, () -> getSwitch(Setting.isPlaybackArtworkWall()));
         safeSet("playbackWebhook", mBinding.playbackWebhookText, () -> ViewingRecordSyncStore.summary(this));
@@ -351,6 +353,11 @@ public class SettingEnhanceActivity extends BaseActivity {
     private void setWebHomeFullscreen(View view) {
         Setting.putWebHomeFullscreen(!Setting.isWebHomeFullscreen());
         setSummary(mBinding.webHomeFullscreenText, getSwitch(Setting.isWebHomeFullscreen()));
+    }
+
+    private void setHikerViewFullscreen(View view) {
+        Setting.putHikerViewFullscreen(!Setting.isHikerViewFullscreen());
+        setSummary(mBinding.hikerViewFullscreenText, getSwitch(Setting.isHikerViewFullscreen()));
     }
 
     private void setCspWarmup(View view) {

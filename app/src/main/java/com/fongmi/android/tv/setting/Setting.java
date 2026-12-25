@@ -737,6 +737,19 @@ public class Setting {
         Prefers.put("web_home_fullscreen", fullscreen);
     }
 
+    /**
+     * 海阔视图全屏：是否允许海阔视图（规则自绘页面）在手机端工具条上出现全屏按钮。
+     *
+     * <p>与「WebHome 主页全屏」并列、同样默认关闭；电视端没有全屏按钮，不受这一项影响。
+     */
+    public static boolean isHikerViewFullscreen() {
+        return Prefers.getBoolean("hiker_view_fullscreen", false);
+    }
+
+    public static void putHikerViewFullscreen(boolean fullscreen) {
+        Prefers.put("hiker_view_fullscreen", fullscreen);
+    }
+
     public static boolean isPlaybackArtworkWall() {
         return Prefers.getBoolean("playback_artwork_wall", true);
     }

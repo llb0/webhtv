@@ -459,6 +459,13 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
         onWebHomeChromeChanged(getWebHomeChromeMode());
     }
 
+    /** 设置里切了「海阔视图全屏」：正在看的海阔视图立刻跟着变，不用退出重进。 */
+    public void refreshHikerViewFullscreenState() {
+        if (mManager == null) return;
+        VodFragment fragment = (VodFragment) mManager.getFragment(0);
+        if (fragment != null) fragment.applyHikerFullscreenSetting();
+    }
+
     private JsonObject normalWebHomeChrome() {
         JsonObject object = new JsonObject();
         object.addProperty("mode", "normal");

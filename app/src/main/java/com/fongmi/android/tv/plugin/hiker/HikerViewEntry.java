@@ -28,7 +28,7 @@ public final class HikerViewEntry {
      * 当前活着的海阔视图实例，按源记。
      *
      * <p>同一个源同时开两份是「切到海阔视图弹两个首页、要按两次返回才退得出去」的根子：
-     * 首页自动进一次（{@code VodFragment.showHikerEntry}）、视图设置里选这一档又开一次
+     * 首页自动进一次（首页内嵌的 {@code HikerViewPanel}）、视图设置里选这一档又开一次
      * （{@code SiteViewDialog}），两条路互相不知道对方开过，清单里的 singleTop 也只挡
      * 「栈顶就是它」的重复，挡不住前后脚两次 startActivity。所以这里做唯一收口：
      * 同一源已经有活着的实例就只把它提到前台，不再新建。

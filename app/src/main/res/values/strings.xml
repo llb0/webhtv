@@ -649,6 +649,7 @@
     <string name="setting_web_home_theme_recovery_success">Theme version updated</string>
     <string name="setting_web_home_theme_recovery_failed">Unable to update the theme version</string>
     <string name="setting_web_home_fullscreen">WebHome homepage fullscreen</string>
+    <string name="setting_hiker_view_fullscreen">Hiker view fullscreen</string>
     <string name="setting_csp_warmup">CSP warmup</string>
     <string name="setting_csp_warmup_default">Default</string>
     <string name="setting_csp_warmup_custom">Custom</string>

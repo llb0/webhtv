@@ -1,0 +1,568 @@
+package com.fongmi.android.tv.plugin.hiker;
+
+import android.annotation.SuppressLint;
+import android.content.Context;
+import android.graphics.Color;
+import android.text.TextUtils;
+import android.util.LruCache;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.ConsoleMessage;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import android.widget.TextView;
+
+import com.fongmi.hiker.engine.HikerImageHeaders;
+import com.github.catvod.crawler.SpiderDebug;
+
+import org.json.JSONObject;
+
+import java.io.ByteArrayInputStream;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
+
+/**
+ * 海阔视图本体：可以放进任何容器的一块 View，而不是一整页 Activity。
+ *
+ * <p>以前它只有一个「整页 Activity」形态，于是首页碰到海阔源只能留一张占位卡再把用户推去另一个页面，
+ * 来回跳的割裂感就是这么来的。这里把「页面 + 会话 + 桥」抽成 View：首页列表区域直接放它，
+ * 顶栏、工具条、全屏、返回全都沿用首页那一套；独立入口仍然可以用一层壳装它（{@link HikerViewActivity}）。
+ *
+ * <p>返回语义按页面的真实结构分层，由宿主决定最后一步：
+ * 页面里开着的浮层 → 页面栈上一层 → 栈到底了交给 {@link Listener#onExitRequested()}，
+ * 那时是全屏就退全屏、不是全屏才退出页面。面板本身不碰窗口状态。
+ */
+public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host {
+
+    public interface Listener {
+
+        /** 起播、外部跳转、吐司这些动作交给宿主：面板不持有 Activity 身份。 */
+        HikerViewBridge.Host host();
+
+        /** 页面栈已经退到底（页面里的浮层也没有了）：退全屏还是退出页面，由宿主按当前状态决定。 */
+        void onExitRequested();
+
+        /** 宿主外观当前是不是深色：海阔视图跟着宿主的深浅色走。 */
+        boolean isNight();
+    }
+
+    private static final String TAG = "hiker";
+    private static final String PAGE = "file:///android_asset/hiker-view/index.html";
+    private static final OkHttpClient HTTP = new OkHttpClient.Builder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .build();
+
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final LruCache<String, byte[]> images = new LruCache<String, byte[]>(24 * 1024 * 1024) {
+        @Override
+        protected int sizeOf(String key, byte[] value) {
+            return value == null ? 0 : value.length;
+        }
+    };
+    /** 图片的真实 Content-Type：交给 WebView 时按它回，别拿 URL 后缀猜。 */
+    private final LruCache<String, String> imageMimes = new LruCache<String, String>(2048);
+
+    private final Listener listener;
+    private final String siteKey;
+    private final String api;
+
+    private WebView web;
+    private TextView hint;
+    private HikerPageSession session;
+    private HikerViewBridge bridge;
+    private String ruleUa = "";
+    /** 图集/正文自带的请求头（规则给的 Referer/Cookie）：页面里的图片要按它去取，否则多半 403。 */
+    private volatile Map<String, String> mediaHeaders = new LinkedHashMap<>();
+    private int delivered;
+    /** 焦点注入日志只打前几次：一直打会把日志刷满，注入本身每次都要做。 */
+    private int focusInjected;
+    /** 最近一次应用到页面的深浅色：回到前台时拿它和当前值比，变了才重设。 */
+    private boolean appliedNight;
+    private boolean destroyed;
+
+    public HikerViewPanel(Context context, String siteKey, String api, Listener listener) {
+        super(context);
+        this.listener = listener;
+        this.siteKey = siteKey;
+        this.api = api;
+        this.session = HikerPageSession.attach(siteKey, api);
+        this.ruleUa = ruleUa();
+        this.appliedNight = isNight();
+        build();
+        setupWeb();
+    }
+
+    public String getSiteKey() {
+        return siteKey;
+    }
+
+    public WebView webView() {
+        return web;
+    }
+
+    private boolean isNight() {
+        return listener != null && listener.isNight();
+    }
+
+    private int background() {
+        return Color.parseColor(isNight() ? "#121212" : "#FFFFFF");
+    }
+
+    private void build() {
+        // 容器底色跟着主题：页面还没画出来、或者表层滚动回弹时露的是它，写死深色在浅色模式下会闪黑。
+        setBackgroundColor(background());
+        // 用宿主 context 直接建 WebView。以前这里是「派生一个强制 uiMode 的 context」，
+        // 想靠它把内核的 prefers-color-scheme 掰到与宿主一致；实测无效：
+        // 加了之后日志里 night=true 时页面仍报 dark:0，说明 WebView 不从这里取偏好。
+        // 内核「别暗化」这件事只由页面 head 里的 color-scheme 声明负责，见 index.html。
+        web = new WebView(getContext());
+        addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        hint = new TextView(getContext());
+        hint.setText(com.fongmi.android.tv.R.string.hiker_view_loading);
+        hint.setTextColor(Color.parseColor("#99FFFFFF"));
+        hint.setTextSize(15);
+        hint.setGravity(Gravity.CENTER);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.CENTER;
+        addView(hint, lp);
+    }
+
+    /**
+     * 关掉这个 WebView 的强制深色，只留一层。
+     *
+     * <p>以前这里是三层叠加（WebSettingsCompat 的 ALGORITHMIC_DARKENING / FORCE_DARK、
+     * Framework 的 setForceDark、View 的 setForceDarkAllowed），外加主题属性和整棵视图树递归设置。
+     * 层数多并不等于稳：日志里三层全开时页面照样被反色，说明真正起作用的不是它们。
+     *
+     * <p>现在只留 API 29 起的 {@code WebView.setForceDarkAllowed(false)}：View 级硬开关，
+     * 与「内核把页面当浅色页」的判断无关，作为页面 color-scheme 声明之外的兜底。
+     */
+    private void applyNoForceDark() {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q && web != null) {
+                web.setForceDarkAllowed(false);
+            }
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "关闭 WebView 强制深色失败 err=%s", HikerPageSession.describe(e));
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private void setupWeb() {
+        WebSettings settings = web.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setDatabaseEnabled(true);
+        settings.setAllowFileAccess(true);
+        settings.setAllowContentAccess(true);
+        settings.setLoadsImagesAutomatically(true);
+        settings.setMediaPlaybackRequiresUserGesture(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        settings.setUseWideViewPort(true);
+        settings.setLoadWithOverviewMode(false);
+        settings.setSupportZoom(false);
+        settings.setBuiltInZoomControls(false);
+        settings.setTextZoom(100);
+        applyNoForceDark();
+        if (!TextUtils.isEmpty(ruleUa)) settings.setUserAgentString(ruleUa);
+        web.setBackgroundColor(background());
+        web.setFocusable(true);
+        web.setFocusableInTouchMode(true);
+        web.setVerticalScrollBarEnabled(false);
+        web.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        bridge = new HikerViewBridge(web, session, this);
+        web.addJavascriptInterface(bridge, "hikerHost");
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage message) {
+                SpiderDebug.log(TAG, "hikerView console %s:%d %s",
+                        message.sourceId(), message.lineNumber(), message.message());
+                return true;
+            }
+        });
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (hint != null) hint.setVisibility(View.GONE);
+                // 电视上不给 WebView 焦点，方向键就落不到网页里
+                view.requestFocus();
+                boolean tv = com.fongmi.android.tv.utils.Util.isLeanback();
+                // 深色/浅色与宿主保持一致：页面里的 CSS 变量整套切换，不是只改个背景色。
+                String script = "window.HikerView && window.HikerView.start({tv:" + tv
+                        + ",ua:" + JSONObject.quote(ruleUa)
+                        + ",theme:" + JSONObject.quote(isNight() ? "dark" : "light") + "})";
+                view.evaluateJavascript(script, null);
+                probeTheme(view);
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, android.webkit.WebResourceError error) {
+                if (request == null || !request.isForMainFrame()) return;
+                // 电视上 WebView 是系统自带的旧内核（Android 8 常见 Chromium 60 左右），
+                // 页面资源加载失败时表现为「整屏空白、一条数据都没有」，不记日志就无从判断。
+                SpiderDebug.log(TAG, "hikerView 页面加载失败 code=%d desc=%s url=%s",
+                        String.valueOf(error == null ? -1 : error.getErrorCode()),
+                        error == null ? "" : String.valueOf(error.getDescription()),
+                        request.getUrl() == null ? "" : request.getUrl().toString());
+            }
+
+            @Override
+            public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
+                SpiderDebug.log(TAG, "hikerView 页面加载失败(旧回调) code=%d desc=%s url=%s", errorCode, description, failingUrl);
+            }
+
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                return intercept(request);
+            }
+        });
+        web.loadUrl(PAGE);
+    }
+
+    /**
+     * 图片走宿主网络层重发一次。
+     *
+     * <p>规则站的图片大多校验 UA/Referer，WebView 自己的请求头由不得我们改，
+     * 但 {@code shouldInterceptRequest} 里可以拿规则 UA 重新请求并把字节流还给 WebView；
+     * 顺带做了内存缓存，翻页来回滚动不会重下。只拦图片，别的资源一律放行。
+     */
+    private WebResourceResponse intercept(WebResourceRequest request) {
+        try {
+            if (request == null || !"GET".equalsIgnoreCase(request.getMethod())) return null;
+            // 主框架是 assets 里的页面本体，放行。
+            if (request.isForMainFrame()) return null;
+            String url = request.getUrl() == null ? "" : request.getUrl().toString();
+            if (!url.startsWith("http")) return null;
+            // 页面里走 http 的子资源只有站点图片（脚本与样式都在 assets 本地）。
+            // 不能再死盯 Accept 含 image/：部分 WebView 不把 Accept 透到这个回调里，
+            // accept 为 null 就整批放行给 WebView 自己请求，没有 Referer，防盗链站点一律空白。
+            String accept = request.getRequestHeaders() == null ? null : request.getRequestHeaders().get("Accept");
+            if (accept != null && !accept.isEmpty() && !accept.contains("image/") && !accept.contains("*/*")) return null;
+            byte[] data = images.get(url);
+            String mime = imageMimes.get(url);
+            if (data == null) {
+                String[] type = new String[1];
+                data = fetch(url, type);
+                if (data == null || data.length == 0) return null;
+                mime = type[0] == null ? "" : type[0];
+                // 拿回来的不是图片就交回 WebView：宁可让它自己再发一次，也不要喂错 MIME。
+                if (!mime.startsWith("image/")) {
+                    SpiderDebug.log(TAG, "hikerView 图片拦截跳过非图片 mime=%s url=%s", mime, url);
+                    return null;
+                }
+                images.put(url, data);
+                imageMimes.put(url, mime);
+            }
+            WebResourceResponse response = new WebResourceResponse(
+                    TextUtils.isEmpty(mime) ? mimeOf(url) : mime, null, new ByteArrayInputStream(data));
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("Cache-Control", "max-age=86400");
+            response.setResponseHeaders(headers);
+            return response;
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "hikerView 图片拦截失败 err=%s", e.toString());
+            return null;
+        }
+    }
+
+    /**
+     * 代取图片：补规则 UA 与 Referer。
+     *
+     * <p>Referer 按海阔 {@code GlideUtil.getGlideUrl} 的语义来：规则在图片地址后缀里写
+     * {@code @Referer=<值>} 就发这个值，写成 {@code @Referer=}（空）就不发 Referer 头。
+     * 以前这里按图片自身 host 自造一个 Referer，把「明确要求空 Referer」的站点（岛那类图床）
+     * 全挡了——它们只放行无 Referer 的请求。
+     *
+     * @param mimeOut 出参，回填服务端给的 Content-Type（已去掉 charset 后缀、转小写）
+     */
+    private byte[] fetch(String url, String[] mimeOut) {
+        Request.Builder builder = new Request.Builder()
+                .url(url)
+                .header("User-Agent", TextUtils.isEmpty(ruleUa) ? "Mozilla/5.0" : ruleUa);
+        for (Map.Entry<String, String> entry : mediaHeaders.entrySet()) {
+            String key = entry.getKey();
+            String value = entry.getValue();
+            if (TextUtils.isEmpty(key) || TextUtils.isEmpty(value)) continue;
+            if ("User-Agent".equalsIgnoreCase(key)) continue;
+            builder.header(key, value);
+        }
+        if (TextUtils.isEmpty(mediaHeaders.get("Referer"))) {
+            String referer = HikerImageHeaders.referer(url);
+            if (!TextUtils.isEmpty(referer)) builder.header("Referer", referer);
+        }
+        Request request = builder.build();
+        try (Response response = HTTP.newCall(request).execute()) {
+            if (mimeOut != null && mimeOut.length > 0) {
+                String type = response.header("Content-Type", "");
+                int semi = type.indexOf(';');
+                if (semi > 0) type = type.substring(0, semi);
+                mimeOut[0] = type.trim().toLowerCase();
+            }
+            ResponseBody body = response.body();
+            return body == null ? null : body.bytes();
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "hikerView 图片取不到 url=%s err=%s", url, e.toString());
+            return null;
+        }
+    }
+
+    private static String mimeOf(String url) {
+        String lower = url.toLowerCase();
+        int ask = lower.indexOf('?');
+        if (ask > 0) lower = lower.substring(0, ask);
+        if (lower.endsWith(".png")) return "image/png";
+        if (lower.endsWith(".webp")) return "image/webp";
+        if (lower.endsWith(".gif")) return "image/gif";
+        if (lower.endsWith(".svg")) return "image/svg+xml";
+        if (lower.endsWith(".bmp")) return "image/bmp";
+        return "image/jpeg";
+    }
+
+    /** 规则里写了自己的 UA 就用规则的：取图和页面内请求得跟脚本一致。 */
+    private String ruleUa() {
+        try {
+            JSONObject rule = HikerSiteStore.rule(HikerSpider.siteIdOf(api));
+            if (rule == null) return "";
+            JSONObject header = rule.optJSONObject("header");
+            String ua = header == null ? "" : header.optString("User-Agent", "");
+            if (TextUtils.isEmpty(ua)) ua = rule.optString("ua", "");
+            return ua;
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "hikerView 取规则 UA 失败 site=%s err=%s", siteKey, HikerPageSession.describe(e));
+            return "";
+        }
+    }
+
+    // ------------------------------------------------------------------ 焦点注入
+
+    /**
+     * 遥控方向键的兜底注入。
+     *
+     * <p>页面里的焦点导航（assets/hiker-view/focus.js）只在 WebView 自己持有 Android 焦点时才收得到按键。
+     * 有的盒子上焦点会停在根布局（WebView 加载完、或者从播放页回来之后），这时按方向键整页毫无反应，
+     * 看着像「页面卡死」。宿主在 dispatchKeyEvent 里把按键转进来，方向/确定键到达而 WebView 没焦点时，
+     * 先注入焦点再让它自己处理。
+     *
+     * @return 始终 false：按键继续按宿主原有路径分发
+     */
+    public boolean injectFocusKey(KeyEvent event) {
+        if (event != null && event.getAction() == KeyEvent.ACTION_DOWN && web != null && !web.hasFocus()) {
+            switch (event.getKeyCode()) {
+                case KeyEvent.KEYCODE_DPAD_UP:
+                case KeyEvent.KEYCODE_DPAD_DOWN:
+                case KeyEvent.KEYCODE_DPAD_LEFT:
+                case KeyEvent.KEYCODE_DPAD_RIGHT:
+                case KeyEvent.KEYCODE_DPAD_CENTER:
+                case KeyEvent.KEYCODE_ENTER:
+                    if (focusInjected++ < 3) {
+                        SpiderDebug.log(TAG, "hikerView 焦点注入 WebView keyCode=%d", event.getKeyCode());
+                    }
+                    web.requestFocus();
+                    break;
+                default:
+                    break;
+            }
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------------ 返回
+
+    /**
+     * 返回动作：先问页面有没有开着的浮层（线路「请选择」弹层、图集、正文），有就让页面自己收起，
+     * 这一次返回到此为止；页面说没有浮层，才退页面栈。
+     *
+     * <p>海阔本体里弹层是 Dialog，返回键先被 Dialog 吃掉；海阔视图把弹层画在网页里，
+     * 宿主若直接退栈，就成了「点›弹出对话框后按返回，对话框还在、下面的页面先退了一层」。
+     */
+    public void back() {
+        if (web != null) {
+            try {
+                web.evaluateJavascript(
+                        "(window.HikerView&&window.HikerView.backOverlay)?(window.HikerView.backOverlay()?'1':'0'):'0'",
+                        value -> {
+                            if (value != null && value.contains("1")) {
+                                SpiderDebug.log(TAG, "hikerView 返回：已先收起页面浮层");
+                                return;
+                            }
+                            stepBack();
+                        });
+                return;
+            } catch (Throwable e) {
+                SpiderDebug.log(TAG, "hikerView 返回时询问浮层失败 err=%s", HikerPageSession.describe(e));
+            }
+        }
+        stepBack();
+    }
+
+    /** 返回动作本体：让页面栈退一层，栈空了交给宿主（全屏就退全屏，否则才退出）。 */
+    private void stepBack() {
+        if (session == null) {
+            notifyExit();
+            return;
+        }
+        worker.execute(() -> {
+            JSONObject result;
+            try {
+                result = session.back();
+            } catch (Throwable e) {
+                SpiderDebug.log(TAG, "hikerView 返回上一页失败 err=%s", HikerPageSession.describe(e));
+                result = null;
+            }
+            JSONObject finalResult = result;
+            post(() -> {
+                if (finalResult == null || finalResult.optBoolean("back")) {
+                    notifyExit();
+                } else if (bridge != null) {
+                    bridge.deliver("host-" + (++delivered), finalResult);
+                }
+            });
+        });
+    }
+
+    private void notifyExit() {
+        post(() -> {
+            if (listener != null) listener.onExitRequested();
+        });
+    }
+
+    // ------------------------------------------------------------------ 主题
+
+    /**
+     * 配色自证：把「页面自己算出来的颜色」和「内核的暗色偏好」记进日志。
+     *
+     * <p>「深色模式下简介/线路/选集变黑」只有两种可能：页面里的颜色本来就算错了，
+     * 或者页面颜色是对的、被内核自动暗化又翻了一次。这两种在日志上完全不同：
+     * 前者 {@code varFg} 与 {@code txtFg} 一起是深色值；后者 {@code varFg} 仍是 {@code #f5f5f5}
+     * 而 {@code txtFg} 被压成 {@code rgb(0,0,0)}。已观测到的是后者，所以修复点在
+     * 「让内核别接管配色」——页面 head 里的 {@code color-scheme} 声明。
+     */
+    private void probeTheme(WebView view) {
+        try {
+            String js = "(function(){var b=getComputedStyle(document.body);"
+                    + "var r=document.querySelector('.rich');"
+                    + "var t=document.querySelector('.txt')||document.querySelector('.celltext');"
+                    + "var cell=document.querySelector('.cell');"
+                    + "var font=document.querySelector('.rich font,.rich span');"
+                    + "var root=getComputedStyle(document.documentElement);"
+                    + "return JSON.stringify({cls:document.documentElement.className,"
+                    + "bg:b.backgroundColor,fg:b.color,"
+                    + "richFg:r?getComputedStyle(r).color:'-',"
+                    + "txtFg:t?getComputedStyle(t).color:'-',"
+                    + "cellFg:cell?getComputedStyle(cell).color:'-',"
+                    + "fontFg:font?getComputedStyle(font).color:'-',"
+                    + "varFg:root.getPropertyValue('--fg').trim(),"
+                    + "varCellFg:root.getPropertyValue('--cell-fg').trim(),"
+                    + "scheme:document.documentElement.style.colorScheme||'-',"
+                    + "csGot:root.getPropertyValue('color-scheme').trim()||'-',"
+                    + "sheets:document.styleSheets.length,"
+                    + "dark:window.matchMedia('(prefers-color-scheme: dark)').matches?1:0,"
+                    + "ua:navigator.userAgent});})()";
+            view.evaluateJavascript(js, value -> SpiderDebug.log(TAG, "hikerView 配色自证 night=%s %s",
+                    String.valueOf(isNight()), value));
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "hikerView 配色自证失败 err=%s", HikerPageSession.describe(e));
+        }
+    }
+
+    /**
+     * 宿主外观切了深浅色：不重建 WebView，只把容器底色和页面里的 CSS 变量一起换掉。
+     *
+     * <p>重建会丢掉脚本状态、当前所在页面和滚动位置（用户只是切一下外观，不该被弹回首页）。
+     * 海阔视图的页面栈在会话里，页面本身就地换色即可。
+     */
+    public void refreshTheme() {
+        boolean night = isNight();
+        if (web == null || night == appliedNight) return;
+        appliedNight = night;
+        setBackgroundColor(background());
+        web.setBackgroundColor(background());
+        web.evaluateJavascript("window.HikerView && window.HikerView.setTheme("
+                + JSONObject.quote(night ? "dark" : "light") + ")", null);
+        SpiderDebug.log(TAG, "hikerView 按当前深浅色重设页面主题 night=%s", String.valueOf(night));
+    }
+
+    // ------------------------------------------------------------------ 桥回调
+
+    @Override
+    public void onPlay(String url, JSONObject header, String name) {
+        HikerViewBridge.Host host = listener == null ? null : listener.host();
+        if (host != null) host.onPlay(url, header, name);
+    }
+
+    @Override
+    public void onPlayVod(String vodId, String name, String pic, String episodeUrl) {
+        HikerViewBridge.Host host = listener == null ? null : listener.host();
+        if (host != null) host.onPlayVod(vodId, name, pic, episodeUrl);
+    }
+
+    @Override
+    public void onMediaHeaders(JSONObject header) {
+        Map<String, String> headers = new LinkedHashMap<>();
+        if (header != null) {
+            java.util.Iterator<String> it = header.keys();
+            while (it.hasNext()) {
+                String key = it.next();
+                headers.put(key, header.optString(key));
+            }
+        }
+        mediaHeaders = headers;
+    }
+
+    @Override
+    public void onToast(String text) {
+        HikerViewBridge.Host host = listener == null ? null : listener.host();
+        if (host != null) host.onToast(text);
+    }
+
+    @Override
+    public void onExternal(String url) {
+        HikerViewBridge.Host host = listener == null ? null : listener.host();
+        if (host != null) host.onExternal(url);
+    }
+
+    @Override
+    public void onExit() {
+        notifyExit();
+    }
+
+    // ------------------------------------------------------------------ 释放
+
+    /**
+     * 拆掉面板。
+     *
+     * @param releaseSession 只在用户真的离开这个源时传 true；被系统回收重建的情况下会话要留着，
+     *                       否则页面栈丢了，返回就退不回上一层
+     */
+    public void destroy(boolean releaseSession) {
+        if (destroyed) return;
+        destroyed = true;
+        if (web != null) {
+            web.removeJavascriptInterface("hikerHost");
+            web.stopLoading();
+            web.destroy();
+            web = null;
+        }
+        if (releaseSession) HikerPageSession.release(siteKey);
+        bridge = null;
+        session = null;
+        worker.shutdownNow();
+    }
+}
