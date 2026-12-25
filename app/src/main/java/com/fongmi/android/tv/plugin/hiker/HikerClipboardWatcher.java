@@ -9,9 +9,9 @@ import android.text.TextUtils;
 import androidx.appcompat.app.AlertDialog;
 
 import com.fongmi.android.tv.R;
-import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.setting.Setting;
 import com.fongmi.android.tv.theme.WebHtvAlertDialogBuilder;
+import com.fongmi.android.tv.ui.dialog.HikerImportDialog;
 import com.fongmi.android.tv.utils.Notify;
 import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.utils.Prefers;
@@ -168,8 +168,9 @@ public final class HikerClipboardWatcher {
             // 只有真的导进来了才记 mark：导入失败（网络、口令不完整）下次还得再问一遍
             Prefers.put(KEY_HANDLED, mark);
             SpiderDebug.log(TAG, "clipboard import ok count=%d", ids.size());
-            VodConfig.refreshHikerSites();
             Notify.show(String.format(activity.getString(R.string.hiker_import_done), ids.size()));
+            // 与设置里的导入入口同一个收尾：先重建站点列表，再问是否跳转，回答后才刷新首页
+            HikerImportDialog.afterImport(activity, ids, null);
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "clipboard import failed: %s", e.getMessage());
             // 无论成功失败都要给出结果，失败时把原因写清楚

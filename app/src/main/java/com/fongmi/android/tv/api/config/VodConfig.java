@@ -834,10 +834,19 @@ public class VodConfig extends BaseConfig {
      * 其它来源（远端配置、json/js/py 目录、idj、pq）原样保留，避免为了一个本地导入重新拉远端配置。
      */
     public static void refreshHikerSites() {
-        get().refreshHikerSitesInternal();
+        refreshHikerSites(true);
     }
 
-    private void refreshHikerSitesInternal() {
+    /**
+     * @param notifyHome 重建完是否通知首页重载。导入流程传 false：导入成功要接着问「是否跳转」，
+     *                   回答之前不能重载首页——两件事落在一起时，首页一边重载、提示一边弹出，
+     *                   提示会被刷新压在下面，用户只能自己去站点栏选。
+     */
+    public static void refreshHikerSites(boolean notifyHome) {
+        get().refreshHikerSitesInternal(notifyHome);
+    }
+
+    private void refreshHikerSitesInternal(boolean notifyHome) {
         List<Site> current = sites;
         if (current == null) return;
         Site previousHome = home;
@@ -871,6 +880,7 @@ public class VodConfig extends BaseConfig {
         if (resolved == null) resolved = previousHome;
         setHome(getConfig(), resolved, false);
         SpiderDebug.log("config-sites", "refresh hiker sites total=%s hiker=%s", String.valueOf(merged.size()), String.valueOf(hikerCount));
+        if (!notifyHome) return;
         ConfigEvent.vod();
         RefreshEvent.home();
     }

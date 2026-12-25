@@ -9,6 +9,8 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 
+import androidx.appcompat.app.AlertDialog;
+
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.bean.Site;
@@ -77,8 +79,7 @@ public final class HikerImportDialog {
             try {
                 java.util.List<String> ids = HikerSiteStore.importFile(new File(path));
                 Notify.show(String.format(activity.getString(R.string.hiker_import_done), ids.size()));
-                afterChange(callback);
-                askJump(activity, ids);
+                afterImport(activity, ids, callback);
             } catch (Throwable e) {
                 SpiderDebug.log(TAG, "import file fail path=%s msg=%s", path, e.getMessage());
                 Notify.show(activity.getString(R.string.hiker_import_failed) + "：" + e.getMessage());
@@ -150,8 +151,7 @@ public final class HikerImportDialog {
             java.util.List<String> ids = HikerSiteStore.importText(text);
             SpiderDebug.log(TAG, "import text ok count=%d first=%s", ids.size(), ids.isEmpty() ? "" : ids.get(0));
             Notify.show(String.format(activity.getString(R.string.hiker_import_done), ids.size()));
-            afterChange(callback);
-            askJump(activity, ids);
+            afterImport(activity, ids, callback);
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "import text fail msg=%s", e.getMessage());
             String reason = TextUtils.isEmpty(e.getMessage()) ? "规则内容无法识别" : e.getMessage();
@@ -332,8 +332,9 @@ public final class HikerImportDialog {
      * <p>只在「刚好导入一条」时问：一次导入多个时没有默认目标，替用户挑第一条属于猜。
      * 站点从刷新后的站点列表里按 key 取，拿不到对象就不问（宁可不跳，也不能把 home 指到一个不在列表里的站点）。
      */
-    private static void askJump(Activity activity, java.util.List<String> ids) {
-        if (activity == null || activity.isFinishing() || ids == null || ids.size() != 1) return;
+    /** @return 是否真的弹了询问（没弹时调用方要自己补一次首页刷新）。 */
+    private static boolean askJump(Activity activity, java.util.List<String> ids) {
+        if (activity == null || activity.isFinishing() || ids == null || ids.size() != 1) return false;
         Site site = null;
         String key = "HIKER_" + ids.get(0);
         for (Site item : VodConfig.get().getSites()) {
@@ -344,30 +345,55 @@ public final class HikerImportDialog {
         }
         if (site == null) {
             SpiderDebug.log(TAG, "askJump site not found key=%s", key);
-            return;
+            return false;
         }
         final Site target = site;
         SpiderDebug.log(TAG, "askJump ask key=%s name=%s", key, target.getName());
-        new WebHtvAlertDialogBuilder(activity)
+        AlertDialog dialog = new WebHtvAlertDialogBuilder(activity)
                 .setTitle(R.string.hiker_import_jump_title)
                 .setMessage(String.format(activity.getString(R.string.hiker_import_jump_message), target.getName()))
-                .setPositiveButton(R.string.hiker_import_jump_positive, (dialog, which) -> {
+                .setPositiveButton(R.string.hiker_import_jump_positive, (d, which) -> {
                     SpiderDebug.log(TAG, "askJump go key=%s", key);
+                    // setHome 内部会发一次首页刷新，这一次就是导入后的重载
                     VodConfig.get().setHome(target);
                 })
-                .setNegativeButton(R.string.dialog_negative, null)
-                .show();
+                .setNegativeButton(R.string.dialog_negative, (d, which) -> refreshHome())
+                .create();
+        // 点外部或系统收回也按「不跳转」处理：站点列表已经重建，总得把首页刷一次
+        dialog.setOnCancelListener(d -> refreshHome());
+        dialog.show();
+        return true;
     }
 
-    /** 导入成功后统一处理：立刻刷新站点列表，再通知调用方（列表 UI）。 */
-    private static void afterChange(Callback callback) {
-        VodConfig.refreshHikerSites();
-        if (callback == null) return;
-        try {
-            callback.onChanged();
-        } catch (Throwable e) {
-            SpiderDebug.log(TAG, "import callback fail msg=%s", e.getMessage());
+    /**
+     * 导入成功后的统一收尾（设置里的三个入口和回到前台自动识别剪贴板都走这里）。
+     *
+     * <p>顺序：只重建站点列表（不通知首页）→ 问「是否跳转」→ 用户回答之后再刷新首页一次。
+     * 反过来先刷新首页就会两件事同帧发生：首页一边重载、提示一边弹出，提示被压住看不见，
+     * 用户只能自己去站点栏选。一次导入多条时不问（没有默认目标，不替用户挑），直接刷新首页。
+     */
+    public static void afterImport(Activity activity, java.util.List<String> ids, Callback callback) {
+        VodConfig.refreshHikerSites(false);
+        if (callback != null) {
+            try {
+                callback.onChanged();
+            } catch (Throwable e) {
+                SpiderDebug.log(TAG, "import callback fail msg=%s", e.getMessage());
+            }
         }
+        // 弹了就等用户回答：跳转由 setHome 自己刷一次，取消/点外部也补一次刷新
+        if (askJump(activity, ids)) return;
+        refreshHome();
+    }
+
+    /**
+     * 站点列表已重建、用户也回答了「不跳转」时的收口。事件组合与
+     * {@link VodConfig#refreshHikerSites()} 保持一致（日志 logo、历史、站点栏都要跟着更新），
+     * 只是时机推迟到用户回答之后。
+     */
+    private static void refreshHome() {
+        com.fongmi.android.tv.event.ConfigEvent.vod();
+        com.fongmi.android.tv.event.RefreshEvent.home();
     }
 
     /** 给设置项用的摘要文字。 */
