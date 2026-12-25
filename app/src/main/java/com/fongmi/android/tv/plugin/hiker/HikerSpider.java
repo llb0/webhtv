@@ -819,7 +819,7 @@ public class HikerSpider extends Spider {
         // 靠 extra.backgroundColor 区分选中态、靠「有没有 @lazyRule」区分 tag 与可点 chip）。
         DetailChips chips = scanChips(items);
         String currentName = TextUtils.isEmpty(chips.selected) ? DEFAULT_LINE : chips.selected;
-        PlayListParser.Line current = toLine(currentName, items);
+        PlayListParser.Line current = toLine(currentName, items, pageUrl, chips.hasSwitchers);
         if (current != null) lines.add(current);
         List<ArticleList> switches = chips.clickable;
         if (switches.isEmpty()) return lines;
@@ -855,7 +855,7 @@ public class HikerSpider extends Spider {
                     continue;
                 }
                 List<ArticleList> lineItems = run(rule, pageUrl);
-                PlayListParser.Line line = toLine(name, lineItems);
+                PlayListParser.Line line = toLine(name, lineItems, pageUrl, chips.hasSwitchers);
                 if (line == null) {
                     SpiderDebug.log(TAG, "detailLines 线路「%s」重跑后没有剧集，跳过", name);
                     // 站点被拦/风控时每条线路都会抓空。连续空说明不是这一条的问题，
@@ -900,6 +900,8 @@ public class HikerSpider extends Spider {
         String tagName = "";
         int tagKind = GRP_OTHER;
         String selected = "";
+        /** 这一页里存在「点了重绘本页」的切换类 chip（换线路/换分类/换排序）。 */
+        boolean hasSwitchers;
         final List<ArticleList> clickable = new ArrayList<>();
         private final java.util.Map<ArticleList, Integer> kinds = new java.util.IdentityHashMap<>();
 
@@ -918,6 +920,18 @@ public class HikerSpider extends Spider {
     private DetailChips scanChips(List<ArticleList> items) {
         DetailChips chips = new DetailChips();
         if (items == null) return chips;
+        // 先看这一页的底色是「选中态」还是「随机配色」：同组带 backgroundColor 的一多就不是选中态。
+        int withBg = 0;
+        for (ArticleList item : items) {
+            String extra = item == null ? null : item.getExtra();
+            if (extra != null && extra.contains("backgroundColor")) withBg++;
+        }
+        boolean trustBg = withBg <= 2;
+        if (!trustBg) {
+            SpiderDebug.log(TAG, "detail 有 %d 个 chip 带底色，按配色处理，不用底色判选中", withBg);
+        }
+        List<ArticleList> switchers = new ArrayList<>();
+        List<ArticleList> plain = new ArrayList<>();
         for (ArticleList item : items) {
             if (item == null) continue;
             String col = item.getType() == null ? "" : item.getType().trim().toLowerCase();
@@ -928,9 +942,9 @@ public class HikerSpider extends Spider {
             // 海阔的画法不止 scroll_button 一种：规则直接用 text 条目 + extra 底色/点击脚本画 chip
             // 也是合法样式（河豚的线路就是这类）。text 只有在「带点击脚本」或「带选中底色」时才算控件，
             // 否则详情页的正文段落会被当成 chip，把 tag/线路名读乱。
-            if (col.startsWith("text") && !clickable && !isChipSelected(item)) continue;
+            if (col.startsWith("text") && !clickable && !isChipSelected(item, trustBg)) continue;
             if (!clickable) {
-                if (isChipSelected(item)) {
+                if (isChipSelected(item, trustBg)) {
                     if (!TextUtils.isEmpty(name)) chips.selected = name;
                 } else if (!TextUtils.isEmpty(name)) {
                     chips.tagName = name;
@@ -940,6 +954,26 @@ public class HikerSpider extends Spider {
             }
             if (url.startsWith("hiker://home") || url.startsWith("hiker://search")) continue;
             if (TextUtils.isEmpty(name)) continue;
+            // 当前线路本身也是个可点 chip（点它等于原地重绘），「✓ NB源」这种标记就落在它身上。
+            // 不在这里收，chips.selected 永远为空，线路名只能回落到「线路1」。
+            if (chips.selected == null || chips.selected.length() == 0) {
+                if (isChipSelected(item, trustBg)) chips.selected = name;
+            }
+            // 换线路/换分类/换排序这些控件的共同点是「点完重绘本页」，脚本里都调 refreshPage；
+            // 剧集按钮点完是出播放地址，不重绘。两者在海阔详情页上是同一种 flex_button、同一个 @lazyRule，
+            // 只有脚本正文能把它们分开。以前不分，把 42 个按钮（5 线路 + 37 集）全当候选线路去点，
+            // 每点一集就白跑一次播放解析（麦田影院 一次详情 33 秒、剧集还全被判「与已有线路相同」跳过）。
+            // 一条 refreshPage 都没有时保持旧行为，免得把别的规则的真线路筛掉。
+            if (url.contains("refreshPage")) switchers.add(item);
+            else plain.add(item);
+        }
+        chips.hasSwitchers = !switchers.isEmpty();
+        List<ArticleList> candidates = switchers.isEmpty() ? plain : switchers;
+        if (!switchers.isEmpty() && !plain.isEmpty()) {
+            SpiderDebug.log(TAG, "detail 控件里 %d 条切换类（refreshPage）、%d 条内容类，只枚举切换类",
+                    switchers.size(), plain.size());
+        }
+        for (ArticleList item : candidates) {
             chips.clickable.add(item);
             chips.kinds.put(item, chips.tagKind);
         }
@@ -979,13 +1013,26 @@ public class HikerSpider extends Spider {
      * 动态分类那些子类行则完全进不了筛选。
      */
     private static boolean isChipSelected(ArticleList item) {
+        return isChipSelected(item, true);
+    }
+
+    /**
+     * @param trustBg 是否相信 {@code extra.backgroundColor} 就是「选中」。
+     *                海阔的 {@code UI.chip} 只用它标选中项，但规则自己手写 layout 时经常拿它上随机底色
+     *                （麦田影院 42 个按钮全带随机 backgroundColor），那样每个都算选中，最后一条兜底按钮
+     *                就成了「当前线路」。同组带底色的一多，就说明这批颜色是配色，不是选中态。
+     */
+    private static boolean isChipSelected(ArticleList item, boolean trustBg) {
         if (item == null) return false;
-        String extra = item.getExtra();
-        if (extra != null && extra.length() > 0 && extra.contains("backgroundColor")) return true;
+        if (trustBg) {
+            String extra = item.getExtra();
+            if (extra != null && extra.length() > 0 && extra.contains("backgroundColor")) return true;
+        }
         String title = item.getTitle();
         if (TextUtils.isEmpty(title)) return false;
         String t = title.trim();
-        return t.startsWith("“") || t.startsWith("‘");
+        // “/‘ 是 UI.chip/UI.tag 的选中标记；✓ 是规则自己写在标题前面的「当前项」（麦田影院 ✓ NB源）。
+        return t.startsWith("“") || t.startsWith("‘") || t.startsWith("✓");
     }
 
     /**
@@ -996,6 +1043,8 @@ public class HikerSpider extends Spider {
         String name = stripHtml(title);
         if (TextUtils.isEmpty(name)) return "";
         name = name.replaceAll("^[“”‘’\\s]+", "").replaceAll("[“”‘’\\s]+$", "");
+        // 规则常用符号表态：✓ 当前线路/分类、▶ 选集、● ○ 之类圆点。这些是标记，不是名字的一部分。
+        name = name.replaceAll("^[✓✔▶►●○•·\\s]+", "");
         return name.trim();
     }
 
@@ -1040,6 +1089,26 @@ public class HikerSpider extends Spider {
 
     /** 列表条目 → 一条线路；条目 url 里如果再带播放列表文本（含 $ / 换行 / $$$），继续展开成多集。 */
     private PlayListParser.Line toLine(String lineName, List<ArticleList> items) {
+        return toLine(lineName, items, null);
+    }
+
+    /**
+     * @param pageUrl 当前详情页地址；传了它才能把「这张页子自己的封面大卡」认出来。
+     *                麦田影院的详情第一位就是 movie_1 大卡（url 指回本页），以前它被当成一集，
+     *                选集里于是多出一条「庆余年第二季」。
+     */
+    private PlayListParser.Line toLine(String lineName, List<ArticleList> items, String pageUrl) {
+        return toLine(lineName, items, pageUrl, false);
+    }
+
+    /**
+     * @param toggleIsChrome 这一页已经认出了「点了重绘本页」的切换类 chip（换线路/换分类）。
+     *                       此时这类 chip 是排版件，不能当一集：麦田影院的 5 个线路按钮
+     *                       和 40 个剧集按钮同是 flex_button + @lazyRule，不按下这个判据，
+     *                       选集里会先冒出 NB源/XG源/YZ源/FF源/LZ源 这 5 个点不动的「集」。
+     */
+    private PlayListParser.Line toLine(String lineName, List<ArticleList> items, String pageUrl,
+                                       boolean toggleIsChrome) {
         if (items == null || items.isEmpty()) return null;
         List<PlayListParser.Episode> episodes = new ArrayList<>();
         List<PlayListParser.Episode> toastEpisodes = new ArrayList<>();
@@ -1048,6 +1117,11 @@ public class HikerSpider extends Spider {
             if (item == null) continue;
             String title = stripHtml(item.getTitle());
             String itemUrl = item.getUrl() == null ? "" : item.getUrl().trim();
+            if (isSamePage(itemUrl, pageUrl)) {
+                // 详情页自己的封面卡：地址就是这张页子，它不是一集。
+                if (!TextUtils.isEmpty(title)) skipped++;
+                continue;
+            }
             if (isDetailChrome(item.getType(), itemUrl)) {
                 // 封面卡、说明富文本、收藏/线路/排序这类按钮：海阔详情页的排版件，不是一集。
                 // 它们和剧集挤在同一个 items 里，只按「地址像不像播放地址」筛不掉（收藏就是 hiker://empty + 脚本）。
@@ -1062,6 +1136,11 @@ public class HikerSpider extends Spider {
             }
             if (isDeadAction(title)) {
                 // 规则自带的「收藏」按钮和选集同一个 col_type（flex_button），只能靠文案认。
+                if (!TextUtils.isEmpty(title)) skipped++;
+                continue;
+            }
+            if (toggleIsChrome && isToggleChip(itemUrl)) {
+                // 点它只是 putMyVar + refreshPage，把这一页换成另一条线路/另一个分类，不产生播放地址。
                 if (!TextUtils.isEmpty(title)) skipped++;
                 continue;
             }
@@ -2162,7 +2241,10 @@ public class HikerSpider extends Spider {
                 }
                 continue;
             }
-            if (!"scroll_button".equals(col)) {
+            // flex_button 也是 chip：麦田影院的分类行是 7 个 flex_button（前面一个 input 搜索框、
+            // 后面一个 blank_block），只认 scroll_button 时这一整行认不出来，7 个分类按钮
+            // 既进不了分类栏，又当普通卡片渲染成一排彩色方块。
+            if (!"scroll_button".equals(col) && !"flex_button".equals(col)) {
                 // 内容条目也是行边界：导航行后面紧跟的是一排海报，中间没有 blank_block，
                 // 不断开就会把「导航 + 第一组筛选」并成一行，组名和分类全部错位。
                 if (!row.isEmpty()) {
@@ -2413,7 +2495,10 @@ public class HikerSpider extends Spider {
         for (ArticleList item : items) {
             if (item == null) continue;
             String col = item.getType() == null ? "" : item.getType();
-            if ("scroll_button".equals(col) || "input".equals(col) || "blank_block".equals(col)
+            // flex_button 是海阔的按钮控件（UI.flex_button），本身没有封面：分类、线路、翻页都是它。
+            // 不排掉，麦田影院首页那 7 个彩色分类按钮就会当海报进海报墙（截图里那排彩色方块）。
+            if ("scroll_button".equals(col) || "flex_button".equals(col)
+                    || "input".equals(col) || "blank_block".equals(col)
                     || "line".equals(col) || col.startsWith("text_center_")
                     || col.startsWith("text_left_") || col.startsWith("text_right_")
                     // rich_text 是详情页的「剧情简介」富文本行：它把展开/收起做成标题里的 <a href='…@lazyRule=…'>，
@@ -2518,10 +2603,43 @@ public class HikerSpider extends Spider {
     }
 
     /** 动作型地址（提示/复制/分享/开网页），不能当剧集或播放地址。 */
+    /**
+     * 两个地址是不是「同一张页面」。
+     *
+     * <p>只比 {@code #} 之前的部分：海阔的地址后面常挂 {@code #noHistory#}、{@code #isVideo=true#}
+     * 这类宿主标记，同一张页面加上标记还是同一张页面。
+     */
+    /**
+     * 这个地址是不是「点完只是重绘本页」的切换控件（换线路/换分类/换排序）。
+     *
+     * <p>海阔里换线路就是 {@code putMyVar} + {@code refreshPage(true)}，脚本正文里必然出现 refreshPage；
+     * 剧集按钮点完是出播放地址，不会重绘。两者 col_type、@lazyRule 形态完全一样，只有脚本正文能分开。
+     */
+    private static boolean isToggleChip(String url) {
+        if (TextUtils.isEmpty(url)) return false;
+        if (!url.contains("@lazyRule=") && !url.contains("@rule=")) return false;
+        return url.contains("refreshPage");
+    }
+
+    private static boolean isSamePage(String url, String pageUrl) {
+        if (TextUtils.isEmpty(url) || TextUtils.isEmpty(pageUrl)) return false;
+        String a = url.trim();
+        String b = pageUrl.trim();
+        int ha = a.indexOf('#');
+        if (ha > 0) a = a.substring(0, ha);
+        int hb = b.indexOf('#');
+        if (hb > 0) b = b.substring(0, hb);
+        return !TextUtils.isEmpty(a) && a.equals(b);
+    }
+
     private static boolean isActionUrl(String url) {
         String u = url == null ? "" : url.trim();
         if (TextUtils.isEmpty(u)) return false;
-        String[] prefixes = {"toast://", "copy://", "share://", "func://", "x5://", "x5Rule://"};
+        // web:// 是本体里的「内置浏览器打开」（IArticleWebHolder: goWeb），是动作，不是一集。
+        // video:// 相反：UrlDetector 把 url.contains("video://") 直接判成视频地址，
+        // 它是「这条已经能播（或交给嗅探）」，必须留在选集里，不能当动作排掉。
+        String[] prefixes = {"toast://", "copy://", "share://", "func://", "x5://", "x5Rule://",
+                "web://"};
         for (String prefix : prefixes) {
             if (u.startsWith(prefix)) return true;
         }
@@ -2648,7 +2766,8 @@ public class HikerSpider extends Spider {
             // 规则用 UI.button 推出来的「♡收藏」也是不可点的 chip 形状，会混进分类栏；
             // App 自己的详情页有收藏，这里不重复渲染。
             if (isDeadAction(item.getTitle())) continue;
-            String title = cleanTitle(item.getTitle());
+            // 用 chipName 而不是 cleanTitle：分类行里当前分类是「✓ 电影」，标记属于控件状态，不是分类名。
+            String title = chipName(item.getTitle());
             if (TextUtils.isEmpty(title)) continue;
             // 选中项的地址被海阔置空（UI.chip: on && !keepUrl → hiker://empty），这是规则的真实语义：
             // 它表示「这就是当前这一页」。本体每页重绘分类栏，用户点它时它已经不是选中项、
