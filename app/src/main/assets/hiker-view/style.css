@@ -9,14 +9,12 @@
 
 :root {
     --cols: 60;
-    /* 页面自己声明「只有浅色方案」，不让内核再替我们暗化一遍。
-     *
-     * 我们的深浅两套颜色全由下面的变量画（深色是默认，浅色见 html.theme-light），
-     * 所以内核的自动暗化对我们只会帮倒忙：它会把已经是深色的页面再翻一次色，
-     * 浅色的文字（--fg #f5f5f5）被翻成近黑，表现为「深色模式下简介/线路/选集一片黑」。
-     * 声明 only light 即退出自动暗化（页面侧开关，不受应用 targetSdk 限制）。
-     */
-    color-scheme: only light;
+    /* 深浅两套颜色全由下面的变量画（深色是默认，浅色见 html.theme-light），
+     * 所以对外声明「本页两种都支持」。这个方向不能反：声明 only light 等于告诉内核
+     * 「本页只有浅色」，自动暗化恰好就作用在这类页面上，会把已经是 #f5f5f5 的文字
+     * 再翻一次色，表现为「展开简介后简介/线路/剧集更黑」——网页端和 App 端都会中招。
+     * 声明 dark（页面自带深色方案）时内核不再反色。 */
+    color-scheme: dark;
     /* 深色是默认；浅色由 html.theme-light 覆盖同一组变量。
      * 数值直接取自 APK 的 values/colors.xml 与 values-night/colors.xml（夜间只覆盖了 7 个颜色，
      * 其余沿用同一套）：
@@ -66,7 +64,7 @@ html.theme-light {
     --on-fg: #ffffff;
     --badge: rgba(51, 51, 51, .78);
     --bar: linear-gradient(180deg, rgba(255, 255, 255, .98), rgba(255, 255, 255, .88));
-    color-scheme: only light;
+    color-scheme: light;
 }
 
 * {
