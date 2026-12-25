@@ -737,6 +737,15 @@ public class Setting {
         Prefers.put("web_home_fullscreen", fullscreen);
     }
 
+    /**
+     * 已下线的「海阔视图全屏」开关留下的键：启动时清一次。
+     *
+     * <p>开关与读取代码都已删除，旧设备上这个值只会让人以为还有这项设置。幂等，没有副作用。
+     */
+    public static void purgeHikerViewFullscreen() {
+        Prefers.remove("hiker_view_fullscreen");
+    }
+
     public static boolean isPlaybackArtworkWall() {
         return Prefers.getBoolean("playback_artwork_wall", true);
     }

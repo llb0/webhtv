@@ -561,9 +561,8 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     /**
      * 海阔视图：这个源整站由规则自己渲染，宿主的分类/列表在这条路上没有意义。
      *
-     * <p>以前这里留一张「进入海阔视图」的占位卡，再把用户推去另一个整页 Activity——顶栏、工具条、
-     * 全屏、返回全是另一套，来回跳很割裂。现在面板（{@link HikerViewPanel}）直接放在列表区域的
-     * 位置里，顶栏和工具条沿用首页这一套，返回键也按首页的层级走。
+     * <p>面板（{@link HikerViewPanel}）放在宿主的列表区域里，顶栏和底部导航沿用首页这一套，
+     * 返回键也按首页的层级走。
      */
     private void showHikerPage(Site home) {
         boolean same = mHiker != null && TextUtils.equals(mHiker.getSiteKey(), home.getKey());
@@ -592,9 +591,9 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         if (mHiker == null) return;
         mBinding.hikerView.setVisibility(View.GONE);
         mHikerExitPassthrough = false;
-        // 海阔视图把宿主顶栏整条收起来了，收起面板时得还回去：下一页可能是 WebHome 或原生列表，
-        // 它们都要用这条顶栏（WebHome 的 chrome 模式由它自己的状态机决定）。
-        requestNormalChrome();
+        // chrome 交给接下来的加载路径决定：WebHome 按站点自己的模式摆位（可能是 edge），
+        // 原生列表走 showNativeContent()/homeContent() 里的 requestNormalChrome()。
+        // 这里顺手改一次，会把 WebHome 记住的全屏模式洗成常态。
     }
 
     /** 彻底拆掉面板；换源或离开页面时用，{@code releaseSession} 决定要不要连页面栈一起丢。 */
@@ -612,16 +611,19 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     }
 
     /**
-     * 海阔视图不套宿主 chrome：标题、刷新、状态提示都由规则页面自己画，宿主再压一层顶栏
-     * 只是两道重复的东西。所以面板一律顶到容器最上沿（不预留 actionBar 的高度），
-     * 宿主的 appBar 整条收起；位置仍与 WebHome 同一块区域，别的一概不动。
+     * 海阔视图摆位：它占的是宿主列表区域，顶栏与底部导航照常显示。
+     *
+     * <p>面板与 homeWeb 用同一个上边距（{@code ?attr/actionBarSize}），所以页面从顶栏下方开始，
+     * 不会越过列表区域顶到状态栏底下。以前这里把 appBar 整条收起、面板 topMargin 置 0，
+     * 面板就顶到了屏幕最上沿，看着像全屏（顶栏和底栏都不在）。
      */
     private void applyHikerChrome() {
+        requestNormalChrome();
         mBinding.appBar.setExpanded(true, false);
-        mBinding.appBar.setVisibility(View.GONE);
+        mBinding.appBar.setVisibility(View.VISIBLE);
         ViewGroup.LayoutParams params = mBinding.hikerView.getLayoutParams();
-        if (params instanceof ViewGroup.MarginLayoutParams margins) {
-            margins.topMargin = 0;
+        if (params instanceof ViewGroup.MarginLayoutParams margins && margins.topMargin != mHomeWebTopMargin) {
+            margins.topMargin = mHomeWebTopMargin;
             mBinding.hikerView.setLayoutParams(margins);
         }
         updateToolbarMenu();
@@ -808,8 +810,16 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         switch (event.getType()) {
             case HOME:
                 dismissStateIfConfigured();
+                Site home = getHome();
+                if (home != null && HikerViewEntry.enabled(home.getKey())) {
+                    // 海阔源整站由规则自己渲染：WebHome 那条加载链路对它不成立，
+                    // 先看 mWeb 是否可见会把换到海阔源的请求吃掉（停在原生列表、进不了面板）。
+                    if (mWeb != null) mWeb.hide();
+                    setTitle();
+                    showHikerPage(home);
+                    break;
+                }
                 if (mWeb != null && mWeb.isVisible()) {
-                    Site home = getHome();
                     WebHomeChromeStartup.remember(getConfig(), home);
                     requestNormalChrome();
                     setTitle();

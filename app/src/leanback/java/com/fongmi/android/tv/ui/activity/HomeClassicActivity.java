@@ -116,7 +116,6 @@ public class HomeClassicActivity extends BaseActivity implements CustomTitleView
     private HomeWebController mWeb;
     /** 海阔视图内嵌面板：与 WebHome 同一块 overlay 位置，布局与顶栏完全一致。 */
     private HikerViewPanel mHiker;
-    /** 海阔视图是不是全屏。设置里开了「海阔视图全屏」时，进来源就是全屏入口。 */
     private WebView mHomeWeb;
     private Result mResult;
     private Result mHomeResult;
@@ -606,8 +605,7 @@ public class HomeClassicActivity extends BaseActivity implements CustomTitleView
     /**
      * 海阔视图：整站由规则自己渲染，经典首页这一层的分类/推荐没有意义。
      *
-     * <p>面板直接放进 overlay，与 WebHome 是同一块位置、同一套顶栏；设置里开了
-     * 「海阔视图全屏」时，换源与 App 启动进来就是全屏，非全屏只能由返回从全屏退回。
+     * <p>面板直接放进 overlay，与 WebHome 是同一块位置、同一套顶栏与底部导航。
      */
     private void showHikerPage(Site home) {
         boolean same = mHiker != null && TextUtils.equals(mHiker.getSiteKey(), home.getKey());
@@ -630,8 +628,7 @@ public class HomeClassicActivity extends BaseActivity implements CustomTitleView
     private void hideHikerPage() {
         if (mHiker == null) return;
         mBinding.hikerOverlay.setVisibility(View.GONE);
-        // 海阔视图把顶栏收起来了（TV_FULL）：面板一收就得把 chrome 交回常态，
-        // 后面的 WebHome / 原生列表都按 NORMAL 摆位。
+        // 面板收掉后把 chrome 交回常态，后面的 WebHome / 原生列表都按 NORMAL 摆位。
         applyTvChrome(TV_NORMAL);
     }
 
@@ -648,9 +645,9 @@ public class HomeClassicActivity extends BaseActivity implements CustomTitleView
         return mHiker != null && mBinding.hikerOverlay.getVisibility() == View.VISIBLE;
     }
 
-    /** 海阔视图不套宿主 chrome：标题、刷新、状态提示由页面自己画，顶栏整条收起。 */
+    /** 海阔视图占的是列表区域：顶栏与底部导航照常显示（与首页其他页同一套 chrome）。 */
     private void applyHikerChrome() {
-        applyTvChrome(TV_FULL);
+        applyTvChrome(TV_NORMAL);
         syncHikerOverlayLayout();
         if (mHiker != null && mHiker.webView() != null) mHiker.webView().requestFocus();
     }
