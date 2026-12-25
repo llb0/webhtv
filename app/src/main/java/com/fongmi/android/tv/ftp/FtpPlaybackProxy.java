@@ -278,12 +278,23 @@ public final class FtpPlaybackProxy {
                 client.execPROT("P");
             }
             Session session = new Session(ftp, target.path);
-            session.size = ftp.getSize(target.path);
+            // Commons Net 的 getSize(String) 返回的是 SIZE 响应原文（String），不是数字。
+            session.size = parseSize(ftp.getSize(target.path));
             return session;
         }
 
         long size() {
             return size;
+        }
+
+        /** SIZE 响应原文 → 字节数；服务器不支持 SIZE 或返回空时给 -1，按「大小未知」处理。 */
+        private static long parseSize(String value) {
+            if (value == null) return -1;
+            try {
+                return Long.parseLong(value.trim());
+            } catch (NumberFormatException e) {
+                return -1;
+            }
         }
 
         InputStream open(long offset) throws IOException {
