@@ -3,11 +3,9 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-    <!-- 深浅两套配色都由我们自己画（:root / html.theme-light），所以声明的是「两种都支持」。
-         注意方向：声明 only light 等于告诉浏览器「我这页只有浅色」，自动暗化正好会作用到
-         这类页面上，反而把浅色文字翻成近黑（网页端展开简介后更黑就是这么来的）。
-         声明 dark light 表示页面自带深色方案，浏览器与 WebView 都不会再替我们反色。 -->
-    <meta name="color-scheme" content="dark light">
+    <!-- 这里刻意不声明 color-scheme：深浅两套配色全部由 :root / html.theme-light 自己画。
+         一旦对内核声明配色方案，反而会把它拉进「替我们决定深浅」的链路里——
+         2003 版（实测网页端正常）没有这一行，后来加上 dark/only light 都出现过反色，故去掉。 -->
     <title>海阔视图</title>
     <link rel="stylesheet" href="style.css">
 </head>

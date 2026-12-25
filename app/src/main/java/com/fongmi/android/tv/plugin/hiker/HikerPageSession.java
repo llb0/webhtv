@@ -682,6 +682,7 @@ public class HikerPageSession {
         String episode = index >= 0 && index < page.raw.size() && page.raw.get(index).getTitle() != null
                 ? HikerSpider.stripHtml(page.raw.get(index).getTitle()) : "";
         JSONArray episodes = new JSONArray();
+        java.util.List<com.fongmi.hiker.engine.PlayListParser.Episode> episodeList = new java.util.ArrayList<>();
         java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
         for (ArticleList item : page.raw) {
             if (!HikerSpider.isEpisodeItem(item)) continue;
@@ -692,6 +693,8 @@ public class HikerPageSession {
             put(ep, "n", HikerSpider.stripHtml(item.getTitle()));
             put(ep, "u", link);
             episodes.put(ep);
+            episodeList.add(com.fongmi.hiker.engine.PlayListParser.newEpisode(
+                    HikerSpider.stripHtml(item.getTitle()), link));
         }
         if (episodes.length() < 2) {
             // 为什么会退化成「只推一集」：这一页能被认成剧集的条目不足两条。
@@ -701,7 +704,17 @@ public class HikerPageSession {
                     episodes.length(), brief(page.title), page.raw.size());
             return null;
         }
-        HikerSpider.putPendingDetail(page.vodId, page.title, pic, episodes);
+        // 线路名取这一集上面最近的分组标题（「▶ 云播资源 [共 10 集]」→「云播资源」）。
+        // 拿不到才退回老的单线路路径：播放页那边的线路名会显示成默认的「线路1」。
+        String lineName = HikerSpider.lineNameAt(page.raw, index);
+        if (!TextUtils.isEmpty(lineName)) {
+            SpiderDebug.log(TAG, "hikerView 详情报文按分组标题定线路名 name=%s 集数=%d", lineName, episodeList.size());
+            java.util.List<com.fongmi.hiker.engine.PlayListParser.Line> oneLine = new java.util.ArrayList<>();
+            oneLine.add(com.fongmi.hiker.engine.PlayListParser.newLine(lineName, episodeList));
+            HikerSpider.putPendingDetail(page.vodId, page.title, pic, oneLine);
+        } else {
+            HikerSpider.putPendingDetail(page.vodId, page.title, pic, episodes);
+        }
         HikerSpider.putPendingPlay(episodeUrl, content);
         JSONObject result = new JSONObject();
         put(result, "ok", true);

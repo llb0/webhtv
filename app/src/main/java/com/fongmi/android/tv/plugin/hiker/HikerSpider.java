@@ -271,19 +271,34 @@ public class HikerSpider extends Spider {
             }
             int page = parsePage(pg);
             int index = parseIndex(tid);
-            if (page > 1 && !canPage(rule.getUrl())) {
-                // 对齐 hiker ArticleListFragment.onLoadMore：规则地址里没有 fypage 就没有第二页，
-                // 直接回「到底」，别拿同一页再请求一遍（页面上会变成第一页内容重复出现）。
-                SpiderDebug.log(TAG, "category 规则地址里没有 fypage，没有下一页 tid=%s page=%d", tid, page);
-                return "";
+            String nextKey = "cat|" + siteId + "|" + index;
+            // 翻页脚本里可能读 MY_CLASS_NAME / MY_CLASS_URL，先把环境铺好再执行它。
+            applyEnv(rule, index);
+            if (page > 1) {
+                String nextUrl = NEXT_URL_CACHE.get(nextKey);
+                if (!TextUtils.isEmpty(nextUrl)) {
+                    // 规则不是用 fypage 翻页，而是页面里一个「下一页 ▶ [第 N 页]」按钮：
+                    // 执行它（脚本自己 putMyVar('qn.page') 并 refreshPage），再按当前分类重跑。
+                    SpiderDebug.log(TAG, "category 按脚本翻页 key=%s page=%d url=%s", nextKey, page, briefUrl(nextUrl));
+                    clickRule(nextUrl, rule);
+                } else if (!canPage(rule.getUrl())) {
+                    // 对齐 hiker ArticleListFragment.onLoadMore：规则地址里没有 fypage 也没有下一页按钮，
+                    // 直接回「到底」，别拿同一页再请求一遍（页面上会变成第一页内容重复出现）。
+                    SpiderDebug.log(TAG, "category 规则地址里没有 fypage 也没有下一页脚本 tid=%s page=%d", tid, page);
+                    return "";
+                }
             }
             String url = classPageUrl(rule, index, page);
             // hiker 的 MY_PAGE：规则里写 `if (MY_PAGE === 1)` 决定首屏要不要出筛选条，页码必须带下去
             rule.setPage(page);
-            applyEnv(rule, index);
             applyFilters(rule, extend);
             long start = System.currentTimeMillis();
             List<ArticleList> items = run(rule, url);
+            try {
+                rememberNextPage(items, nextKey);
+            } catch (Throwable e) {
+                SpiderDebug.log(TAG, "category 记录下一页失败 err=%s", e.toString());
+            }
             // 分类页里规则常把「搜索框」这类控件和正片一起 push（col_type=input / 纯脚本 url），
             // 之前分类分支没做过滤，页面上就多出一张「搜索」卡片。这里和首页/目录走同一套过滤。
             JSONArray list = toVodList(rule, contents(items), true);
@@ -2053,8 +2068,24 @@ public class HikerSpider extends Spider {
     private static final java.util.regex.Pattern GROUP_TITLE = java.util.regex.Pattern.compile(
             "^[\\s▶▷►▪•·\\-—]*([^\\[〔(（]+?)\\s*[\\[〔(（]\\s*共\\s*\\d+\\s*集\\s*[\\]〕)）]\\s*$");
 
+    /**
+     * 从 {@code index} 往前找最近的一条线路分组标题，返回组名；没有就返回 null。
+     *
+     * <p>海阔视图点某一集时，宿主拿到的只是一整页条目，线路名要靠「这一集上面最近的那个分组标题」
+     * 反推——这正是海阔详情页的排版结构（标题 + 该组剧集）。没有这层，播放页永远只显示「线路1」。
+     */
+    public static String lineNameAt(List<ArticleList> items, int index) {
+        if (items == null || items.isEmpty()) return null;
+        int from = Math.min(index, items.size() - 1);
+        for (int i = from; i >= 0; i--) {
+            String name = groupTitleOf(items.get(i));
+            if (name != null) return name;
+        }
+        return null;
+    }
+
     /** 这一项是线路分组标题时返回组名，否则返回 null。 */
-    private String groupTitleOf(ArticleList item) {
+    static String groupTitleOf(ArticleList item) {
         if (item == null) return null;
         String type = item.getType() == null ? "" : item.getType().toLowerCase();
         if (!type.contains("text")) return null;
@@ -2117,13 +2148,15 @@ public class HikerSpider extends Spider {
             if (item == null) continue;
             String title = chipName(item.getTitle());
             if (TextUtils.isEmpty(title)) continue;
+            // 文案不只有「下一页」三个字：全能影视这种是「下一页 ▶ [第 2 页 / 共 389 页]」，
+            // 规则会在后面拼页码与总数，所以只能按前缀认，不能整串相等。
             String name = title.replaceAll("[\\s›»>→]", "");
-            if (!"下一页".equals(name) && !"下页".equals(name) && !"下一頁".equals(name)
-                    && !"next".equalsIgnoreCase(name)) continue;
+            if (!name.startsWith("下一页") && !name.startsWith("下页") && !name.startsWith("下一頁")
+                    && !name.toLowerCase().startsWith("next")) continue;
             String url = item.getUrl() == null ? "" : item.getUrl().trim();
             if (TextUtils.isEmpty(url) || !isClickableControl(item)) continue;
             NEXT_URL_CACHE.put(key, url);
-            SpiderDebug.log(TAG, "dynContent 记录下一页按钮 key=%s url=%s", key, briefUrl(url));
+            SpiderDebug.log(TAG, "记录下一页按钮 key=%s url=%s", key, briefUrl(url));
             return;
         }
         NEXT_URL_CACHE.remove(key);

@@ -1618,7 +1618,11 @@ public class JSEngine {
         String code;
         boolean pageRequire = url.startsWith("hiker://page/") || url.indexOf("://") < 0;
         if (url.startsWith("hiker://page/")) {
-            code = pageRuleSoft(getRuleTitle(getString(r)), url);
+            // 页面不存在时必须抛出去（本体 PageParser.parsePageRule 就是 throw ParseException），
+            // 不能悄悄返回空值：规则脚本常写成 `var cfg = $.require('hiker://page/Config');
+            // … jj_cls = cfg ? cfg.cls : 'movie'`，拿到空值会当「配置为空」走默认分支，
+            // 把用户刚选的分类覆盖成默认值——河豚「精选推荐」点了变电影第一页就是这么来的。
+            code = pageRule(getRuleTitle(getString(r)), url);
         } else if (url.startsWith("hiker://") || url.startsWith("file://")) {
             Object fetched = fetchByHiker(url, null, false);
             code = fetched instanceof String ? (String) fetched : "";
@@ -1631,18 +1635,14 @@ public class JSEngine {
             // 手册「$.require」：支持不写 hiker://page/，直接传子页面名称。
             // 规则里大量写成 $.require("gz70").home()，按地址处理会直接抛「地址不支持」，
             // 异常被规则的 try/catch 吞掉，页面就只剩「正在加载」。
-            code = pageRuleSoft(getRuleTitle(getString(r)), "hiker://page/" + url);
+            code = pageRule(getRuleTitle(getString(r)), "hiker://page/" + url);
         } else {
             throw new Exception("require 地址不支持：" + url);
         }
         if (StringUtil.isEmpty(code)) {
-            if (pageRequire) {
-                // hiker 的 $.require 找不到页面时不会抛错，脚本拿到 undefined 自己处理
-                // （规则普遍写成 try{…}catch(e){} 兜底，或者先判空）。这里原来直接抛异常，
-                // 异常又被规则的 catch 吞掉，页面上只表现为「组件少一块」，看不出原因。
-                HikerLog.w("require 取不到页面内容，按海阔语义返回 undefined url=%s", url);
-                return Undefined.instance;
-            }
+            // 页面存在但内容为空：按本体语义同样抛（本体是 JSON 解析失败抛 ParseException），
+            // 让规则的 try/catch 自己决定��底，宿主不替它把 undefined 塞回去。
+            HikerLog.w("require 页面内容为空 url=%s", url);
             throw new Exception("require 内容为空：" + url);
         }
         if (code.startsWith("js:")) code = code.substring(3);
@@ -1672,22 +1672,13 @@ public class JSEngine {
         return ((IdFunctionObject) evalObj).call(context, scope, scope, new Object[]{code});
     }
 
-    /**
-     * {@code require} 用的宽松版：页面不存在时返回空串（后续按 undefined 交给脚本），不抛异常。
-     * 抛异常在规则侧会被 try/catch 吞成「少一块 UI」，拿不到任何提示，所以诊断信息留在日志里。
-     */
-    private String pageRuleSoft(String ruleTitle, String url) {
-        try {
-            return pageRule(ruleTitle, url);
-        } catch (Throwable e) {
-            HikerLog.w("require 取页面失败（按 undefined 继续）url=%s err=%s", url, HikerEngine.describeError(e));
-            return "";
-        }
-    }
-
     /** 从规则的 pages 表里按 path 取子规则体（对应 hiker 的 PageParser.parsePageRule）。 */
     private String pageRule(String ruleTitle, String url) throws Exception {
         String path = url.substring("hiker://page/".length());
+        // 本体是 clearTag 之后再比 path：page 地址后面常挂 #noLoading / #noRecordHistory 这类标签，
+        // 不先切掉就永远比不中（表现为「找不到这个页面」，脚本转而走默认分支）。
+        int hash = path.indexOf('#');
+        if (hash >= 0) path = path.substring(0, hash);
         int index = path.indexOf('?');
         if (index >= 0) {
             // 手册：子页面代码本身没有规则环境时，用 ?rule=规则名 指定它属于哪个规则。
@@ -1717,7 +1708,26 @@ public class JSEngine {
                 return page.getString("rule");
             }
         }
-        throw new Exception("「" + ruleTitle + "」里没有 page「" + path + "」");
+        // 再按 name / 忽略大小写找一遍：同一份规则里 path 与 name 常写成不同大小写
+        // （页面在列表里叫 Config，path 写成 config），按 path 精确匹配会漏，
+        // 漏了脚本就只拿到 undefined 并走它自己的默认分支，表现为「点了分类内容不变」。
+        for (int i = 0; i < pages.size(); i++) {
+            com.alibaba.fastjson.JSONObject page = pages.getJSONObject(i);
+            if (page == null) continue;
+            String pagePath = page.getString("path");
+            String pageName = page.getString("name");
+            if (path.equalsIgnoreCase(pagePath) || path.equalsIgnoreCase(pageName)) {
+                HikerLog.d("require page hit(忽略大小写/name) rule=%s path=%s name=%s", ruleTitle, pagePath, pageName);
+                return page.getString("rule");
+            }
+        }
+        StringBuilder exist = new StringBuilder();
+        for (int i = 0; i < pages.size() && exist.length() < 400; i++) {
+            com.alibaba.fastjson.JSONObject page = pages.getJSONObject(i);
+            if (page == null) continue;
+            exist.append(exist.length() == 0 ? "" : ",").append(page.getString("path"));
+        }
+        throw new Exception("「" + ruleTitle + "」里没有 page「" + path + "」，现有：" + exist);
     }
 
     /** 从当前规则的 pages 表按 path 取页面规则，拼成 hiker 的 ArticleListPageRule JSON。 */
