@@ -108,16 +108,70 @@
         return '';
     }
 
+    /**
+     * 规则给的文字色是按**浅色界面**写的：河豚详情页的简介就是
+     * {@code title += '<br><font color="grey">' + 简介}，展开时脚本把 grey 换成 black
+     * （{@code (…,{"show":"black","hide":"grey"})}）。在深色底上展开后就是纯黑，一个字都看不见。
+     *
+     * <p>海阔本体没做深色适配，靠 Android 10+ 对 targetSdk≤28 的 force dark 把浅色界面整体反色，
+     * 写死的 black 也是被系统反色救回来的。我们是自绘，没有那一层，只能自己把颜色往当前主题那一侧翻：
+     * 中性色（黑/灰/白）按相对亮度判断——深色底上太暗的字、浅色底上太亮的字，一律不落色、
+     * 让它继承父级（.txt/.rich 都是 var(--fg)）；有彩色的强调色（青 #00CED1、红、橙）一律原样保留。
+     */
+    var COLOR_META = {};
+
+    function channel(v) {
+        v /= 255;
+        return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    }
+
+    /** 颜色名/hex/rgb() 交给浏览器解析一次并缓存：返回 {lum 相对亮度, sat 彩度}，认不出来返回 null。 */
+    function colorMeta(c) {
+        if (Object.prototype.hasOwnProperty.call(COLOR_META, c)) return COLOR_META[c];
+        if (!document.body) return null;
+        var meta = null;
+        var probe = document.createElement('span');
+        probe.style.color = '';
+        probe.style.color = c;
+        if (probe.style.color) {
+            probe.style.display = 'none';
+            document.body.appendChild(probe);
+            var got = getComputedStyle(probe).color || '';
+            if (probe.parentNode) probe.parentNode.removeChild(probe);
+            var m = /rgba?\((\d+)\s*,\s*(\d+)\s*,\s*(\d+)/.exec(got);
+            if (m) {
+                var r = +m[1], g = +m[2], b = +m[3];
+                meta = {
+                    lum: 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b),
+                    sat: Math.max(r, g, b) - Math.min(r, g, b)
+                };
+            }
+        }
+        COLOR_META[c] = meta;
+        return meta;
+    }
+
+    /** 返回要落在这个节点上的颜色；空串表示「不落色、继承父级」。 */
+    function themeColor(c) {
+        if (!c) return '';
+        var meta = colorMeta(c);
+        if (!meta) return c;
+        if (meta.sat > 40) return c;            // 有彩色的强调色：青/红/橙，两种主题都看得见
+        var light = document.documentElement.classList.contains('theme-light');
+        if (light) return meta.lum > 0.72 ? '' : c;   // 浅底：近白的字交给父级（--fg 是深色）
+        return meta.lum < 0.32 ? '' : c;              // 深底：近黑的字交给父级（--fg 是浅色）
+    }
+
     /** 只保留白名单属性：font[color]、span/p/div 的 style 里只留 color。 */
     function stripAttrs(el) {
         var tag = (el.tagName || '').toUpperCase();
         var keepColor = '';
         if (tag === 'FONT') {
-            keepColor = safeColor(el.getAttribute('color'));
+            keepColor = themeColor(safeColor(el.getAttribute('color')));
         } else if (tag === 'SPAN' || tag === 'P' || tag === 'DIV') {
             var style = el.getAttribute('style') || '';
             var match = /(?:^|;)\s*color\s*:\s*([^;]+)/i.exec(style);
-            if (match) keepColor = safeColor(match[1]);
+            if (match) keepColor = themeColor(safeColor(match[1]));
         }
         var names = [];
         for (var i = 0; i < el.attributes.length; i++) names.push(el.attributes[i].name);
@@ -520,8 +574,39 @@
 
     /** #originalSize# 只是「按原尺寸、别横向拉满」的标记，剥掉标记、让 CSS 放宽约束即可。 */
     function richHtml(html) {
-        return String(html || '')
+        var s = String(html || '')
             .replace(/(<img[^>]*src=["'])([^"']*?)#originalSize#(["'])/gi, '$1$2$3');
+        // 简介这段是原样输出的（里面的 <a href=lazyRule>、<small>、<br> 都得留着），
+        // 所以不能走 stripAttrs 那套白名单；但里面写死的字色要按主题翻——河豚的简介就是
+        // <font color="grey">，展开时换成 black。没有颜色的简介直接原样返回，不多绕一趟 DOM。
+        if (!/color=/i.test(s) && !/color\s*:/i.test(s)) return s;
+        return tintRich(s);
+    }
+
+    /** 只改颜色、其它属性原样保留地翻一遍富文本里的字色。 */
+    function tintRich(html) {
+        var doc = new DOMParser().parseFromString('<div id="rt">' + html + '</div>', 'text/html');
+        var box = doc ? doc.getElementById('rt') : null;
+        if (!box) return html;
+        tintNode(box);
+        return box.innerHTML;
+    }
+
+    function tintNode(node) {
+        var el = node.firstElementChild;
+        while (el) {
+            if (el.tagName === 'FONT') {
+                var c = themeColor(safeColor(el.getAttribute('color')));
+                if (c) el.setAttribute('color', c);
+                else el.removeAttribute('color');
+            } else if (el.style && el.style.color) {
+                var sc = themeColor(safeColor(el.style.color));
+                if (sc) el.style.color = sc;
+                else el.style.removeProperty('color');
+            }
+            tintNode(el);
+            el = el.nextElementSibling;
+        }
     }
 
     function x5(item, url) {

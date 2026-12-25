@@ -154,7 +154,35 @@
         try { history.pushState({ i: stack.length - 1 }, ''); } catch (e) { }
     }
 
+    /**
+     * 海阔视图的返回哨兵：进去时压一条同文档历史。
+     *
+     * <p>海阔视图是整页 iframe，页面层级在后端那份页面栈里，父页面只有进入时这一条历史。
+     * 不压这条的话，浏览器一后退就退到进入网播服务之前，直接离开整个网播页。
+     */
+    var hikerGuard = 0;
+
+    function armHikerGuard() {
+        if (hikerGuard) return;
+        hikerGuard = 1;
+        try { history.pushState({ hikerGuard: 1 }, ''); } catch (e) { }
+    }
+
     window.addEventListener('popstate', function (evt) {
+        // 海阔视图：浏览器返回到的是这条哨兵，先原样补回去（位置、条数都不变），
+        // 再把「返回」转给 iframe —— 它先收线路「请选择」/图集/正文浮层，再逐层退页面栈。
+        if (state.mode === 'hiker') {
+            hikerGuard = 1;
+            try { history.pushState({ hikerGuard: 1 }, ''); } catch (e) { }
+            postHikerFrame({ type: 'hiker-back' });
+            return;
+        }
+        // 已经离开海阔视图：这条哨兵是残留的，顺手退掉，别让用户白按一次返回。
+        if (evt && evt.state && evt.state.hikerGuard) {
+            hikerGuard = 0;
+            try { history.back(); } catch (e) { }
+            return;
+        }
         var value = evt && evt.state ? evt.state.i : undefined;
         var index = typeof value === 'number' ? value : -1;
         if (index < 0 || index >= stack.length) return;
@@ -1731,6 +1759,16 @@
         }
     }
 
+    /** 给 iframe 里的海阔视图发指令：返回/回首页都由它自己的页面栈决定，父页面别直接退。 */
+    function postHikerFrame(message) {
+        try {
+            if (el.webhomeFrame && el.webhomeFrame.contentWindow) {
+                el.webhomeFrame.contentWindow.postMessage(message, '*');
+            }
+        } catch (e) {
+        }
+    }
+
     function openHikerView(siteKey) {
         var site = siteOf(siteKey);
         if (!isHikerSite(site)) {
@@ -1741,6 +1779,7 @@
         state.mode = 'hiker';
         state.hikerSite = siteKey;
         state.webhome = null;
+        armHikerGuard();
         if (el.main) el.main.hidden = true;
         if (el.webhome) {
             el.webhome.hidden = false;
@@ -5596,13 +5635,14 @@
         // 点首页必须回到海阔视图，否则用户只能刷新整个网页才进得去。
         if (isHikerSite(siteOf(state.site))) {
             if (state.mode !== 'hiker') { openHikerView(state.site); return; }
-            // 已经在海阔视图里：只把叠在上面的直播/书架等视图收掉，不重开 iframe（否则丢当前位置）。
+            // 已经在海阔视图里：交给它自己一路退回栈底，父页面不重开 iframe（否则丢当前位置）。
             if (stack.length > 1) {
                 pendingHome = true;
                 history.go(-(stack.length - 1));
             } else {
                 showHikerView();
             }
+            postHikerFrame({ type: 'hiker-home' });
             return;
         }
         state.mode = 'list';
@@ -5616,6 +5656,8 @@
     };
 
     el.btnBack.onclick = function () {
+        // 海阔视图的层级在它自己的页面栈里，父页面的 stack 退不动它，直接转给它处理。
+        if (state.mode === 'hiker') { postHikerFrame({ type: 'hiker-back' }); return; }
         if (stack.length > 1) history.back();
         else { closePlayer(); showList(topView()); }
     };

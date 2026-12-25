@@ -294,6 +294,49 @@
 
     // ------------------------------------------------------------------ 图集 / 正文浮层
 
+    /**
+     * 网页端（网播服务）把「返回 / 首页」转进来。
+     *
+     * <p>浏览器返回退的是**父页面**的历史条目，这一页收不到，所以由父页面 popstate 转发；
+     * 转进来以后仍然走同一份 {@link back}，浮层（线路「请选择」、图集、正文）照样先收起。
+     * App 端没有父页面，不会走到这里，宿主返回键仍调 backOverlay / back。
+     */
+    window.addEventListener('message', function (event) {
+        var data = event.data;
+        if (!data || typeof data !== 'object') return;
+        if (data.type === 'hiker-back') back();
+        else if (data.type === 'hiker-home') goHome();
+    });
+
+    /** 回站点首页：一路退到栈底，不重开 iframe（重开会丢会话和滚动位置）。 */
+    function goHome() {
+        if (backOverlay()) return;
+        if (!state.canBack) {
+            window.scrollTo(0, 0);
+            return;
+        }
+        setBusy(true, '回首页…');
+        var guard = 0;
+        var step = function () {
+            // 栈理论上会一路变浅；万一某次没退成功，别在这里转成死循环。
+            if (++guard > 8) {
+                setBusy(false);
+                return;
+            }
+            call('back').then(function (result) {
+                renderState(result, false);
+                if (state.canBack) step();
+                else {
+                    setBusy(false);
+                    window.scrollTo(0, 0);
+                }
+            }).catch(function () {
+                setBusy(false);
+            });
+        };
+        step();
+    }
+
     var overlay = document.getElementById('overlay');
     var gallery = document.getElementById('gallery');
     var reader = document.getElementById('reader');
@@ -607,6 +650,9 @@
         setTheme: function (theme) {
             state.theme = theme === 'light' ? 'light' : 'dark';
             document.documentElement.classList.toggle('theme-light', state.theme === 'light');
+            // 富文本里规则写死的字色是渲染时按主题定的（render.js 的 themeColor），
+            // 只切 class 不会重算，系统切深浅色时要整页重画一次。
+            if (state.items.length) relayout();
             // color-scheme 不在这里设：内核「要不要暗化」在首次布局前就定好了，这里改已经太晚
             // （实测 setTheme 之后再设，日志里 txtFg 照样被压成 rgb(0,0,0)）。
             // App 端的声明改到 index.html 的 <head> 里同步执行，见那里的注释。
