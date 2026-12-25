@@ -13,6 +13,7 @@ import com.fongmi.android.tv.bean.TmdbItem;
 import com.fongmi.android.tv.bean.TmdbPerson;
 import com.fongmi.android.tv.bean.Value;
 import com.fongmi.android.tv.bean.Vod;
+import com.fongmi.android.tv.utils.PageTracker;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -45,6 +46,24 @@ public final class WebHomeVodContract {
     static final int MAX_DETAIL_GALLERY = 12;
     static final int MAX_DETAIL_RECOMMENDATIONS = 18;
 
+    /**
+     * 分类翻页的「到底」判定表：key 是 站点|分类|筛选，值是已加载页的内容签名。
+     *
+     * <p>为什么放在契约层：网页端的「还有下一页」原本只看站点返回的 pageCount，
+     * 而很多源把它写成固定大数甚至无限大，滚到底就会不停要下一页，拿回来的是同一批内容
+     * （表现为海报重复追加）；最后一页只剩几条、页面没铺满时，前端还会连着补请求。
+     * 判据只看「这一页的条目 id 序列是否出现过」，与站点实现无关，对所有类型都成立。
+     */
+    private static final Map<String, PageTracker> PAGE_TRACKERS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static PageTracker trackerFor(String key, int page) {
+        // 分类/筛选变了就是新的 key；同一个 key 的第一页视为重新开始，清掉旧签名。
+        if (PAGE_TRACKERS.size() > 256) PAGE_TRACKERS.clear();
+        PageTracker tracker = PAGE_TRACKERS.computeIfAbsent(key, k -> new PageTracker());
+        if (page <= 1) tracker.reset();
+        return tracker;
+    }
+
     private WebHomeVodContract() {
     }
 
@@ -70,15 +89,30 @@ public final class WebHomeVodContract {
         MappingBudget budget = new MappingBudget();
         int safePage = Math.max(1, page);
         int pageCount = Math.max(0, safeResult.getPageCount());
+        // 空页或与已加载过的某一页完全一致 = 没有下一页：pageCount 不可信的源（写死 9999 之类）
+        // 到这里就停住，前端不会再无限要下一页、也不会把同一批海报重复追加。
+        String trackerKey = (site == null ? "" : site.getKey()) + "|" + typeId + "|" + filterSignature(extend);
+        boolean end = trackerFor(trackerKey, safePage).isEnd(safeResult.getList());
         JsonObject root = base(site, isLeanback, isLandscape, suggestedColumns);
         root.add("query", query(typeId, filter, extend));
         root.addProperty("page", safePage);
-        root.addProperty("pageCount", pageCount);
-        root.addProperty("hasMore", !safeResult.getList().isEmpty() && (pageCount == 0 || pageCount > safePage));
+        root.addProperty("pageCount", end ? safePage : pageCount);
+        root.addProperty("hasMore", !end && (pageCount == 0 || pageCount > safePage));
         root.add("items", items(site, safeResult.getList(), safeResult.getStyle(Style.rect()), budget));
         root.addProperty("truncated", budget.isTruncated() || isTruncated(safeResult.getList()));
         root.add("capabilities", capabilities(safeResult));
         return root;
+    }
+
+    /** 筛选条件拼成稳定的短签名，用来区分「同一分类不同筛选」的翻页状态。 */
+    private static String filterSignature(Map<String, String> extend) {
+        if (extend == null || extend.isEmpty()) return "";
+        java.util.TreeMap<String, String> sorted = new java.util.TreeMap<>(extend);
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, String> entry : sorted.entrySet()) {
+            sb.append(entry.getKey()).append('=').append(entry.getValue()).append('&');
+        }
+        return sb.toString();
     }
 
     public static JsonObject detail(Site site, Vod vod, WebThemePlaySession session, boolean favorite, History history,

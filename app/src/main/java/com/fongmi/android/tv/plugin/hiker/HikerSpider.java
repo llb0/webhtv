@@ -106,7 +106,18 @@ public class HikerSpider extends Spider {
     /** 登记的有效期：详情刚返回就会被缓存闸门问一次，10 秒足够，过期即不复用。 */
     private static final long PENDING_ONLY_TTL_MS = 10 * 1000L;
     /** 「这一页和上一页一模一样」的判据：hiker 自己也是拿 dataStr 与首页/上一页比较后不再追加。 */
-    private static final java.util.Map<String, String> PAGE_SIG = new java.util.HashMap<>();
+    private static final java.util.Map<String, java.util.Set<String>> PAGE_SIG = new java.util.HashMap<>();
+    /**
+     * 这个分类已经翻到底（key 同 PAGE_SIG 的 key）。
+     *
+     * <p>为什么必须单独记：列表滚到底会一直要下一页，规则却不认页码。只靠「本页与上一页比」挡，
+     * 一旦某一页碰巧和上一页不一样（比如首页推荐第 2 页去了 banner），就会再放一页进来，
+     * 之后才判到底——用户看到的就是「内容重复追加」；而最后一页只剩少量海报时，
+     * 列表一屏铺不满会连着要下一页，等于对服务器连发同页请求。
+     */
+    private static final java.util.Set<String> PAGE_NO_MORE = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** 同一个 key+页码正在请求中：并发的「加载更多」只放一个进去，其余直接按到底回。 */
+    private static final java.util.Map<String, Long> PAGE_INFLIGHT = new java.util.concurrent.ConcurrentHashMap<>();
     /** 阅读线路名：一篇文章就是这一条线，不叫「线路1」这种技术名。 */
     private static final String READ_LINE = "阅读";
     /**
@@ -275,6 +286,10 @@ public class HikerSpider extends Spider {
             // 翻页脚本里可能读 MY_CLASS_NAME / MY_CLASS_URL，先把环境铺好再执行它。
             applyEnv(rule, index);
             if (page > 1) {
+                if (isPageEnd(nextKey)) {
+                    SpiderDebug.log(TAG, "category 该分类已到底，忽略下一页请求 key=%s page=%d", nextKey, page);
+                    return "";
+                }
                 String nextUrl = NEXT_URL_CACHE.get(nextKey);
                 if (!TextUtils.isEmpty(nextUrl)) {
                     // 规则不是用 fypage 翻页，而是页面里一个「下一页 ▶ [第 N 页]」按钮：
@@ -282,9 +297,13 @@ public class HikerSpider extends Spider {
                     SpiderDebug.log(TAG, "category 按脚本翻页 key=%s page=%d url=%s", nextKey, page, briefUrl(nextUrl));
                     clickRule(nextUrl, rule);
                 } else if (!canPage(rule.getUrl())) {
-                    // 对齐 hiker ArticleListFragment.onLoadMore：规则地址里没有 fypage 也没有下一页按钮，
-                    // 直接回「到底」，别拿同一页再请求一遍（页面上会变成第一页内容重复出现）。
-                    SpiderDebug.log(TAG, "category 规则地址里没有 fypage 也没有下一页脚本 tid=%s page=%d", tid, page);
+                    // 地址里没有 fypage、页面里也没有「下一页」按钮：不直接判死。
+                    // 有些源的翻页按钮文案是「加载更多/查看更多」，还有的什么提示都没有、只能往下翻，
+                    // 拿回来只要和已加载过的某一页一致就会被判到底，因此这里放行一次让内容说话。
+                    SpiderDebug.log(TAG, "category 没有 fypage 也没有下一页脚本，按页码尝试一次 tid=%s page=%d", tid, page);
+                }
+                if (!enterFetch(nextKey, page)) {
+                    SpiderDebug.log(TAG, "category 同页已有请求在跑，忽略 key=%s page=%d", nextKey, page);
                     return "";
                 }
             }
@@ -304,9 +323,13 @@ public class HikerSpider extends Spider {
             JSONArray list = toVodList(rule, contents(items), true);
             SpiderDebug.log(TAG, "category id=%s tid=%s page=%d url=%s items=%d cost=%dms",
                     siteId, tid, page, url, list.length(), System.currentTimeMillis() - start);
-            if (list.length() == 0) return "";
+            if (list.length() == 0) {
+                if (page > 1) markPageEnd(nextKey, "第 " + page + " 页没有内容");
+                return "";
+            }
             if (page > 1 && sameAsLastPage(siteId + "|cat|" + tid + "|" + index, list)) {
                 SpiderDebug.log(TAG, "category 第 %d 页与上一页内容相同，按到底处理 tid=%s", page, tid);
+                markPageEnd(nextKey, "第 " + page + " 页与上一页相同");
                 return "";
             }
             list = applyReverse(rule.getTitle(), list);
@@ -317,6 +340,7 @@ public class HikerSpider extends Spider {
             root.put("limit", list.length());
             root.put("total", list.length());
             root.put("list", list);
+            if (page > 1) exitFetch(nextKey, page);
             return root.toString();
     
         } catch (Throwable e) {
@@ -1772,11 +1796,45 @@ public class HikerSpider extends Spider {
         }
         String sig = list.length() + ":" + Integer.toHexString(sb.toString().hashCode());
         synchronized (PAGE_SIG) {
-            String last = PAGE_SIG.get(key);
-            PAGE_SIG.put(key, sig);
-            // 第一次进这一层（还没有上一页记录）不算重复
-            return last != null && last.equals(sig);
+            java.util.Set<String> seen = PAGE_SIG.get(key);
+            if (seen == null) {
+                seen = new java.util.HashSet<>();
+                PAGE_SIG.put(key, seen);
+            }
+            // 与「已经下发过的任意一页」比，不只比上一页：第 3 页退回第 1 页的内容同样要判到底。
+            if (seen.contains(sig)) return true;
+            seen.add(sig);
+            return false;
         }
+    }
+
+    /** 这个 key 已经翻到底：后续要下一页直接按到底回，不再发请求。 */
+    private boolean isPageEnd(String key) {
+        return PAGE_NO_MORE.contains(key);
+    }
+
+    private void markPageEnd(String key, String why) {
+        if (TextUtils.isEmpty(key)) return;
+        PAGE_NO_MORE.add(key);
+        SpiderDebug.log(TAG, "标记到底 key=%s 原因=%s", key, why);
+    }
+
+    /**
+     * 同 key+页码 只放一个请求进去；返回 false 表示已有同页在跑，调用方按「没有更多」回。
+     * 用时间戳而不是纯集合：异常路径漏了释放也不会把这个分类永久锁死。
+     */
+    private boolean enterFetch(String key, int page) {
+        String k = key + "|" + page;
+        long now = System.currentTimeMillis();
+        Long prev = PAGE_INFLIGHT.putIfAbsent(k, now);
+        if (prev == null) return true;
+        if (now - prev < 60000L) return false;
+        PAGE_INFLIGHT.put(k, now);
+        return true;
+    }
+
+    private void exitFetch(String key, int page) {
+        PAGE_INFLIGHT.remove(key + "|" + page);
     }
 
     /**
@@ -2151,11 +2209,21 @@ public class HikerSpider extends Spider {
             // 文案不只有「下一页」三个字：全能影视这种是「下一页 ▶ [第 2 页 / 共 389 页]」，
             // 规则会在后面拼页码与总数，所以只能按前缀认，不能整串相等。
             String name = title.replaceAll("[\\s›»>→]", "");
-            if (!name.startsWith("下一页") && !name.startsWith("下页") && !name.startsWith("下一頁")
-                    && !name.toLowerCase().startsWith("next")) continue;
+            // 翻页按钮的文案不止「下一页」：常见还有「加载更多」「查看更多」，也有只写「更多」或什么都不写、
+            // 靠往下翻的。只认这几类短文案，长标题（「下一页第2集」这种剧集名）不命中。
+            String lower = name.toLowerCase();
+            boolean next = name.startsWith("下一页") || name.startsWith("下页") || name.startsWith("下一頁")
+                    || lower.startsWith("next")
+                    || name.startsWith("加载更多") || name.startsWith("載入更多")
+                    || name.startsWith("查看更多") || name.startsWith("上拉加载") || name.startsWith("点击加载")
+                    || name.equals("更多") || name.equals("加载")
+                    || lower.startsWith("loadmore") || lower.startsWith("load more");
+            if (!next) continue;
             String url = item.getUrl() == null ? "" : item.getUrl().trim();
             if (TextUtils.isEmpty(url) || !isClickableControl(item)) continue;
             NEXT_URL_CACHE.put(key, url);
+            // 又看到下一个「下一页」按钮，说明这个分类确实还能往下翻：解除之前记的到底标记。
+            PAGE_NO_MORE.remove(key);
             SpiderDebug.log(TAG, "记录下一页按钮 key=%s url=%s", key, briefUrl(url));
             return;
         }
@@ -3453,13 +3521,25 @@ public class HikerSpider extends Spider {
         }
         String nextKey = siteId + "|" + clickName;
         if (page > 1) {
+            // 已经确认过到底的分类，一律不再请求：列表滚到底会持续要下一页，
+            // 而规则不认页码时每要一次都是同一个请求，最后一屏铺不满就会连着发。
+            if (isPageEnd(nextKey)) {
+                SpiderDebug.log(TAG, "dynContent 该分类已到底，忽略下一页请求 key=%s page=%d", nextKey, page);
+                return "";
+            }
             String nextUrl = NEXT_URL_CACHE.get(nextKey);
+            if (TextUtils.isEmpty(nextUrl)) {
+                // 没有「下一页」按钮不等于没有下一页：不少规则只靠页码变量往下取，页面上什么提示都没有。
+                // 所以这里放行一次，让内容自己说话——拿回来和已加载过的某一页完全一样就判到底。
+                SpiderDebug.log(TAG, "dynContent 分类页没有下一页按钮，按页码继续尝试一次 key=%s page=%d", nextKey, page);
+            }
             if (!TextUtils.isEmpty(nextUrl)) {
                 // 脚本式翻页：执行上一页里「下一页」那条 chip，脚本自己 +1 并 refreshPage。
                 SpiderDebug.log(TAG, "dynContent 按脚本翻页 key=%s page=%d url=%s", nextKey, page, briefUrl(nextUrl));
                 clickRule(nextUrl, rule);
-            } else if (!canPage(rule.getUrl())) {
-                SpiderDebug.log(TAG, "dynContent 规则地址里没有 fypage 也没有下一页脚本，没有下一页 page=%d", page);
+            }
+            if (!enterFetch(nextKey, page)) {
+                SpiderDebug.log(TAG, "dynContent 同页已有请求在跑，忽略 key=%s page=%d", nextKey, page);
                 return "";
             }
         }
@@ -3503,9 +3583,13 @@ public class HikerSpider extends Spider {
         // 以前只报 filters=0，控件是哪个 col_type、组名长什么样、chip 的 url 有没有脚本，
         // 全都看不到，只能靠猜形态改判据。这里把控件条目原样打出来，一次就能定位。
         if (groups.length() == 0) dumpControlShape(items);
-        if (list.length() == 0) return "";
+        if (list.length() == 0) {
+            if (page > 1) markPageEnd(nextKey, "第 " + page + " 页没有内容");
+            return "";
+        }
         if (page > 1 && sameAsLastPage(siteId + "|dyn|" + clickUrl, list)) {
             SpiderDebug.log(TAG, "dynContent 第 %d 页与上一页内容相同，按到底处理", page);
+            markPageEnd(nextKey, "第 " + page + " 页与上一页相同");
             return "";
         }
         list = applyReverse(rule.getTitle(), list);
@@ -3515,6 +3599,7 @@ public class HikerSpider extends Spider {
         root.put("limit", list.length());
         root.put("total", list.length());
         root.put("list", list);
+        if (page > 1) exitFetch(nextKey, page);
         if (groups.length() > 0) {
             JSONObject filters = new JSONObject();
             filters.put(CATE_ID + payload, groups);

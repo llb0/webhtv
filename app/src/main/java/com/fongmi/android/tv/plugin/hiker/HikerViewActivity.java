@@ -160,17 +160,37 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
      * 真正关暗化的开关由主题的 {@code android:forceDarkAllowed=false} 承担。
      */
 
-    /** 当前是不是系统/宿主的深色模式：海阔视界自己跟随它，海阔视图也要跟着走。 */
+    /** 当前是不是宿主外观的深色模式：海阔视界自己跟随它，海阔视图也要跟着走。 */
     private boolean isNightMode() {
         try {
-            // Activity 已跟随系统，读自己的配置即可；仍以 Application 优先，
-            // 免得某些 ROM 在 Activity 上给出与系统不一致的 uiMode。
-            return (getApplicationContext().getResources().getConfiguration().uiMode
-                    & Configuration.UI_MODE_NIGHT_MASK)
-                    == Configuration.UI_MODE_NIGHT_YES;
+            // 先看 Activity 自己的配置：AppCompat 已把「外观设置」落到这里，用户看到的就是它。
+            // 以前先读 Application，两者不一致时（外观设置与系统不同的机型/场景）会得出相反结论，
+            // 页面按深色画、内核却当浅色页去反色，表现就是简介展开后文字发黑。
+            Configuration configuration = getResources().getConfiguration();
+            return (configuration.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "hikerView 读取深色模式失败，按深色处理 err=%s", HikerPageSession.describe(e));
             return true;
+        }
+    }
+
+    /**
+     * 给 WebView 用的 context：uiMode 强制成与 {@link #isNightMode()} 一致。
+     *
+     * <p>这样 WebView 看到的 {@code prefers-color-scheme} 与页面自己的深浅配色是同一个结论，
+     * 不会出现「页面深色、内核以为浅色」而触发自动暗化。
+     */
+    private Context webViewContext() {
+        try {
+            Configuration configuration = new Configuration(getResources().getConfiguration());
+            int mode = isNightMode() ? Configuration.UI_MODE_NIGHT_YES : Configuration.UI_MODE_NIGHT_NO;
+            configuration.uiMode = (configuration.uiMode & ~Configuration.UI_MODE_NIGHT_MASK) | mode;
+            // 用 Application 派生：WebView 会长期持有这个 context，拿 Activity 派生会连 Activity 一起泄漏。
+            return getApplicationContext().createConfigurationContext(configuration);
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "hikerView 创建 WebView context 失败，退回 Activity context err=%s",
+                    HikerPageSession.describe(e));
+            return this;
         }
     }
 
@@ -227,8 +247,12 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
         this.root = root;
         // 容器底色跟着主题：页面还没画出来、或者表层滚动回弹时露的是它，写死深色在浅色模式下会闪黑。
         root.setBackgroundColor(Color.parseColor(isNightMode() ? "#121212" : "#FFFFFF"));
-        // 跟随系统配置建 WebView：让它的 prefers-color-scheme 与页面声明的 color-scheme 一致。
-        web = new WebView(this);
+        // 用「uiMode 与宿主判断一致」的 context 建 WebView。
+        // WebView 的 prefers-color-scheme 取的是构造它那个 context 的 Configuration：拿 Activity 的
+        // 直接建时，Activity 被 AppCompat 按外观设置改写过，可能与 isNightMode() 的判断相反
+        // （日志里 night=true 而页面 dark:0 就是这个现场）。反过来之后内核会把它当成「浅色页放在深色系统里」，
+        // 正好命中自动暗化的条件，文字被翻一遍色——这就是简介展开后变黑、而网页端正常的原因。
+        web = new WebView(webViewContext());
         root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         hint = new TextView(this);
         hint.setText(com.fongmi.android.tv.R.string.hiker_view_loading);

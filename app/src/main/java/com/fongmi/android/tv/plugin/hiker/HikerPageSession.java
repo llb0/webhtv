@@ -173,6 +173,12 @@ public class HikerPageSession {
         if (chrome > 0) {
             SpiderDebug.log(TAG, "hikerView more 追加时跳过页面骨架 %d 条 site=%s page=%d", chrome, siteId, pageNo);
         }
+        // 这一页没有新增任何内容（全是骨架，或规则又把第一页回了一遍）：直接关掉翻页，
+        // 否则前端「一屏没铺满就续下一页」会对着同一个地址连续请求。
+        if (items.length() == 0) {
+            SpiderDebug.log(TAG, "hikerView more 本页没有新增内容，停止翻页 site=%s page=%d", siteId, pageNo);
+            page.canPage = false;
+        }
         JSONObject result = state();
         put(result, "append", items);
         return result;

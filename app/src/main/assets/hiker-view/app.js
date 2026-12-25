@@ -170,6 +170,9 @@
         if (result.kind) state.kind = result.kind;
 
         var list = append ? (result.append || []) : (result.items || []);
+        // 这一页一条新内容都没有：说明服务端已经到底（或规则每次都回同一批），
+        // 立刻关掉翻页，否则「一屏没铺满就续下一页」会连着对同一个地址发请求。
+        if (append && !list.length) state.canPage = false;
         // 留一份已渲染数据：转屏时要按另一套 spans 重排，不能只改 CSS。
         if (!append) state.items = [];
         for (var k = 0; k < list.length; k++) state.items.push(list[k]);
@@ -230,6 +233,7 @@
             renderState(result, true);
         }).catch(function () {
             setBusy(false);
+            state.canPage = false;
         });
     }
 
@@ -603,6 +607,16 @@
         setTheme: function (theme) {
             state.theme = theme === 'light' ? 'light' : 'dark';
             document.documentElement.classList.toggle('theme-light', state.theme === 'light');
+            // 只在 App 内（file://）告诉内核「这页自己带深浅两套配色」，让它别做自动暗化。
+            // 浏览器里不能声明：网页端在没有任何 color-scheme 声明时才是对的，加了反而会变。
+            // 声明成 dark light（而不是 only light）—— 声明 only light 等于告诉内核「本页只有浅色」，
+            // 正好落进它要反色的那一类页面。
+            try {
+                if (location.protocol === 'file:') {
+                    document.documentElement.style.colorScheme = 'dark light';
+                }
+            } catch (e) {
+            }
         },
 
         start: function (opts) {

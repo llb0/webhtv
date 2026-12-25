@@ -1618,11 +1618,10 @@ public class JSEngine {
         String code;
         boolean pageRequire = url.startsWith("hiker://page/") || url.indexOf("://") < 0;
         if (url.startsWith("hiker://page/")) {
-            // 页面不存在时必须抛出去（本体 PageParser.parsePageRule 就是 throw ParseException），
-            // 不能悄悄返回空值：规则脚本常写成 `var cfg = $.require('hiker://page/Config');
-            // … jj_cls = cfg ? cfg.cls : 'movie'`，拿到空值会当「配置为空」走默认分支，
-            // 把用户刚选的分类覆盖成默认值——河豚「精选推荐」点了变电影第一页就是这么来的。
-            code = pageRule(getRuleTitle(getString(r)), url);
+            // 页面不存在时本体并不抛给脚本：fetchByHiker 里 catch 住 ParseException 之后 return ""，
+            // 脚本拿到的是空串（falsy），自己按「没有这页」处理。这里必须一样——抛出会让脚本
+            // 走另一条分支（河豚点「精选推荐」后被写回 movie 就是差在这一层）。
+            code = pageRuleSoft(getRuleTitle(getString(r)), url);
         } else if (url.startsWith("hiker://") || url.startsWith("file://")) {
             Object fetched = fetchByHiker(url, null, false);
             code = fetched instanceof String ? (String) fetched : "";
@@ -1635,15 +1634,14 @@ public class JSEngine {
             // 手册「$.require」：支持不写 hiker://page/，直接传子页面名称。
             // 规则里大量写成 $.require("gz70").home()，按地址处理会直接抛「地址不支持」，
             // 异常被规则的 try/catch 吞掉，页面就只剩「正在加载」。
-            code = pageRule(getRuleTitle(getString(r)), "hiker://page/" + url);
+            code = pageRuleSoft(getRuleTitle(getString(r)), "hiker://page/" + url);
         } else {
             throw new Exception("require 地址不支持：" + url);
         }
         if (StringUtil.isEmpty(code)) {
-            // 页面存在但内容为空：按本体语义同样抛（本体是 JSON 解析失败抛 ParseException），
-            // 让规则的 try/catch 自己决定��底，宿主不替它把 undefined 塞回去。
-            HikerLog.w("require 页面内容为空 url=%s", url);
-            throw new Exception("require 内容为空：" + url);
+            // 与本体一致：取不到就是空串，交给脚本按「没有这页」处理，宿主不抛也不塞 undefined。
+            HikerLog.w("require 取不到页面内容，按空串返回 url=%s", url);
+            return "";
         }
         if (code.startsWith("js:")) code = code.substring(3);
         // 手册「$工具」：页面可以用 $.exports 导出模块，$.require 拿到的就是它；
@@ -1670,6 +1668,19 @@ public class JSEngine {
         Context context = Context.getCurrentContext();
         Scriptable scope = ((IdFunctionObject) evalObj).getParentScope();
         return ((IdFunctionObject) evalObj).call(context, scope, scope, new Object[]{code});
+    }
+
+    /**
+     * {@code require} 用的宽松版：页面不存在时返回空串（本体 fetchByHiker 就是 catch 掉 ParseException 后 return ""），
+     * 不把异常抛给脚本，也不返回 undefined——两者会让规则走到不同的分支。
+     */
+    private String pageRuleSoft(String ruleTitle, String url) {
+        try {
+            return pageRule(ruleTitle, url);
+        } catch (Throwable e) {
+            HikerLog.w("require 取页面失败（按空串继续）url=%s err=%s", url, e.getMessage());
+            return "";
+        }
     }
 
     /** 从规则的 pages 表里按 path 取子规则体（对应 hiker 的 PageParser.parsePageRule）。 */
@@ -1707,6 +1718,19 @@ public class JSEngine {
                 HikerLog.d("require page hit rule=%s path=%s", ruleTitle, path);
                 return page.getString("rule");
             }
+        }
+        // 找不到时把这份规则实际有哪些 page 打出来：脚本 catch 掉异常后界面上只表现为
+        // 「点了分类内容不变」，日志里没有这份清单就只能靠猜是规则没这页还是我们没匹配到。
+        try {
+            StringBuilder paths = new StringBuilder();
+            for (int i = 0; i < pages.size(); i++) {
+                com.alibaba.fastjson.JSONObject page = pages.getJSONObject(i);
+                if (page == null) continue;
+                if (paths.length() > 0) paths.append(',');
+                paths.append(page.getString("path"));
+            }
+            HikerLog.w("require 页面未命中 rule=%s path=%s 现有=%s", ruleTitle, path, paths);
+        } catch (Throwable ignored) {
         }
         // 再按 name / 忽略大小写找一遍：同一份规则里 path 与 name 常写成不同大小写
         // （页面在列表里叫 Config，path 写成 config），按 path 精确匹配会漏，
