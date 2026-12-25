@@ -2863,9 +2863,98 @@ public class JSEngine {
         return out.toJSONString();
     }
 
+    // ---------------- 页面级 storage 作用域（详情页按影片隔离，只在内存，不落盘） ----------------
+    //
+    // hiker 的 getItem/setItem 是「规则级」存储：整个小程序共用一份、还写盘。规则作者写详情页的
+    // 展开态这类 UI 状态时用的都是固定 key（河豚就是 desc），于是上一部片展开过，下一部片的
+    // 第一次点击会按存储认为「已经是展开态」而去执行收起——表现就是点一下只闪一下、第二次才好。
+    //
+    // 这里按页面身份再加一层作用域：详情页（有 vodId）读写走内存作用域，键是「规则 + 影片」；
+    // 列表页不加作用域，仍是原来的规则级存储，跨会话照旧保留（分类选择这类状态本来就该记住）。
+    // 详情页作用域只在内存、随会话释放：UI 状态跨会话记住没有意义，还会把 storage 越堆越大。
+    private static final ThreadLocal<String> STORAGE_SCOPE = new ThreadLocal<>();
+
+    private static final java.util.Map<String, java.util.HashMap<String, String>> SCOPE_ITEMS = new java.util.HashMap<>();
+
+    /**
+     * 设置当前脚本执行时所属的页面作用域；空串代表「规则级」，即原来的行为。
+     *
+     * <p>用 ThreadLocal 而不是实例字段：JSEngine 是单例，网页端和海阔视图都可能并发跑脚本，
+     * 一个全局字段会被相邻请求串掉（详情页的作用域漏到分类页请求上，分类页的状态就写不落盘了）。
+     */
+    public void setStorageScope(String scope) {
+        if (scope == null || scope.isEmpty()) STORAGE_SCOPE.remove();
+        else STORAGE_SCOPE.set(scope);
+    }
+
+    public String getStorageScope() {
+        String scope = STORAGE_SCOPE.get();
+        return scope == null ? "" : scope;
+    }
+
+    private String storageScope() {
+        return getStorageScope();
+    }
+
+    private static final java.util.Set<String> SCOPE_MISS_LOGGED = new java.util.HashSet<>();
+
+    private void logScopeMiss(String scope, String key) {
+        String k = scope + "|" + key;
+        boolean first;
+        synchronized (SCOPE_MISS_LOGGED) {
+            first = SCOPE_MISS_LOGGED.add(k);
+        }
+        if (first) HikerLog.d("getItem 页面作用域未命中，按默认值 scope=%s key=%s", scope, key);
+    }
+
+    private String scopedGet(String key) {
+        String scope = storageScope();
+        if (StringUtil.isEmpty(scope) || StringUtil.isEmpty(key)) return null;
+        synchronized (SCOPE_ITEMS) {
+            java.util.HashMap<String, String> map = SCOPE_ITEMS.get(scope);
+            return map == null ? null : map.get(key);
+        }
+    }
+
+    private void scopedPut(String key, String value) {
+        String scope = storageScope();
+        if (StringUtil.isEmpty(scope) || StringUtil.isEmpty(key)) return;
+        synchronized (SCOPE_ITEMS) {
+            java.util.HashMap<String, String> map = SCOPE_ITEMS.get(scope);
+            if (map == null) {
+                map = new java.util.HashMap<>();
+                SCOPE_ITEMS.put(scope, map);
+            }
+            map.put(key, value == null ? "" : value);
+        }
+        HikerLog.d("setItem 页面作用域 scope=%s key=%s", scope, key);
+    }
+
+    /** 释放某个前缀下的全部页面作用域（离开这个源/这部片时调用，避免内存里越攒越多）。 */
+    public static void releaseStorageScope(String prefix) {
+        if (StringUtil.isEmpty(prefix)) return;
+        synchronized (SCOPE_ITEMS) {
+            java.util.Iterator<String> it = SCOPE_ITEMS.keySet().iterator();
+            while (it.hasNext()) {
+                String k = it.next();
+                if (k != null && k.startsWith(prefix)) it.remove();
+            }
+        }
+    }
+
     // ---------------- 规则级 storage（$.getItem / $.setItem / $.clearItem） ----------------
 
     private String getItemNow(String key, String defaultValue, String r) {
+        String scope = storageScope();
+        if (StringUtil.isNotEmpty(scope)) {
+            // 详情页是一个独立作用域：命中就看这部片自己的值，没命中就是「这部片还没存过」，
+            // 直接返回调用方给的默认值。这里不能回落到规则级——规则级里可能还留着上一步
+            // 写进去的页面状态（desc=1 这种），一回落第一次点击又按「已展开」去执行收起。
+            String scoped = scopedGet(key);
+            if (scoped != null) return scoped;
+            if (StringUtil.isNotEmpty(key)) logScopeMiss(scope, key);
+            return defaultValue;
+        }
         if (StringUtil.isNotEmpty(key) && StringUtil.isNotEmpty(r)) {
             HikerHost.RuleBridge bridge = HikerHost.rules();
             String json = bridge == null ? null : bridge.jsonByTitle(r);
@@ -2899,6 +2988,10 @@ public class JSEngine {
 
     private void setItemNow(String key, String value, String r) {
         if (StringUtil.isEmpty(key) || StringUtil.isEmpty(r)) return;
+        if (StringUtil.isNotEmpty(storageScope())) {
+            scopedPut(key, value);
+            return;
+        }
         HikerHost.RuleBridge bridge = HikerHost.rules();
         if (bridge == null) {
             HikerLog.w("setItem 无宿主实现，已忽略 rule=%s key=%s", r, key);
@@ -2936,6 +3029,16 @@ public class JSEngine {
         String key = getString(k1);
         String r = getRuleTitle(getString(rule));
         if (StringUtil.isEmpty(key) || StringUtil.isEmpty(r)) return;
+        if (StringUtil.isNotEmpty(storageScope())) {
+            // 详情页作用域里的键只在内存里，清它不能顺带去动规则级那份。
+            String scope = storageScope();
+            synchronized (SCOPE_ITEMS) {
+                java.util.HashMap<String, String> map = SCOPE_ITEMS.get(scope);
+                if (map != null) map.remove(key);
+            }
+            HikerLog.d("clearItem 页面作用域 scope=%s key=%s", scope, key);
+            return;
+        }
         HikerHost.RuleBridge bridge = HikerHost.rules();
         if (bridge == null) {
             HikerLog.w("clearItem 无宿主实现，已忽略");

@@ -271,6 +271,8 @@ public class HikerSpider extends Spider {
 
     @Override
     public String categoryContent(String tid, String pg, boolean filter, HashMap<String, String> extend) throws Exception {
+        // 分类/列表页永远是规则级存储：详情页的按影片作用域不能顺着线程池线程漏过来。
+        com.fongmi.hiker.service.parser.JSEngine.getInstance().setStorageScope("");
         try {
             ArticleListRule rule = rule();
             if (rule == null) return "";
@@ -360,9 +362,15 @@ public class HikerSpider extends Spider {
      */
     @Override
     public String detailContent(List<String> ids) throws Exception {
+        // 原生详情页也按「规则 + 这部片」隔离 $.setItem：规则里用固定 key 记的展开态、选中态
+        // 不能跟着跑到别的影片上（否则第一次点击会被当成相反动作，看着像没反应）。
+        boolean scopeSet = false;
         try {
             if (ids == null || ids.isEmpty()) return "";
             String id = ids.get(0);
+            com.fongmi.hiker.service.parser.JSEngine.getInstance()
+                    .setStorageScope("D|" + siteId + "|" + id);
+            scopeSet = true;
             JSONObject pending = takePendingDetail(id);
             if (pending != null) return detailFromPending(id, pending);
             JSONObject payload = decode(id);
@@ -549,6 +557,8 @@ public class HikerSpider extends Spider {
                     android.util.Log.getStackTraceString(e));
             if (e instanceof Exception) throw (Exception) e;
             throw new RuntimeException(e);
+        } finally {
+            if (scopeSet) com.fongmi.hiker.service.parser.JSEngine.getInstance().setStorageScope("");
         }
     }
 
@@ -1501,6 +1511,7 @@ public class HikerSpider extends Spider {
 
     @Override
     public String playerContent(String flag, String id, List<String> vipFlags) throws Exception {
+        com.fongmi.hiker.service.parser.JSEngine.getInstance().setStorageScope("");
         try {
             String url = id == null ? "" : id.trim();
             if (url.startsWith(RAW_ID)) {
@@ -2499,14 +2510,22 @@ public class HikerSpider extends Spider {
         // 宿主据此定位，比「第一行合格行」稳——筛选组、频道分组都可能排在它前面。
         List<ArticleList> pick = null;
         for (List<ArticleList> row : rows) {
-            if (!isNavRow(row)) continue;
+            // 分类是一行并列的 chips；单独的「展开/筛选」按钮也长这样（展开态还带选中底色），
+            // 被当成分类行就会把分类栏换成一个「筛选」。单元素行不算分类行。
+            if (!isNavRow(row) || row.size() < 2) continue;
             boolean selected = false;
             for (ArticleList item : row) if (isChipSelected(item)) selected = true;
             if (selected) { pick = row; break; }
         }
         if (pick == null) {
+            // 整站只有一个分类的站点：分类栏是单元素行，不能只按「两项以上」判。
+            // 这里排除「展开/收起/筛选」这类动作按钮（它们是 UI.chip 推出来的，长得一模一样）。
             for (List<ArticleList> row : rows) {
-                if (isNavRow(row)) { pick = row; break; }
+                if (!isNavRow(row) || row.isEmpty()) continue;
+                String only = chipName(row.get(0).getTitle());
+                if (only.contains("展开") || only.contains("收起") || only.contains("筛选")) continue;
+                pick = row;
+                break;
             }
         }
         if (pick == null) return result;
@@ -2570,7 +2589,10 @@ public class HikerSpider extends Spider {
         if (cateClasses.length() == 0) return "";
         String selectedName = "";
         for (List<ArticleList> row : controlRows(items)) {
-            if (!isNavRow(row)) continue;
+            // 只认分类行：一行里至少两项并列的导航 chip。单独的「展开/筛选」按钮也是
+            // UI.chip 推出来的，展开态同样带 backgroundColor，单元素行会被误当成选中的分类
+            // （选中项就成了「筛选」，筛选组自然挂不上任何分类）。
+            if (!isNavRow(row) || row.size() < 2) continue;
             for (ArticleList item : row) {
                 if (isChipSelected(item)) {
                     selectedName = cleanTitle(item.getTitle());
@@ -2585,7 +2607,14 @@ public class HikerSpider extends Spider {
                 return cate.optString("type_id");
             }
         }
-        return cateClasses.getJSONObject(0).optString("type_id");
+        // 匹配不上就不挂。筛选组的点击脚本里写死了它所属分类的状态（河豚是 {"cls":"movie",…}），
+        // 挂错分类等于让「精选推荐」页去执行电影的筛选：用户一点筛选，脚本把 cls 写成 movie，
+        // 整页内容就变成电影——和「点精选推荐出来的是电影」是同一类错误，都源于「拿第一个当默认」。
+        // 只有一个分类时，第一项才是确定的；其余一律不猜，宁可这一页没有筛选条。
+        if (cateClasses.length() == 1) return cateClasses.getJSONObject(0).optString("type_id");
+        SpiderDebug.log(TAG, "首页筛选没有认出的所属分类（选中项=%s，分类数=%d），本次不挂筛选",
+                TextUtils.isEmpty(selectedName) ? "-" : selectedName, cateClasses.length());
+        return "";
     }
 
 
@@ -2725,6 +2754,24 @@ public class HikerSpider extends Spider {
     }
 
     /**
+     * 这一项是不是「分类导航行」里的一员。
+     *
+     * <p>分类 chip 与「展开/筛选」按钮在页面上长得一样（都是 scroll_button + 脚本地址），
+     * 区别只在所在行：分类是一整行并列的 chips（点一下换分类），展开按钮单独一行
+     * （河豚的 {@code UI.foldBtn} 前后各有一个 blank_block，切行后自成一行）。
+     * 判据直接用宿主已有的 {@link #controlRows} 与 {@link #isNavRow}，再加「行内至少两项」——
+     * 单个 chip 占一行的是独立按钮，不是分类。
+     */
+    private boolean isCategoryNavItem(List<ArticleList> items, ArticleList target) {
+        if (target == null || items == null) return false;
+        for (List<ArticleList> row : controlRows(items)) {
+            if (row == null || row.size() < 2 || !isNavRow(row)) continue;
+            for (ArticleList item : row) if (item == target) return true;
+        }
+        return false;
+    }
+
+    /**
      * 筛选行收在「展开」后面的站，替用户点一次把它取回来。
      *
      * <p>海阔本体里这一步是用户手点的（页面第一行是「展开」，点完才 push 出类型/地区/年份/排序）。
@@ -2758,6 +2805,14 @@ public class HikerSpider extends Spider {
         try {
             for (ArticleList item : ordered) {
                 if (item == null) continue;
+                // 分类导航行整行都是「切换分类」的 chip，点它不是把筛选摊开。
+                // 以前这里对整页 chip 盲点，河豚首页点「精选推荐」时实际执行了下一项「电影」的脚本：
+                // 日志里一次写入 jj_cls46=movie 等 5 个变量，整页内容随之变成电影分类——
+                // 表现就是「点精选推荐，出来的是电影」。展开按钮永远不在分类行里，按行排除。
+                if (isCategoryNavItem(candidates, item)) {
+                    SpiderDebug.log(TAG, "展开筛选 跳过分类 chip「%s」", chipName(item.getTitle()));
+                    continue;
+                }
                 String u = item.getUrl() == null ? "" : item.getUrl().trim();
                 if (!u.contains("@lazyRule=") || !u.contains("refreshPage")) continue;
                 String col = item.getType() == null ? "" : item.getType().trim().toLowerCase();
@@ -2789,8 +2844,12 @@ public class HikerSpider extends Spider {
             }
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "展开筛选失败 err=%s", e.toString());
+        } finally {
+            // 一律还原：以前只有「一个都没摊开」才还原，展开成功时直接 return，
+            // 代点写进去的状态就永久留下了（河豚 jj_cls46 被写成 movie 后一直没回来，
+            // 用户再点「精选推荐」看到的还是电影）。代点属于宿主自己的动作，不能改规则的页面状态。
+            engine.restoreVars(snapshot);
         }
-        engine.restoreVars(snapshot);
         return null;
     }
 
@@ -3479,6 +3538,7 @@ public class HikerSpider extends Spider {
      * 然后把首页脚本重跑一遍，取其中的内容条目当这一分类的列表。
      */
     private String dynContent(ArticleListRule rule, String payload, int page, HashMap<String, String> extend) throws Exception {
+        com.fongmi.hiker.service.parser.JSEngine.getInstance().setStorageScope("");
         JSONObject data = decode(payload);
         String clickUrl = data == null ? "" : data.optString("u");
         String clickName = data == null ? "" : data.optString("n");

@@ -96,7 +96,13 @@ public class HikerPageSession {
 
     /** 用户真的离开海阔视图（Activity finish）时释放，下次进来重新从首页开始。 */
     public static synchronized void release(String siteKey) {
-        POOL.remove(siteKey == null ? "" : siteKey);
+        HikerPageSession cached = POOL.remove(siteKey == null ? "" : siteKey);
+        // 详情页那份按影片隔离的 storage 只在内存里，离开这个源就一起丢掉：
+        // 它只是「这一页的 UI 状态」，跨会话记着没有意义，留着只会越攒越多。
+        if (cached != null) {
+            com.fongmi.hiker.service.parser.JSEngine.releaseStorageScope("D|" + cached.siteId + "|");
+        }
+        com.fongmi.hiker.service.parser.JSEngine.getInstance().setStorageScope("");
     }
 
     /**
@@ -268,6 +274,7 @@ public class HikerPageSession {
     public JSONObject click(int index, String value) {
         Page page = stack.peek();
         if (page == null) return error("没有打开的页面");
+        applyStorageScope(page);
         if (index < 0 || index >= page.raw.size()) return error("条目已变化，请刷新");
         ArticleList item = page.raw.get(index);
         String url = item.getUrl() == null ? "" : item.getUrl().trim();
@@ -527,8 +534,26 @@ public class HikerPageSession {
         return state();
     }
 
+    /**
+     * 当前页对应的 storage 作用域。
+     *
+     * <p>详情页按「规则 + 这部片」隔离，进不同影片互不影响（河豚「展开简介」用的 key 就叫 desc，
+     * 不分影片的话上一部片展开过，下一部片第一次点击会被当成「收起」，看起来只闪一下）；
+     * 列表页返回空串，走原来的规则级存储，跨会话照旧保留。
+     */
+    private String storageScopeOf(Page page) {
+        if (page == null || !"detail".equals(page.kind)) return "";
+        if (TextUtils.isEmpty(page.vodId)) return "";
+        return "D|" + siteId + "|" + page.vodId;
+    }
+
+    private void applyStorageScope(Page page) {
+        com.fongmi.hiker.service.parser.JSEngine.getInstance().setStorageScope(storageScopeOf(page));
+    }
+
     private boolean load(Page page, boolean detail) {
         page.raw.clear();
+        applyStorageScope(page);
         try {
             List<ArticleList> items;
             if (page.search) {

@@ -607,16 +607,9 @@
         setTheme: function (theme) {
             state.theme = theme === 'light' ? 'light' : 'dark';
             document.documentElement.classList.toggle('theme-light', state.theme === 'light');
-            // 只在 App 内（file://）告诉内核「这页自己带深浅两套配色」，让它别做自动暗化。
-            // 浏览器里不能声明：网页端在没有任何 color-scheme 声明时才是对的，加了反而会变。
-            // 声明成 dark light（而不是 only light）—— 声明 only light 等于告诉内核「本页只有浅色」，
-            // 正好落进它要反色的那一类页面。
-            try {
-                if (location.protocol === 'file:') {
-                    document.documentElement.style.colorScheme = 'dark light';
-                }
-            } catch (e) {
-            }
+            // color-scheme 不在这里设：内核「要不要暗化」在首次布局前就定好了，这里改已经太晚
+            // （实测 setTheme 之后再设，日志里 txtFg 照样被压成 rgb(0,0,0)）。
+            // App 端的声明改到 index.html 的 <head> 里同步执行，见那里的注释。
         },
 
         start: function (opts) {

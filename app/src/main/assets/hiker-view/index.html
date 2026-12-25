@@ -3,10 +3,16 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-    <!-- 这里刻意不声明 color-scheme：深浅两套配色全部由 :root / html.theme-light 自己画。
-         一旦对内核声明配色方案，反而会把它拉进「替我们决定深浅」的链路里——
-         2003 版（实测网页端正常）没有这一行，后来加上 dark/only light 都出现过反色，故去掉。 -->
     <title>海阔视图</title>
+    <!-- 声明本页自带深色方案，而且必须在这里、在 style.css 之前同步执行。
+         页面底色是 #121212、正文是 #f5f5f5，全都是自己画的；但 WebView 内核只认 color-scheme：
+         没有这行声明时它把本页当成「浅色页」做自动暗化，把 .txt 的 #f5f5f5 压成 rgb(0,0,0)
+         （配色自证日志里 --fg 一直是 #f5f5f5、而 computed color 变成纯黑，就是这个）。
+         以前写在 app.js 的 setTheme 里，那时页面已经渲染完，内核早做完判断了——所以一直没起作用。
+         只在 file://（App 内）声明：网页端浏览器的行为本来就是对的，加了声明反而会变。 -->
+    <script>if (location.protocol === 'file:') {
+        document.documentElement.style.colorScheme = 'dark light';
+    }</script>
     <link rel="stylesheet" href="style.css">
 </head>
 <body>

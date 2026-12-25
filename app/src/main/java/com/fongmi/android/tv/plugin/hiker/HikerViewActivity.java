@@ -1,7 +1,6 @@
 package com.fongmi.android.tv.plugin.hiker;
 
 import android.annotation.SuppressLint;
-import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
@@ -175,26 +174,6 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
     }
 
     /**
-     * 给 WebView 用的 context：uiMode 强制成与 {@link #isNightMode()} 一致。
-     *
-     * <p>这样 WebView 看到的 {@code prefers-color-scheme} 与页面自己的深浅配色是同一个结论，
-     * 不会出现「页面深色、内核以为浅色」而触发自动暗化。
-     */
-    private Context webViewContext() {
-        try {
-            Configuration configuration = new Configuration(getResources().getConfiguration());
-            int mode = isNightMode() ? Configuration.UI_MODE_NIGHT_YES : Configuration.UI_MODE_NIGHT_NO;
-            configuration.uiMode = (configuration.uiMode & ~Configuration.UI_MODE_NIGHT_MASK) | mode;
-            // 用 Application 派生：WebView 会长期持有这个 context，拿 Activity 派生会连 Activity 一起泄漏。
-            return getApplicationContext().createConfigurationContext(configuration);
-        } catch (Throwable e) {
-            SpiderDebug.log(TAG, "hikerView 创建 WebView context 失败，退回 Activity context err=%s",
-                    HikerPageSession.describe(e));
-            return this;
-        }
-    }
-
-    /**
      * 窗口与状态栏跟着深色/浅色走，别让两者打架。
      *
      * <p>海阔视界本身跟随系统深色/浅色，页面底色也必须跟着变（浅色系统上刷深色页面，
@@ -247,12 +226,11 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
         this.root = root;
         // 容器底色跟着主题：页面还没画出来、或者表层滚动回弹时露的是它，写死深色在浅色模式下会闪黑。
         root.setBackgroundColor(Color.parseColor(isNightMode() ? "#121212" : "#FFFFFF"));
-        // 用「uiMode 与宿主判断一致」的 context 建 WebView。
-        // WebView 的 prefers-color-scheme 取的是构造它那个 context 的 Configuration：拿 Activity 的
-        // 直接建时，Activity 被 AppCompat 按外观设置改写过，可能与 isNightMode() 的判断相反
-        // （日志里 night=true 而页面 dark:0 就是这个现场）。反过来之后内核会把它当成「浅色页放在深色系统里」，
-        // 正好命中自动暗化的条件，文字被翻一遍色——这就是简介展开后变黑、而网页端正常的原因。
-        web = new WebView(webViewContext());
+        // 用 Activity 直接建 WebView。以前这里是「派生一个强制 uiMode 的 context」，
+        // 想靠它把内核的 prefers-color-scheme 掰到与 isNightMode() 一致；实测无效：
+        // 加了之后日志里 night=true 时页面仍报 dark:0，说明 WebView 不从这里取偏好。
+        // 内核「别暗化」这件事只由页面 head 里的 color-scheme 声明负责，见 index.html。
+        web = new WebView(this);
         root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         hint = new TextView(this);
         hint.setText(com.fongmi.android.tv.R.string.hiker_view_loading);
@@ -266,35 +244,22 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
     }
 
     /**
-     * 再显式关一次 WebView 的强制深色（双保险）。
+     * 关掉这个 WebView 的强制深色，只留一层。
      *
-     * <p>targetSdk 28 上 Framework 这两个开关系统不认，真正压住暗化的是主题的
-     * {@code android:forceDarkAllowed=false} 与页面声明的 {@code color-scheme}。
-     * 这里仍然调用，是因为 {@code androidx.webkit} 在支持的 WebView 版本上会走
-     * Compatibility 通道，比直接调 Framework 的 {@code WebSettings} 覆盖得更全。
+     * <p>以前这里是三层叠加（WebSettingsCompat 的 ALGORITHMIC_DARKENING / FORCE_DARK、
+     * Framework 的 setForceDark、View 的 setForceDarkAllowed），外加主题属性和整棵视图树递归设置。
+     * 层数多并不等于稳：日志里三层全开时页面照样被反色，说明真正起作用的不是它们。
+     *
+     * <p>现在只留 API 29 起的 {@code WebView.setForceDarkAllowed(false)}。这一层是 View 级的硬开关，
+     * 与「内核把页面当浅色页」的判断无关，作为页面 color-scheme 声明之外的兜底。
      */
-    @SuppressWarnings("deprecation")
-    private void applyNoForceDark(WebSettings settings) {
+    private void applyNoForceDark() {
         try {
-            if (androidx.webkit.WebViewFeature.isFeatureSupported(
-                    androidx.webkit.WebViewFeature.ALGORITHMIC_DARKENING)) {
-                androidx.webkit.WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, false);
-            } else if (androidx.webkit.WebViewFeature.isFeatureSupported(
-                    androidx.webkit.WebViewFeature.FORCE_DARK)) {
-                androidx.webkit.WebSettingsCompat.setForceDark(settings,
-                        androidx.webkit.WebSettingsCompat.FORCE_DARK_OFF);
-            }
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                settings.setForceDark(WebSettings.FORCE_DARK_OFF);
-            }
-            // 第三层：View 级的强制深色开关。系统的「强制深色」最终是落到 View 上做颜色变换的，
-            // View.setForceDarkAllowed(false) 是 API 29 起就有的通道，不受应用 targetSdk 影响，
-            // 前面几层（WebSettings / Activity 配置 / 页面 color-scheme）任何一个失效它仍管用。
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q && web != null) {
                 web.setForceDarkAllowed(false);
             }
         } catch (Throwable e) {
-            SpiderDebug.log("HikerView", "关闭 WebView 强制深色失败：%s", e.toString());
+            SpiderDebug.log(TAG, "关闭 WebView 强制深色失败 err=%s", HikerPageSession.describe(e));
         }
     }
 
@@ -315,7 +280,7 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
         settings.setSupportZoom(false);
         settings.setBuiltInZoomControls(false);
         settings.setTextZoom(100);
-        applyNoForceDark(settings);
+        applyNoForceDark();
         if (!TextUtils.isEmpty(ruleUa)) settings.setUserAgentString(ruleUa);
         web.setBackgroundColor(Color.parseColor(isNightMode() ? "#121212" : "#FFFFFF"));
         web.setFocusable(true);
@@ -555,10 +520,12 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
     /**
      * 配色自证：把「页面自己算出来的颜色」和「内核的暗色偏好」记进日志。
      *
-     * <p>「深色模式下简介/线路/选集变黑」这件事，只有两种可能：页面里的颜色本来就算错了，
-     * 或者页面颜色是对的、被系统自动暗化又翻了一次。这两种在日志上完全不同：
-     * 前者 {@code richFg} 就是深色值，后者 {@code richFg} 是浅色值但屏幕上看着是黑的。
-     * 一次日志就能定性，不用再一版一版试。
+     * <p>「深色模式下简介/线路/选集变黑」只有两种可能：页面里的颜色本来就算错了，
+     * 或者页面颜色是对的、被内核自动暗化又翻了一次。这两种在日志上完全不同：
+     * 前者 {@code varFg} 与 {@code txtFg} 一起是深色值；后者 {@code varFg} 仍是 {@code #f5f5f5}
+     * 而 {@code txtFg} 被压成 {@code rgb(0,0,0)}。已观测到的是后者，所以修复点在
+     * 「让内核别接管配色」——页面 head 里的 {@code color-scheme} 声明。
+     * {@code scheme}/{@code csGot} 用来确认那行声明确实在首次布局前就生效了。
      */
     private void probeTheme(WebView view) {
         try {
@@ -576,6 +543,8 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
                     + "fontFg:font?getComputedStyle(font).color:'-',"
                     + "varFg:root.getPropertyValue('--fg').trim(),"
                     + "varCellFg:root.getPropertyValue('--cell-fg').trim(),"
+                    + "scheme:document.documentElement.style.colorScheme||'-',"
+                    + "csGot:root.getPropertyValue('color-scheme').trim()||'-',"
                     + "sheets:document.styleSheets.length,"
                     + "dark:window.matchMedia('(prefers-color-scheme: dark)').matches?1:0,"
                     + "ua:navigator.userAgent});})()";
@@ -583,31 +552,6 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
                     String.valueOf(isNightMode()), value));
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "hikerView 配色自证失败 err=%s", HikerPageSession.describe(e));
-        }
-    }
-
-    /**
-     * 把整棵视图树的强制深色关掉。
-     *
-     * <p>为什么需要这么多次：targetSdk=28 的应用默认「允许系统强制深色」，
-     * 深色模式下系统会逐元素反色，WebView 里的白字被翻成黑字（CSS 里的颜色其实没变，
-     * 配色自证日志里 richFg 一直是 rgb(245,245,245) 就是证据）。
-     * 主题属性 android:forceDarkAllowed=false 是官方开关，但个别 ROM 只认 View 级设置，
-     * 所以这里对 Activity 内容树逐个 View 再设一遍。
-     */
-    private void disableForceDarkOnTree(android.view.View view) {
-        if (view == null) return;
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-            try {
-                view.setForceDarkAllowed(false);
-            } catch (Throwable e) {
-                SpiderDebug.log(TAG, "关闭 View 强制深色失败 cls=%s err=%s",
-                        view.getClass().getSimpleName(), e.toString());
-            }
-        }
-        if (view instanceof android.view.ViewGroup) {
-            android.view.ViewGroup group = (android.view.ViewGroup) view;
-            for (int i = 0; i < group.getChildCount(); i++) disableForceDarkOnTree(group.getChildAt(i));
         }
     }
 
@@ -709,8 +653,6 @@ public class HikerViewActivity extends FragmentActivity implements HikerViewBrid
         // 用户可能在系统设置里切了深浅色、或从播放器回来时宿主重设过系统栏：
         // 每次回到前台都按当前配置重新对齐一次，别让状态栏图标和底色打架。
         applyWindowTheme();
-        // 主题属性 theme.forceDarkAllowed 在个别 ROM 上会被忽略，这里再对整棵视图树关一次。
-        disableForceDarkOnTree(root);
         // 系统在后台切了深浅色时 onConfigurationChanged 不一定会送到这个已暂停的页面，
         // 回到前台时按真实配置补一次，保证「切了系统深色 → 回到海阔视图」立刻跟着变。
         boolean night = isNightMode();
