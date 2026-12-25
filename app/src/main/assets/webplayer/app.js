@@ -1263,6 +1263,9 @@
     }
 
     function busy(on) {
+        // 海阔视图是 iframe 里的 hiker-view，它自己有居中转圈（页面里的 #loading）：
+        // 父页面此时再叠一个圈，屏幕上就是两个圈。父页面的圈只管它自己发起的请求。
+        if (on && hikerVisible()) return;
         el.loading.hidden = !on;
     }
 
