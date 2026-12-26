@@ -2694,7 +2694,7 @@ public class HikerSpider extends Spider {
      * 以前把带脚本的也判成空，等于「点分类」这一步整个不执行，
      * 表现就是每个分类的内容都和当前页一模一样、也翻不动页。
      */
-    private boolean isBlankChipUrl(String url) {
+    private static boolean isBlankChipUrl(String url) {
         if (TextUtils.isEmpty(url)) return true;
         String u = url.trim();
         if (u.contains("@lazyRule=") || u.contains("@rule=")) return false;

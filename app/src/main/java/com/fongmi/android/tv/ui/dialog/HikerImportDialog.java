@@ -221,7 +221,7 @@ public final class HikerImportDialog {
     }
 
     /** 网页提交回来的口令：和粘贴一条路。 */
-    private static final class ScanReceiver {
+    public static final class ScanReceiver {
         private final java.lang.ref.WeakReference<Activity> activity;
         private final Callback callback;
 
