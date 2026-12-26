@@ -2,7 +2,7 @@
  * col_type 渲染层。
  *
  * 一张表定「一行几列、左右留白多少」（照 ArticleColTypeEnum / help_col_type.json），
- * 一个分组器把需要连续 push 聚合的类型（scroll_button / flex_button / card_pic_2_2）攒成一块，
+ * 一个分组器把需要连续 push 聚合的类型（scroll_button / flex_button）攒成一块，
  * 其余按格位顺序流式铺开——和海阔 RecyclerView(GridLayoutManager spanCount=12) 的打包规则一致。
  *
  * 这里只认 col_type，不做「这条是不是海报、是不是按钮」的判断：规则写什么就画什么。
@@ -23,7 +23,8 @@
      * leftRight 只有一份，横竖屏共用；变的只有 span（横屏列数变多）。
      */
     var COLTYPE = {
-        movie_3: [20, 12, 10], header: [60, 0, 60], footer: [60, 0, 60],
+        // header 的左右留白跟海报卡同一档（12）：留白 0 时 chip 行会顶到屏幕边，跟下面的海报对不齐。
+        movie_3: [20, 12, 10], header: [60, 12, 60], footer: [60, 0, 60],
         movie_1: [60, 0, 60], text_1: [60, 0, 60], text_2: [30, 10, 15],
         pic_1: [60, 0, 60], pic_2: [30, 12, 15], movie_2: [30, 12, 15],
         pic_3: [20, 3, 20], text_3: [20, 10, 20], text_4: [15, 10, 15],
@@ -35,12 +36,11 @@
         avatar: [60, 0, 60], blank_block: [60, 0, 60], pic_3_square: [20, 0, 20],
         big_blank_block: [60, 0, 60], pic_1_card: [60, 0, 60], icon_1_search: [60, 0, 60],
         x5_webview_single: [60, 0, 60], icon_2_round: [30, 10, 15], icon_4_card: [15, 10, 10],
-        flex_button: [60, 2, 60], scroll_button: [60, 2, 60], card_pic_2: [30, 15, 15],
-        card_pic_2_2: [30, 15, 15], card_pic_2_2_left: [30, 15, 15], card_pic_1: [60, 15, 60],
+        flex_button: [60, 2, 60], scroll_button: [60, 2, 60],
         input: [60, 12, 60], text_5: [12, 5, 12], movie_1_vertical_pic_blur: [60, 0, 60],
-        big_big_blank_block: [60, 0, 60], pic_2_card: [30, 10, 15], card_pic_3: [20, 15, 10],
+        big_big_blank_block: [60, 0, 60], pic_2_card: [30, 10, 15],
         icon_5: [12, 10, 12], text_icon: [60, 0, 60], pic_1_center: [60, 0, 60],
-        card_pic_3_center: [20, 15, 10], icon_3_round_fill: [20, 10, 20], icon_3_fill: [20, 10, 20],
+        icon_3_round_fill: [20, 10, 20], icon_3_fill: [20, 10, 20],
         video: [60, 0, 60], icon_1_left_pic: [60, 0, 60], icon_5_no_crop: [12, 10, 12],
     };
 
@@ -345,6 +345,10 @@
 
     function renderOne(item, index, tv) {
         var t = typeOf(item);
+        // 海阔本体对认不出的 col_type 一律按 movie_3 画（ArticleColTypeEnum.getByCode 找不到就返回 MOVIE_3）。
+        // 以前这里自己发明了 card_pic_* 的样式：封面当整卡底色做高斯模糊、标题再压在图上——
+        // 本体根本没有这套，屏幕上就是「图糊得看不出是啥、字还盖着图」。
+        if (!COLTYPE[t]) t = 'movie_3';
         var off = offsets(t);
         var title = titleOf(item);
         var desc = item && item.desc ? String(item.desc) : '';
@@ -651,12 +655,6 @@
 
     // ------------------------------------------------------------------ 分组与整页
 
-    /** 需要连续 push 聚合的类型：滚动 chip 行、上下双卡。 */
-    function isGrouped(type) {
-        return type === 'scroll_button' ||
-            type === 'card_pic_2_2' || type === 'card_pic_2_2_left';
-    }
-
     /**
      * flex_button：一组成「按内容宽度自动换行」的按钮，不是「挤在一行 + 右侧更多」。
      *
@@ -740,33 +738,36 @@
         return row.scrollWidth - row.clientWidth > 2;
     }
 
-    function renderStack(items, left) {
-        var inner = items.map(function (item) {
-            return cardPic(item, true);
+    /**
+     * 是不是横幅行。
+     *
+     * <p>规则用 {@code $require("hiker://page/BannerCarousel6")} 往列表里塞横幅，落地的是
+     * {@code NativeCarousel50} 的 {@code row()} 产出的条目：一般是 {@code carousel} 这类 col_type，
+     * 也可能是个本体枚举里没有、只有一张图、没有文字的类型。两种都按横幅画，不能再落到文本框里变成空白。
+     */
+    function isBannerRow(item) {
+        var type = typeOf(item);
+        if (type.indexOf('carousel') >= 0) return true;
+        return !COLTYPE[type] && !!imageOf(item) && !titleOf(item) && !(item && item.desc);
+    }
+
+    /**
+     * 横幅行：整宽圆角海报，多张时横向滑动。
+     *
+     * <p>本体横幅是 require 回来的原生轮播（{@code NativeCarousel50}），页面里没有对应的 ViewPager，
+     * 只能按它给的 spec 画一张同比例海报：整宽、圆角、留边。
+     */
+    function renderBanner(items) {
+        var html = items.map(function (item) {
+            var img = imageOf(item);
+            return '<div class="banner-card focusable" tabindex="0" role="button" data-i="' + item.__i + '">' +
+                (img ? '<img src="' + esc(img) + '" alt="" loading="lazy">' : '') + '</div>';
         }).join('');
-        var off = offsets(left ? 'card_pic_2_2_left' : 'card_pic_2_2');
-        return '<div class="item' + (left ? ' cardstack-left' : '') + '" style="--span:' + off.span +
+        // 横幅独占整行，span 与 pic_1_full 同一组（60/0/60）。
+        var off = offsets('pic_1_full');
+        return '<div class="item bannerwrap" style="--span:' + off.span +
             ';--ol:' + off.left + 'px;--or:' + off.right + 'px">' +
-            '<div class="stack">' + inner + '</div></div>';
-    }
-
-    function cardPic(item, inStack) {
-        var desc = String(item.desc || '').trim();
-        var blur = desc === '' ? 15 : parseInt(desc, 10);
-        if (isNaN(blur)) blur = 15;
-        blur = Math.max(0, Math.min(25, blur));
-        var img = imageOf(item);
-        var title = item.title || '';
-        return '<div class="cardpic focusable" tabindex="0" role="button" data-i="' + item.__i + '">' +
-            '<div class="bg" style="background-image:url(\'' + esc(img).replace(/'/g, '%27') + '\');filter:blur(' + (blur / 3).toFixed(1) + 'px)"></div>' +
-            (blur > 0 ? '<div class="veil"></div>' : '') +
-            (title ? '<div class="cap">' + colorize(title) + '</div>' : '') + '</div>';
-    }
-
-    function renderCardPicOne(item) {
-        var off = offsets(typeOf(item));
-        return '<div class="item" style="--span:' + off.span +
-            ';--ol:' + off.left + 'px;--or:' + off.right + 'px">' + cardPic(item) + '</div>';
+            '<div class="banners">' + html + '</div></div>';
     }
 
     /**
@@ -824,6 +825,21 @@
                 continue;
             }
 
+            // 横幅（BannerCarousel6 / NativeCarousel50 这类 require 回来的轮播插件）：本体是一个原生
+            // 轮播控件（style overlay、height 146、圆角 12、左右 inset 10），这里按「整宽圆角海报」画，
+            // 多张时横向滑动。以前这类行没人认，落在文本兜底里就是一条空白，页面上横幅直接消失。
+            if (isBannerRow(item)) {
+                var slides = [];
+                while (i < items.length && isBannerRow(items[i])) {
+                    if (items[i].__i === undefined) items[i].__i = typeof items[i].index === 'number' ? items[i].index : i;
+                    slides.push(items[i]);
+                    i++;
+                }
+                i--;
+                if (slides.length) out.push(renderBanner(slides));
+                continue;
+            }
+
             if (type === 'header') {
                 var heads = [];
                 while (i < items.length && typeOf(items[i]) === 'header') {
@@ -846,23 +862,6 @@
                 i--;
                 // 整行都是被丢掉的那种按钮时，这一行不留空壳。
                 if (chips.length) out.push(renderChips(chips, type));
-                continue;
-            }
-
-            if (type === 'card_pic_2_2' || type === 'card_pic_2_2_left') {
-                var pair = [];
-                while (i < items.length && typeOf(items[i]) === type && pair.length < 2) {
-                    if (items[i].__i === undefined) items[i].__i = typeof items[i].index === 'number' ? items[i].index : i;
-                    pair.push(items[i]);
-                    i++;
-                }
-                i--;
-                out.push(renderStack(pair, type === 'card_pic_2_2_left'));
-                continue;
-            }
-
-            if (type === 'card_pic_1' || type === 'card_pic_2' || type === 'card_pic_3' || type === 'card_pic_3_center') {
-                out.push(renderCardPicOne(item));
                 continue;
             }
 

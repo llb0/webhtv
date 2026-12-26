@@ -1999,23 +1999,24 @@ public class JSEngine {
     /**
      * 规则里常写的 {@code eval(getCryptoJS())}：返回打包进 assets 的 CryptoJS 库源码，
      * eval 之后 {@code CryptoJS.enc.Utf8} / {@code CryptoJS.AES} 才可用（顺丰的 aes 页面第一行就是它）。
-     * 库本身在 {@code hiker-core/src/main/assets/aes.js}，按需读一次后缓存。
+     * 库本身在 {@code app/src/main/assets/aes.js}（与海阔本体同位置：app 的 assets 一定会进包，
+     * 放在 library 模块的 assets 里能不能进包要看打包链路，本体那套库当年就是直接放 app 的）。
+     * 按需读一次后缓存。
+     *
+     * <p>读不到时**抛错**，不再返回空串：空串会让 {@code eval(getCryptoJS())} 静悄悄成功，
+     * CryptoJS 仍是未定义，真正爆炸的地方落在规则自己的业务行（顺丰 aes 页第 18 行
+     * {@code CryptoJS.enc.Utf8.parse}），报出来的 ReferenceError 看不出是库没读到。
      */
     @JSAnnotation(returnType = ReturnType.STRING)
-    public String getCryptoJS() {
+    public String getCryptoJS() throws Exception {
         if (cryptoJs == null) {
-            try {
-                String js = HikerEnv.assetString("aes.js");
-                cryptoJs = js == null ? "" : js;
-            } catch (Exception e) {
-                HikerLog.e("getCryptoJS 失败 err=" + e);
-                cryptoJs = "";
+            String js = HikerEnv.assetString("aes.js");
+            if (StringUtil.isEmpty(js)) {
+                HikerLog.e("getCryptoJS 读不到 assets/aes.js，规则无法使用 CryptoJS");
+                throw new Exception("CryptoJS 库读取失败：assets/aes.js 不可用");
             }
-            if (cryptoJs.isEmpty()) {
-                HikerLog.e("getCryptoJS 取到空串：aes.js 没读到，规则里 eval(getCryptoJS()) 之后 CryptoJS 仍未定义");
-            } else {
-                HikerLog.i("getCryptoJS len=" + cryptoJs.length());
-            }
+            cryptoJs = js;
+            HikerLog.i("getCryptoJS len=" + cryptoJs.length());
         }
         return cryptoJs;
     }

@@ -42,13 +42,22 @@ public final class HikerImageTranscoder {
         return lower.endsWith(".heic") || lower.endsWith(".heif");
     }
 
+    /** 字节是不是已经是 JPEG（SOI 0xFFD8 后面跟一段标记）。 */
+    public static boolean isJpeg(byte[] data) {
+        return data != null && data.length > 3
+                && (data[0] & 0xFF) == 0xFF && (data[1] & 0xFF) == 0xD8 && (data[2] & 0xFF) == 0xFF;
+    }
+
     /**
      * 转成 JPEG。
      *
-     * @return 转好的 JPEG 字节；不是 HEIC、或这台机器解不了时返回 {@code null}
+     * @return 转好的 JPEG 字节；已经是 JPEG、或这台机器解不了时返回 {@code null}
      */
     public static byte[] toJpeg(byte[] data, String url) {
         if (data == null || data.length == 0) return null;
+        // 地址后缀像 heic 不代表字节还是 heic：转码过一次的会被回写进缓存，字节已经是 JPEG 了。
+        // 以前这里只看后缀，于是同一张图每次命中缓存都再解一次、再压一次，白耗 CPU 还让画质二次衰减。
+        if (isJpeg(data)) return null;
         try {
             BitmapFactory.Options bounds = new BitmapFactory.Options();
             bounds.inJustDecodeBounds = true;

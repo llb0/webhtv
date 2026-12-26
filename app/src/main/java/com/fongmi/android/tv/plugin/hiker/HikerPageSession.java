@@ -41,6 +41,9 @@ public class HikerPageSession {
     private static final int MAX_PAGES = 200;
 
     /** 一层页面：列表（含分类/推荐）或详情；详情层点条目就是播放。 */
+    /** 四个筛选维度，顺序就是本体 initHeaders 的 class → area → year → sort。 */
+    private static final String[] HEADER_DIMS = {"class", "area", "year", "sort"};
+
     private static class Page {
 
         String kind;
@@ -60,6 +63,19 @@ public class HikerPageSession {
          * 它们是页面内容的一部分、跟着列表一起滚，不是宿主顶栏，也不参与翻页追加。
          */
         final List<ArticleList> headers = new ArrayList<>();
+        /**
+         * 四个维度（class/area/year/sort）的原始名字串与地址串，按 {@code &} 未切开地整份留着。
+         *
+         * <p>规则对象上的 {@code class_url} 等字段只放「当前生效的那一个取值」——fyclass / fyAll
+         * 占位要替换成一个地址，塞不进整串。以前 chip 行就是从这个被覆盖过的字段里读的，于是切过一次
+         * 分类之后剩下的 chip 全变成刚切的那一个：点「直播②」「直播③」都进同一个地址，还都被标成选中。
+         */
+        final String[] headerNames = new String[HEADER_DIMS.length];
+        final String[] headerUrls = new String[HEADER_DIMS.length];
+        /** 四个维度各自的当前取值，chip 的选中态与写回规则都用它。 */
+        final String[] headerCurrent = new String[HEADER_DIMS.length];
+        /** 当前替换 fyAll 的维度，与 {@link #headerCurrent} 一起写回规则。 */
+        String headerDim;
     }
 
     private final String siteKey;
@@ -108,6 +124,15 @@ public class HikerPageSession {
             com.fongmi.hiker.service.parser.JSEngine.releaseStorageScope("D|" + cached.siteId + "|");
         }
         com.fongmi.hiker.service.parser.JSEngine.getInstance().setStorageScope("");
+    }
+
+    /**
+     * 当前页面的地址。宿主取图时要按它补默认 Referer（本体 {@code GlideUtil.getGlideUrl}
+     * 就是拿当前页 url 的域名当 Referer），分类页/详情页/搜索页都在栈里，栈空时给空串。
+     */
+    public String currentUrl() {
+        Page page = stack.peek();
+        return page == null || page.url == null ? "" : page.url;
     }
 
     /**
@@ -202,17 +227,16 @@ public class HikerPageSession {
         page.kind = "list";
         page.title = rule.getTitle();
         page.rule = rule;
-        // 进站时各维度的「当前取值」只留第一段（hiker 的 ArticleListFragment.setText 就是这么做的：
-        // class_url/area_url/year_url/sort_url 一律 split("&")[0]）。不留的话规则里的 fyclass
-        // 占位会被整串「a&b&c」替换进去，地址直接是坏的。
-        rule.setClass_url(firstOf(rule.getClass_url()));
-        rule.setArea_url(firstOf(rule.getArea_url()));
-        rule.setYear_url(firstOf(rule.getYear_url()));
-        rule.setSort_url(firstOf(rule.getSort_url()));
-        // 规则里有的站用 {@code fyAll} 一个占位塞四种维度（分类/地区/年代/排序），
-        // 到底替换成哪个由 firstHeader 决定（hiker 的 ArticleListFragment#instance 按
-        // class → area → year → sort 的优先级挑第一个非空的）。漏了这一步，fyAll 恒按分类替换。
-        rule.setFirstHeader(firstHeaderOf(rule));
+        // 四个维度的名字串/地址串先整份抄进页面，之后才允许把规则上的字段改成「当前取值」：
+        // 规则对象的 class_url 只能放一个地址（fyclass / fyAll 要替换成一个真地址），
+        // 但 chip 行要的是整份列表，两者必须分开存。
+        captureHeaders(page, rule);
+        // 进站时各维度的「当前取值」只留第一段（hiker 的 ArticleListFragment.setText 就是这么做的）：
+        // 不留的话规则里的 fyclass 占位会被整串「a&b&c」替换进去，地址直接是坏的。
+        // 规则里有的站用 {@code fyAll} 一个占位塞四种维度，到底替换成哪个由 firstHeader 决定
+        // （hiker 的 ArticleListFragment#instance 按 class → area → year → sort 挑第一个非空的）。
+        page.headerDim = firstHeaderOf(page);
+        applyHeaders(page, rule);
         page.url = firstPageUrl(rule);
         // 脚本里的 MY_PAGE 取的是规则对象上的页码（HikerEngine.parse → rule.getPage()），
         // 不写回这里，首页之后翻页读到的还是上一次留下的页码。
@@ -240,6 +264,7 @@ public class HikerPageSession {
         next.rule = page.rule;
         next.url = url;
         next.page = pageNo;
+        inheritHeaders(page, next);
         if (!load(next, false)) return json("canPage", false);
         // 规则不认页码时，第 N 页和上一页完全一样：比对内容签名，一样就不再追加（对齐 hiker 的 dataStr 比较）。
         String signature = signatureOf(next.raw);
@@ -338,6 +363,7 @@ public class HikerPageSession {
         again.rule = page.rule;
         again.url = page.url;
         again.page = page.page;
+        inheritHeaders(page, again);
         // 搜索结果页重算还是搜索结果：漏掉这个标记就会按首页脚本重跑，把结果页换成首页。
         again.search = page.search;
         // 「这一部片」的身份必须跟着页面走：详情页里换线路/换筛选都会 refreshPage，
@@ -557,17 +583,17 @@ public class HikerPageSession {
         if (rule == null) return error("规则不存在或无法解析");
         String dim = TextUtils.isEmpty(chip.getDesc()) ? "class" : chip.getDesc();
         String value = chip.getUrl() == null ? "" : chip.getUrl();
-        // fyAll 到底替换成哪个维度由 firstHeader 决定，必须跟着切换一起换
-        rule.setFirstHeader(dim);
-        if ("area".equals(dim)) rule.setArea_url(value);
-        else if ("year".equals(dim)) rule.setYear_url(value);
-        else if ("sort".equals(dim)) rule.setSort_url(value);
-        else rule.setClass_url(value);
         rule.setPage(1);
         Page next = new Page();
         next.kind = "list";
         next.title = current.title;
         next.rule = rule;
+        // chip 行始终是完整的那几行：切分类只改这一页的「当前取值」，规则对象上的字段由 applyHeaders
+        // 按当前取值写一遍（写进去的就是这一个值，不能反过来拿它当 chip 行的数据源）。
+        inheritHeaders(current, next);
+        next.headerDim = dim;
+        next.headerCurrent[dimIndexOf(dim)] = value;
+        applyHeaders(next, rule);
         next.url = firstPageUrl(rule);
         if (!load(next, false)) return error("这个分类没有内容");
         stack.pop();
@@ -583,6 +609,8 @@ public class HikerPageSession {
         page.title = TextUtils.isEmpty(title) ? rule.getTitle() : title;
         page.rule = rule;
         page.url = TextUtils.isEmpty(url) ? rule.getUrl() : url;
+        // 同一份规则、同一套分类：子列表页的 chip 行要跟父页一致（整份列表 + 当前取值）。
+        inheritHeaders(stack.peek(), page);
         // 这一页是「点某一条进来的」，就按那条算宿主的 vod_id——与 openDetail 用同一个函数，
         // 同一部片从原生列表进、从海阔视图进才会落在同一个 id 上（历史、续播一致）。
         // 必须在这里算：规则把书/片详情写成页面模板（@rule 脚本里带 hiker://page/…）时，
@@ -623,6 +651,7 @@ public class HikerPageSession {
         page.title = key;
         page.rule = rule;
         page.url = HikerSpider.searchUrl(rule.getSearch_url(), key);
+        inheritHeaders(stack.peek(), page);
         if (!load(page, false)) return error("没有搜到内容");
         stack.push(page);
         SpiderDebug.log(TAG, "hikerView 搜索 site=%s key=%s url=%s 条数=%d",
@@ -669,6 +698,8 @@ public class HikerPageSession {
         next.title = title;
         next.rule = detail;
         next.url = url;
+        // 详情页自己不画分类行，但从详情里点进下一层列表时还要用：整份列表跟着页面往下传。
+        inheritHeaders(page, next);
         // 详情页的 vod_id 取「进入它的那条列表条目」，与原生列表点开是同一个 id：
         // 同一部片在原生列表和海阔视图里必须落在同一条播放历史上，不能各记一条。
         next.vodId = vodIdOfEntry(page, item, url, title, extra);
@@ -696,6 +727,9 @@ public class HikerPageSession {
 
     private boolean load(Page page, boolean detail) {
         page.raw.clear();
+        // 规则对象在会话里是共用的，翻页 / 刷新 / 换分类都会复用它：装载前按这一页自己的
+        // 「当前取值」写一遍，fyclass / fyAll 才是这一页要的那个地址。
+        if (!detail) applyHeaders(page, page.rule);
         applyStorageScope(page);
         try {
             List<ArticleList> items;
@@ -751,13 +785,66 @@ public class HikerPageSession {
      * <p>照 hiker 的 {@code ArticleListFragment#instance}：分类 → 地区 → 年代 → 排序，
      * 取第一个非空的；四者都空时按分类。
      */
-    private static String firstHeaderOf(ArticleListRule rule) {
-        if (rule == null) return "class";
-        if (!TextUtils.isEmpty(rule.getClass_name())) return "class";
-        if (!TextUtils.isEmpty(rule.getArea_name())) return "area";
-        if (!TextUtils.isEmpty(rule.getYear_name())) return "year";
-        if (!TextUtils.isEmpty(rule.getSort_name())) return "sort";
+    private static String firstHeaderOf(Page page) {
+        if (page == null) return "class";
+        for (int i = 0; i < HEADER_DIMS.length; i++) {
+            if (!TextUtils.isEmpty(page.headerNames[i])) return HEADER_DIMS[i];
+        }
         return "class";
+    }
+
+    private static boolean hasAnyHeader(String[] names) {
+        for (String name : names) {
+            if (!TextUtils.isEmpty(name)) return true;
+        }
+        return false;
+    }
+
+    /** 维度名 → 下标；认不出来返回 0（分类）。 */
+    private static int dimIndexOf(String dim) {
+        for (int i = 0; i < HEADER_DIMS.length; i++) {
+            if (HEADER_DIMS[i].equals(dim)) return i;
+        }
+        return 0;
+    }
+
+    /** 把规则上的四个维度整份抄进页面（名字串与地址串都按 {@code &} 不切开地留着）。 */
+    private static void captureHeaders(Page page, ArticleListRule rule) {
+        if (page == null || rule == null) return;
+        page.headerNames[0] = rule.getClass_name();
+        page.headerNames[1] = rule.getArea_name();
+        page.headerNames[2] = rule.getYear_name();
+        page.headerNames[3] = rule.getSort_name();
+        page.headerUrls[0] = rule.getClass_url();
+        page.headerUrls[1] = rule.getArea_url();
+        page.headerUrls[2] = rule.getYear_url();
+        page.headerUrls[3] = rule.getSort_url();
+        for (int i = 0; i < HEADER_DIMS.length; i++) page.headerCurrent[i] = firstOf(page.headerUrls[i]);
+    }
+
+    /**
+     * 把页面的「当前取值」写回规则，让 fyclass / fyAll 替换成真正要请求的那个地址。
+     *
+     * <p>规则对象只有一份，翻页、刷新、切分类都复用它，所以每次装载前都按这一页自己的取值写一遍，
+     * 别让上一页留下的取值串到这一页上。
+     */
+    private static void applyHeaders(Page page, ArticleListRule rule) {
+        if (page == null || rule == null) return;
+        rule.setClass_url(page.headerCurrent[0] == null ? "" : page.headerCurrent[0]);
+        rule.setArea_url(page.headerCurrent[1] == null ? "" : page.headerCurrent[1]);
+        rule.setYear_url(page.headerCurrent[2] == null ? "" : page.headerCurrent[2]);
+        rule.setSort_url(page.headerCurrent[3] == null ? "" : page.headerCurrent[3]);
+        rule.setFirstHeader(TextUtils.isEmpty(page.headerDim) ? "class" : page.headerDim);
+    }
+
+    /** 子页面继承父页面的四个维度整串与当前取值（同一规则对象，chip 行必须还是完整的那几行）。 */
+    private static void inheritHeaders(Page from, Page to) {
+        if (to == null) return;
+        if (from == null) return;
+        System.arraycopy(from.headerNames, 0, to.headerNames, 0, HEADER_DIMS.length);
+        System.arraycopy(from.headerUrls, 0, to.headerUrls, 0, HEADER_DIMS.length);
+        System.arraycopy(from.headerCurrent, 0, to.headerCurrent, 0, HEADER_DIMS.length);
+        to.headerDim = from.headerDim;
     }
 
     /**
@@ -774,28 +861,27 @@ public class HikerPageSession {
     private void fillHeaders(Page page) {
         if (page == null) return;
         page.headers.clear();
-        if (page.rule == null) return;
-        ArticleListRule rule = page.rule;
-        addHeaderChips(page.headers, "class", rule.getClass_name(), rule.getClass_url());
-        addHeaderChips(page.headers, "area", rule.getArea_name(), rule.getArea_url());
-        addHeaderChips(page.headers, "year", rule.getYear_name(), rule.getYear_url());
-        addHeaderChips(page.headers, "sort", rule.getSort_name(), rule.getSort_url());
+        if (page.rule == null || !hasAnyHeader(page.headerNames)) return;
+        // 名字串/地址串用页面里留下的整份，不用规则对象上的字段：那一份已经被「当前取值」覆盖了。
+        for (int i = 0; i < HEADER_DIMS.length; i++) {
+            addHeaderChips(page.headers, HEADER_DIMS[i], page.headerNames[i], page.headerUrls[i], page.headerCurrent[i]);
+        }
         SpiderDebug.log(TAG, "hikerView 分类行 site=%s chips=%d firstHeader=%s class=%s area=%s year=%s sort=%s",
-                siteId, page.headers.size(), rule.getFirstHeader(),
-                brief(firstOf(rule.getClass_url())), brief(firstOf(rule.getArea_url())),
-                brief(firstOf(rule.getYear_url())), brief(firstOf(rule.getSort_url())));
+                siteId, page.headers.size(), page.headerDim,
+                brief(page.headerCurrent[0]), brief(page.headerCurrent[1]),
+                brief(page.headerCurrent[2]), brief(page.headerCurrent[3]));
     }
 
     /** 一个维度的整行 chip：名字段与地址段按 {@code &} 一一对应，缺的段留空地址。 */
-    private void addHeaderChips(List<ArticleList> out, String dim, String names, String urls) {
+    private void addHeaderChips(List<ArticleList> out, String dim, String names, String urls, String current) {
         if (TextUtils.isEmpty(names)) return;
-        String current = firstOf(urls);
         String[] ns = names.split("&");
         String[] us = TextUtils.isEmpty(urls) ? new String[0] : urls.split("&");
         for (int i = 0; i < ns.length; i++) {
             String name = ns[i].trim();
             if (TextUtils.isEmpty(name)) continue;
-            String link = i < us.length ? us[i].trim() : (us.length > 0 ? us[0].trim() : "");
+            // 缺项就留空地址：拿第一段顶上会让这一项点和第一项同一个地址（看着是三项、其实只有一处能去）。
+            String link = i < us.length ? us[i].trim() : "";
             ArticleList chip = new ArticleList();
             chip.setType("header");
             // desc 存维度名：hiker 的 onClassClick(url, urltype) 里那个 urltype 就是它

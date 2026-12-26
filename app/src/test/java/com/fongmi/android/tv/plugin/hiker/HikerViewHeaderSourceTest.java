@@ -19,14 +19,18 @@ import java.nio.file.Path;
 public class HikerViewHeaderSourceTest {
 
     @Test
-    public void openInitialisesFirstHeaderLikeTheHost() throws Exception {
+    public void openCapturesFullHeaderListsBeforeCollapsingRuleFields() throws Exception {
         String body = methodBody(readSession(), "public JSONObject open()");
         // 本体 instance()：class -> area -> year -> sort 取第一个非空的维度去占 fyAll
-        assertTrue(body.contains("rule.setFirstHeader(firstHeaderOf(rule));"));
-        for (String dim : new String[]{"\"class\"", "\"area\"", "\"year\"", "\"sort\""}) {
-            assertTrue("firstHeaderOf 少了 " + dim + " 这一档",
-                    methodBody(readSession(), "private static String firstHeaderOf(ArticleListRule rule)").contains(dim));
-        }
+        assertTrue(body.contains("captureHeaders(page, rule);"));
+        assertTrue(body.contains("page.headerDim = firstHeaderOf(page);"));
+        assertTrue(body.contains("applyHeaders(page, rule);"));
+        // 先把整份列表抄进页面，再把规则字段改成当前取值：顺序反了 chip 行就只剩一项
+        assertTrue(body.indexOf("captureHeaders(page, rule);") < body.indexOf("applyHeaders(page, rule);"));
+        String dims = readSource(Path.of("com", "fongmi", "android", "tv", "plugin", "hiker", "HikerPageSession.java"));
+        assertTrue(dims.contains("private static final String[] HEADER_DIMS = {\"class\", \"area\", \"year\", \"sort\"};"));
+        assertTrue(methodBody(readSession(), "private static String firstHeaderOf(Page page)")
+                .contains("HEADER_DIMS"));
     }
 
     @Test
@@ -34,12 +38,31 @@ public class HikerViewHeaderSourceTest {
         String body = methodBody(readSession(), "private boolean load(Page page, boolean detail)");
         assertTrue(body.contains("if (detail) page.headers.clear();"));
         assertTrue(body.contains("else fillHeaders(page);"));
+        // 装载前把这一页的当前取值写回规则（共用一份规则对象，翻页/刷新会复用它）
+        assertTrue(body.contains("if (!detail) applyHeaders(page, page.rule);"));
         String fill = methodBody(readSession(), "private void fillHeaders(Page page)");
-        for (String dim : new String[]{"\"class\"", "\"area\"", "\"year\"", "\"sort\""}) {
-            assertTrue("fillHeaders 少了 " + dim + " 这一行", fill.contains("addHeaderChips(") && fill.contains(dim));
-        }
-        // 选中态按规则上该维度的当前取值判，不另记状态
+        // chip 行用页面里留下的整份列表，不用被覆盖过的规则字段
+        assertTrue(fill.contains("page.headerNames[i], page.headerUrls[i], page.headerCurrent[i]"));
+        assertFalse("fillHeaders 不许再读规则上的 *_url 字段",
+                fill.contains("rule.getClass_url()") || fill.contains("rule.getClass_name()"));
+        // 选中态按这一页该维度的当前取值判，不另记状态
         assertTrue(methodBody(readSession(), "private void addHeaderChips(").contains("link.equals(current)"));
+    }
+
+    @Test
+    public void classSwitchKeepsEveryChipPointingAtItsOwnValue() throws Exception {
+        String body = methodBody(readSession(), "private JSONObject openClass(");
+        // 切分类只改这一页的当前取值，不再把单值写进规则字段（写进去 chip 行就只剩一项）
+        assertTrue(body.contains("inheritHeaders(current, next);"));
+        assertTrue(body.contains("next.headerCurrent[dimIndexOf(dim)] = value;"));
+        assertTrue(body.contains("applyHeaders(next, rule);"));
+        for (String setter : new String[]{"rule.setClass_url(", "rule.setArea_url(",
+                "rule.setYear_url(", "rule.setSort_url(", "rule.setFirstHeader("}) {
+            assertFalse("openClass 里不许直接把取值写进规则字段：" + setter, body.contains(setter));
+        }
+        // 缺项不再拿第一项顶：那样三项会指向同一个地址
+        String chips = methodBody(readSession(), "private void addHeaderChips(");
+        assertTrue(chips.contains("String link = i < us.length ? us[i].trim() : \"\";"));
     }
 
     @Test
@@ -64,7 +87,6 @@ public class HikerViewHeaderSourceTest {
     @Test
     public void openClassReloadsSamePageInsteadOfPushing() throws Exception {
         String body = methodBody(readSession(), "private JSONObject openClass(");
-        assertTrue(body.contains("rule.setFirstHeader(dim);"));
         assertTrue(body.contains("rule.setPage(1);"));
         assertTrue(body.contains("next.url = firstPageUrl(rule);"));
         // 本体换的是同一页：替换栈顶，返回键不留「上一个分类」
@@ -82,7 +104,11 @@ public class HikerViewHeaderSourceTest {
         assertTrue(render.contains("' on'"));
         String css = readAsset("style.css");
         assertTrue(css.contains(".chip.on"));
-        assertTrue(css.contains("background: var(--accent);"));
+        // 本体 tab_item_selected：浅绿底 + 主色字，不是主色实底白字（实底会让一行看着全选中）
+        assertTrue(css.contains("background: var(--chip-on-bg);"));
+        assertTrue(css.contains("color: var(--chip-on-fg);"));
+        // 分类行左右留白跟海报卡同一档，chip 不能顶到屏幕边
+        assertTrue(render.contains("header: [60, 12, 60]"));
     }
 
     private static String readSession() throws Exception {

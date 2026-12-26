@@ -27,6 +27,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
 import okhttp3.OkHttpClient;
@@ -65,6 +66,8 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .build();
+    /** 并发抓图的连接上限（本体用 Glide 也是小并发）。 */
+    private static final Semaphore IMAGE_SLOTS = new Semaphore(4);
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final LruCache<String, byte[]> images = new LruCache<String, byte[]>(24 * 1024 * 1024) {
@@ -301,33 +304,79 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
      * @param mimeOut 出参，回填服务端给的 Content-Type（已去掉 charset 后缀、转小写）
      */
     private byte[] fetch(String url, String[] mimeOut) {
-        Request.Builder builder = new Request.Builder()
-                .url(url)
-                .header("User-Agent", TextUtils.isEmpty(ruleUa) ? "Mozilla/5.0" : ruleUa);
+        Request request = imageRequest(url);
+        // 一屏 30+ 张图同时各开一条连接，移动网络下等于自己把连接配额用光（顺丰那次 34 张
+        // 全部 connect timeout）。本体用 Glide，天然按小并发排队；这里同样限个上限。
+        boolean acquired = false;
+        try {
+            acquired = IMAGE_SLOTS.tryAcquire(60, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        try {
+            // 对齐本体 OkGo 的 setRetryCount(1)：失败重试一次。移动网络上偶发握手失败，
+            // 一次就放弃的代价是整屏空白。
+            Throwable last = null;
+            for (int attempt = 0; attempt < 2; attempt++) {
+                try (Response response = HTTP.newCall(request).execute()) {
+                    if (mimeOut != null && mimeOut.length > 0) {
+                        String type = response.header("Content-Type", "");
+                        int semi = type.indexOf(';');
+                        if (semi > 0) type = type.substring(0, semi);
+                        mimeOut[0] = type.trim().toLowerCase();
+                    }
+                    ResponseBody body = response.body();
+                    return body == null ? null : body.bytes();
+                } catch (Throwable e) {
+                    last = e;
+                }
+            }
+            SpiderDebug.log(TAG, "hikerView 图片取不到 url=%s err=%s", url, String.valueOf(last));
+            return null;
+        } finally {
+            if (acquired) IMAGE_SLOTS.release();
+        }
+    }
+
+    /**
+     * 图片请求头，按本体 {@code GlideUtil.getGlideUrl} 的语义拼：
+     * UA 取登记过的（规则后缀 {@code @User-Agent=}），否则规则自己的 ua；
+     * Referer 优先页面级（图集/正文自带的），其次规则登记值（{@code ""} 表示明确不带），
+     * 最后才是默认「当前页面域名」——本体就是这么给列表图和正文图补 Referer 的，
+     * 缺了它，规规矩矩做防盗链的图站会直接拒。
+     */
+    private Request imageRequest(String url) {
+        String ua = HikerImageHeaders.userAgent(url);
+        if (TextUtils.isEmpty(ua)) ua = TextUtils.isEmpty(ruleUa) ? "Mozilla/5.0" : ruleUa;
+        Request.Builder builder = new Request.Builder().url(url).header("User-Agent", ua);
         for (Map.Entry<String, String> entry : mediaHeaders.entrySet()) {
             String key = entry.getKey();
             String value = entry.getValue();
             if (TextUtils.isEmpty(key) || TextUtils.isEmpty(value)) continue;
-            if ("User-Agent".equalsIgnoreCase(key)) continue;
+            if ("User-Agent".equalsIgnoreCase(key) || "Referer".equalsIgnoreCase(key)) continue;
             builder.header(key, value);
         }
-        if (TextUtils.isEmpty(mediaHeaders.get("Referer"))) {
-            String referer = HikerImageHeaders.referer(url);
-            if (!TextUtils.isEmpty(referer)) builder.header("Referer", referer);
+        String referer = mediaHeaders.get("Referer");
+        if (TextUtils.isEmpty(referer)) {
+            String registered = HikerImageHeaders.referer(url);
+            referer = registered != null ? registered : pageReferer();
         }
-        Request request = builder.build();
-        try (Response response = HTTP.newCall(request).execute()) {
-            if (mimeOut != null && mimeOut.length > 0) {
-                String type = response.header("Content-Type", "");
-                int semi = type.indexOf(';');
-                if (semi > 0) type = type.substring(0, semi);
-                mimeOut[0] = type.trim().toLowerCase();
-            }
-            ResponseBody body = response.body();
-            return body == null ? null : body.bytes();
+        if (!TextUtils.isEmpty(referer)) builder.header("Referer", referer);
+        return builder.build();
+    }
+
+    /** 当前页面的「协议://域名/」；本体 GlideUtil 默认就用它当图片 Referer。 */
+    private String pageReferer() {
+        try {
+            String url = session == null ? "" : session.currentUrl();
+            if (TextUtils.isEmpty(url) || url.startsWith("hiker://")) return "";
+            java.net.URI uri = java.net.URI.create(url);
+            String host = uri.getHost();
+            if (TextUtils.isEmpty(host)) return "";
+            String scheme = TextUtils.isEmpty(uri.getScheme()) ? "https" : uri.getScheme();
+            return scheme + "://" + host + "/";
         } catch (Throwable e) {
-            SpiderDebug.log(TAG, "hikerView 图片取不到 url=%s err=%s", url, e.toString());
-            return null;
+            return "";
         }
     }
 

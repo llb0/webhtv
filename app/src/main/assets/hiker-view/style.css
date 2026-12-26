@@ -37,6 +37,10 @@
     --btn: rgba(255, 255, 255, .08);
     --ph: #1b1b1b;
     --on-fg: #ffffff;
+    /* 分类/筛选 chip 的选中色：本体 tab_item_selected 的底是 little_yellow #f0e6f3e6（极浅的绿），
+     * 字用主色。深色下同样的浅绿会刺眼，所以按主色调成半透明的绿底 + 亮绿字。 */
+    --chip-on-bg: rgba(16, 157, 88, .22);
+    --chip-on-fg: #6fd6a2;
     --badge: rgba(51, 51, 51, .78);
     --bar: linear-gradient(180deg, rgba(18, 18, 18, .98), rgba(18, 18, 18, .86));
     --radius: 8px;
@@ -50,6 +54,9 @@ html.theme-light {
     --line: rgba(0, 0, 0, .09);
     --accent: #109d58;
     --chip: #f5f5f5;
+    /* 本体 little_yellow 是 Android 的 #f0e6f3e6（A=f0、RGB=e6f3e6），转 CSS 要按 RGBA 写 */
+    --chip-on-bg: rgba(230, 243, 230, .94);
+    --chip-on-fg: #109d58;
     --chip-fg: #444444;
     /* item_rect_radius 的底是 ripple_grey → gray_rice #f7f7f7，字是 black_666 #666666 */
     --cell: #f7f7f7;
@@ -430,7 +437,8 @@ body {
     position: relative;
     display: flex;
     align-items: center;
-    padding: 3px 0;
+    /* 本体 view_article_list_header.xml：上下留白 + paddingBottom 10dp，别让 chip 贴着海报 */
+    padding: 6px 0 10px;
 }
 
 /* 本体这一行是横向可滑的（横向 RecyclerView）：手指横拖能看后面的项，
@@ -451,29 +459,25 @@ body {
 
 .chips::-webkit-scrollbar { display: none; }
 
-/* 右侧被裁掉时露出的圆形展开按钮（点开是「请选择」）。
-   它占位而不是盖在行尾：盖住的话滑到最右也还是被它挡住最后一项。 */
+/* 右侧的展开按钮（点开是「请选择」）。
+   本体 res_header_item_expand 是常显的一枚 ">" 小药丸（tab_item_default 底、black_666 字、
+   3dp/10dp 内边距、16sp），不是「有溢出才冒出来的浮动箭头」——常显才不会在滑动时跳动。 */
 .chip-more {
-    display: none;
-    flex: 0 0 46px;
-    align-self: stretch;
+    display: flex;
+    flex: 0 0 auto;
     align-items: center;
     justify-content: center;
-    background: linear-gradient(to right, transparent, var(--bg) 34%);
+    margin-left: 2px;
+    padding: 3px 10px;
+    border-radius: 5px;
+    background: var(--chip);
+    color: var(--fg-dim);
+    font-size: 16px;
+    line-height: 1.3;
     cursor: pointer;
 }
 
-.chipswrap.overflow .chip-more { display: flex; }
-
-.chip-more::after {
-    content: '';
-    width: 8px;
-    height: 8px;
-    border-top: 2px solid var(--fg-dim);
-    border-right: 2px solid var(--fg-dim);
-    transform: rotate(45deg);
-    border-radius: 1px;
-}
+.chip-more::after { content: '>'; }
 
 /* item_button_group.xml：TextView wrap_content、marginEnd 8dp、padding 上下 8dp 左右 12dp、
  * maxHeight 44dp；底是 8dp 圆角的 tab_item_default / tab_item_selected。
@@ -484,7 +488,8 @@ body {
     padding: 8px 12px;
     max-height: 44px;
     box-sizing: border-box;
-    border-radius: 8px;
+    /* 本体 tab_item_default / tab_item_selected 的圆角是 5dp */
+    border-radius: 5px;
     background: var(--chip);
     color: var(--chip-fg);
     /* 本体是 15sp：按 15px 排，字号再往上加会让一行少放一个，第一排就先满了。 */
@@ -498,11 +503,13 @@ body {
 .chip .c-red { color: #ff5c5c; }
 .chip .c-orange { color: #ffa53d; }
 
-/* 分类/筛选行里当前选中的那一项（本体是 tab_item_selected：主色底、白字）。
+/* 分类/筛选行里当前选中的那一项：本体是 tab_item_selected 的浅绿底 + 主色字，
+   不是主色实底白字（那样一行里看着全是选中，跟本体不一样）。
    选中态由宿主按规则当前取值给（extra.selected），不靠规则自己染色。 */
 .chip.on {
-    background: var(--accent);
-    color: var(--on-fg);
+    background: var(--chip-on-bg);
+    color: var(--chip-on-fg);
+    font-weight: 600;
 }
 
 /* 规则里常有一两条只用来占位/当锚点的空 chip（title 就是 "<b></b>"）：
@@ -604,53 +611,29 @@ body {
 
 .texticon .pic { width: 28px; height: 28px; flex: none; }
 
-/* ---------------------------------------------------------------- 方形卡片（card_pic_*） */
+/* ---------------------------------------------------------------- 横幅（carousel） */
 
-.cardpic {
-    position: relative;
-    border-radius: var(--radius);
-    overflow: hidden;
-    aspect-ratio: 1 / 1;
-    background: var(--ph);
-    display: block;
-}
+/* 本体横幅是 require 回来的原生轮播：整宽、圆角 12、左右留边，高度按图自带比例。
+   多张时横向滑动，一张屏只放一张，缩略图不压缩变形。 */
+.bannerwrap { margin: 8px 0; }
 
-.cardpic .bg {
-    position: absolute;
-    inset: 0;
-    background-size: cover;
-    background-position: center;
-}
-
-.cardpic .veil {
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(180deg, rgba(0, 0, 0, .18), rgba(0, 0, 0, .72));
-}
-
-.cardpic .cap {
-    position: absolute;
-    left: 10px;
-    right: 10px;
-    bottom: 8px;
-    font-size: 14px;
-    font-weight: 600;
-    color: #fff;
-    text-shadow: 0 1px 3px rgba(0, 0, 0, .8);
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-}
-
-.stack {
+.banners {
     display: flex;
-    flex-direction: column;
-    gap: 8px;
-    height: 100%;
+    gap: 10px;
+    overflow-x: auto;
+    scroll-snap-type: x mandatory;
+    -webkit-overflow-scrolling: touch;
 }
 
-.stack .cardpic { flex: 1; aspect-ratio: auto; }
+.banner-card {
+    flex: 0 0 100%;
+    scroll-snap-align: start;
+    border-radius: 12px;
+    overflow: hidden;
+    background: var(--ph);
+}
+
+.banner-card img { display: block; width: 100%; height: auto; }
 
 /* ---------------------------------------------------------------- 输入 / 搜索 */
 
