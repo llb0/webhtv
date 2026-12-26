@@ -108,7 +108,9 @@ public class HikerViewBridge {
             }
             String vod = result.optString("vod");
             if (result.optBoolean("ok") && !TextUtils.isEmpty(vod)) {
-                host.onPlayVod(vod, result.optString("name"), result.optString("pic"), result.optString("episode"));
+                // 定位这一集用的是「条目地址」（episodeUrl），不是集名：播放页只按 episode.getUrl() 匹配。
+                host.onPlayVod(vod, result.optString("name"), result.optString("pic"),
+                        result.optString("episodeUrl", result.optString("episode")));
                 deliver(requestId, playing());
                 return;
             }

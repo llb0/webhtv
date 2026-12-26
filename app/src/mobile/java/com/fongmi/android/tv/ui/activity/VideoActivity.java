@@ -10192,6 +10192,34 @@ private void setupSeekPreview() {
         if (canRevealPlaybackOnReady()) showPlaybackContent();
     }
 
+    /**
+     * 纯音频源的「能播」证据。
+     *
+     * <p>首帧那条成功记录只由 {@code onFirstFrameRendered} 给出，而播放器只认视频轨的首帧
+     * （PlayerManager 里连视频轨都没有的「首帧」不算画面）。音频书/音频电台这类没有视频轨的源
+     * 于是永远拿不到一次成功：可用性里 playFail 自己攒着、playSuccess 一直是 0，
+     * 站点列表就一直是红点——明明已经能正常出声。
+     *
+     * <p>这里只补健康记录这一条证据，不动首帧与收圈判据：音频轨在、没有视频轨、
+     * READY 且已经播过 0 秒以上，才算「能播」。有视频轨的源仍以真实首帧为准，不会提前判绿。
+     */
+    private void recordAudioPlaybackHealth() {
+        if (playHealthRecorded || playbackFirstFrameRendered) return;
+        PlayerManager manager = service() == null ? null : player();
+        if (manager == null) return;
+        if (manager.getPlaybackState() != Player.STATE_READY) return;
+        if (manager.getPosition() <= 0) return;
+        androidx.media3.common.Tracks tracks;
+        try {
+            tracks = manager.getCurrentTracks();
+        } catch (Throwable ignored) {
+            return;
+        }
+        if (tracks == null || !tracks.containsType(C.TRACK_TYPE_AUDIO)) return;
+        if (tracks.containsType(C.TRACK_TYPE_VIDEO)) return;
+        recordPlayHealth(true, "");
+    }
+
     @Override
     protected History getPlaybackHistory() {
         return mHistory;
@@ -10516,6 +10544,8 @@ private void setupSeekPreview() {
     @Override
     public void onTimeChanged(long time) {
         updateNextEpisodePreload();
+        // 纯音频源没有视频首帧，可用性成功只能靠「音频轨已在推进」这条证据补（每次起播只记一次）。
+        recordAudioPlaybackHealth();
         android.util.Log.d("VideoActivity", "onTimeChanged: isOwner=" + isOwner() + " mHistory=" + (mHistory != null));
         // 控制栏可见时每秒刷新一次电量与时间（与沉浸融合模式刷新内联时间的节奏一致）。
         if (isVisible(mBinding.control.getRoot())) updateBatteryInfo();

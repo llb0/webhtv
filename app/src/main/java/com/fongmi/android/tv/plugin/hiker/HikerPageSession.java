@@ -409,11 +409,11 @@ public class HikerPageSession {
         }
         if (url.contains("@rule=") && HikerEngine.isDirUrl(url)) {
             ArticleListRule next = HikerEngine.ruleFromItem(page.rule, url, item.getExtra());
-            if (next != null) return openList(next, next.getUrl(), item.getTitle());
+            if (next != null) return openList(next, next.getUrl(), item.getTitle(), item);
         }
         if (HikerEngine.isDirUrl(url)) {
             ArticleListRule next = HikerEngine.nextPage(page.rule, url, item.getExtra());
-            if (next != null) return openList(next, next.getUrl(), item.getTitle());
+            if (next != null) return openList(next, next.getUrl(), item.getTitle(), item);
             return error("找不到这条目录对应的页面规则");
         }
         if (url.startsWith("hiker://empty")) {
@@ -456,12 +456,19 @@ public class HikerPageSession {
 
     // ---------------------------------------------------------------- 页面装载
 
-    private JSONObject openList(ArticleListRule rule, String url, String title) {
+    private JSONObject openList(ArticleListRule rule, String url, String title, ArticleList item) {
         Page page = new Page();
         page.kind = "list";
         page.title = TextUtils.isEmpty(title) ? rule.getTitle() : title;
         page.rule = rule;
         page.url = TextUtils.isEmpty(url) ? rule.getUrl() : url;
+        // 这一页是「点某一条进来的」，就按那条算宿主的 vod_id——与 openDetail 用同一个函数，
+        // 同一部片从原生列表进、从海阔视图进才会落在同一个 id 上（历史、续播一致）。
+        // 必须在这里算：规则把书/片详情写成页面模板（@rule 脚本里带 hiker://page/…）时，
+        // isDirUrl 判它是目录地址，宿主建出来的是 list 页，没有 vod_id 就点选集只能推单条、
+        // 播完停在片尾（聚合听书这类音频书源就是这样）。
+        page.vodId = vodIdOfEntry(stack.peek(), item, page.url, page.title,
+                item == null || item.getExtra() == null ? "" : item.getExtra());
         if (!load(page, false)) return error("这一页没有内容");
         stack.push(page);
         return state();
@@ -659,7 +666,7 @@ public class HikerPageSession {
      * 交给宿主播放器。
      *
      * <p>先把这一集解析出来（图集/正文要留在页面里渲染，只有真播放地址才交给播放器），
-     * 解析成功后若当前是详情页，就把「这一页的全部剧集」一起递过去：播放页拿到完整队列，
+     * 解析成功后若这一页承载一部片的剧集，就把「这一页的全部剧集」一起递过去：播放页拿到完整队列，
      * 播完自动接下一集，选集/换线路/续播也都是宿主原生行为。以前这里只 push 单条地址，
      * 播放页里只有一个 Episode，播完就停在片尾。
      *
@@ -734,10 +741,12 @@ public class HikerPageSession {
     }
 
     /**
-     * 详情页 → 宿主播放页的「整页剧集」请求。
+     * 承载剧集的页面 → 宿主播放页的「整页剧集」请求。
      *
      * <p>海阔的详情页里，一页条目就是一部片的剧集；这里把它们按 {@link HikerSpider#isEpisodeItem}
      * （原生详情同一套判据）筛出来交给宿主，播放页于是有完整队列：播完自动下一集。
+     * 「这一页是不是承载剧集」按条目与数量认，不看 {@code kind}：书/片详情用页面模板渲染时
+     * 宿主建出来的是 list 页，按 kind 判会把整页剧集丢掉。
      * 只有一集时不算剧集，仍按单条地址推送。
      *
      * <p>当前这一集的解析结果一并暂存，播放页起播时直接复用，不会为同一集再跑一遍脚本。
@@ -745,8 +754,14 @@ public class HikerPageSession {
     private JSONObject queueRequest(int index, String content, String playUrl, JSONObject header, int parse) {
         Page page = stack.peek();
         if (page == null || page.rule == null) return null;
-        if (!"detail".equals(page.kind)) return null;
         if (TextUtils.isEmpty(page.vodId)) return null;
+        // 判据不看 page.kind。规则把书/片详情写成页面模板（@rule 脚本里带 hiker://page/…）时，
+        // isDirUrl 把它判成目录地址、走 openList 建出 list 页——那种页上点选集照样是「播这一集」，
+        // 要求 kind=detail 就会把整页剧集丢掉，只剩单条（聚合听书就是这一条）。
+        // 换成两个更硬的证据：进去的那条就是这一页的一集，且这一页确实有 ≥2 条剧集（见下）。
+        // 没有入口条目的页（首页/搜索/翻页）算不出 vod_id，上面的判据已经把它们挡住了。
+        if (index < 0 || index >= page.raw.size()) return null;
+        if (!HikerSpider.isEpisodeItem(page.raw.get(index))) return null;
         // 只递「当前这一页」的剧集，不再逐条去点线路 chip 枚举全部线路：
         // 点一条 chip 就要重跑一次整页脚本（实测 1.1~1.3 秒），8 条线路 = 11 秒才回到用户手里，
         // 网页端早就以为点空了；而且 chip 行里混着「收藏」这类会改状态的按钮，
@@ -798,6 +813,10 @@ public class HikerPageSession {
         put(result, "ok", true);
         put(result, "vod", page.vodId);
         put(result, "episode", episode);
+        // 这一集的条目地址，与暂存剧集进播放列表后得到的是同一个值（含 $/# 的会被裹成 hiker://raw?…）：
+        // 播放页按它定位到这一集（VideoActivity 只拿 episode.getUrl() 比）。集名、原始条目地址
+        // 和解析出来的直链都定位不上——定位不上播放页就从第 1 集开始，点第 20 集也会变成播第 1 集。
+        put(result, "episodeUrl", HikerSpider.playListUrl(episodeUrl));
         // 片子名用详情页标题（片名），不是集名：历史卡片、播放页标题显示的是这部片。
         put(result, "name", TextUtils.isEmpty(page.title) ? "" : page.title);
         put(result, "pic", pic);

@@ -1262,8 +1262,11 @@ public class HikerSpider extends Spider {
      * {@code hiker://raw?<base64>}。宿主按 {@code $}/{@code #} 切播放列表，裸地址会被切碎
      * （4K影视 的集地址是 {@code #noLoading#@lazyRule=.js:(...)}，一条被切成 7 条）。
      * 不带这两个字符的地址原样保留，别让普通地址也变成一串 base64。
+     *
+     * <p>公开成 static 是为了让海阔视图在交给播放页时算出「同一个」值：播放页定位这一集
+     * 比的是 {@code episode.getUrl()}，也就是这里包过之后的结果，视图递原始地址会定位不上。
      */
-    private String playListUrl(String url) {
+    public static String playListUrl(String url) {
         String u = url == null ? "" : url;
         if (TextUtils.isEmpty(u)) return "";
         if (u.indexOf('$') < 0 && u.indexOf('#') < 0) return u;
