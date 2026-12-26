@@ -49,18 +49,40 @@ public class HikerViewCardSourceTest {
     public void bannerRowsRenderAsFullWidthPoster() throws Exception {
         String render = readAsset("render.js");
         assertTrue(render.contains("if (isBannerRow(item))"));
-        // 本体横幅是 $require 回来的原生轮播，条目类型带 carousel；认不出类型但又只有一张图的也是它。
+        // 本体横幅是 $require("hiker://page/BannerCarousel6") → NativeCarousel50.row() 产出的条目：
+        // col_type 是 text_center_1（枚举里有的普通类型），轮播数据在 extra.nativeCarousel 里，
+        // 所以判横幅必须认这个字段，不能只看 col_type。
         String body = methodBody(render, "function isBannerRow(item)");
+        assertTrue(body.contains("if (carouselOf(item)) return true;"));
         assertTrue(body.contains("type.indexOf('carousel') >= 0"));
         assertTrue(body.contains("!COLTYPE[type] && !!imageOf(item) && !titleOf(item)"));
+        assertTrue(methodBody(render, "function carouselOf(item)").contains("extra.nativeCarousel"));
         assertTrue(render.contains("out.push(renderBanner(slides))"));
-        // 横幅整行独占，span 按 60/0/60，且图片按自身比例整宽铺开
+        // 横幅整行独占，图从 spec 的 items 里取（条目自己没有 img），圆角/高度/留白按 spec 落地
         String banner = methodBody(render, "function renderBanner(items)");
+        assertTrue(banner.contains("c.items.forEach"));
         assertTrue(banner.contains("offsets('pic_1_full')"));
+        assertTrue(banner.contains("spec.fixedHeight"));
+        assertTrue(banner.contains("spec.cornerRadius"));
+        assertTrue(banner.contains("spec.inset"));
         assertTrue(banner.contains("class=\"banner-card"));
+        // 每张自带的 url 交给宿主（本体点轮播就是打开那一张的链接）
+        assertTrue(banner.contains("data-url="));
         String css = readAsset("style.css");
-        assertTrue(css.contains(".banner-card img { display: block; width: 100%; height: auto; }"));
+        assertTrue(css.contains(".banner-card img {"));
+        assertTrue(css.contains("height: var(--bh, auto);"));
+        assertTrue(css.contains("border-radius: var(--br, 12px);"));
         assertTrue(css.contains(".banners {"));
+    }
+
+    @Test
+    public void chipRowKeepsTheLeftRightInsetFromGetItemOffsets() throws Exception {
+        String css = readAsset("style.css");
+        String wrap = css.substring(css.indexOf(".chipswrap {"), css.indexOf("}", css.indexOf(".chipswrap {")));
+        // 本体的左右留白来自 getItemOffsets（header 是 12），chip 行自己写 0 就会顶到屏幕左边
+        assertTrue(wrap.contains("var(--ol, 0px)"));
+        assertTrue(wrap.contains("var(--or, 0px)"));
+        assertFalse("chipswrap 不许把左右留白写死成 0", wrap.contains("6px 0 10px"));
     }
 
     @Test
@@ -71,6 +93,17 @@ public class HikerViewCardSourceTest {
         assertTrue(body.contains("if (isJpeg(data)) return null;"));
         assertTrue(body.indexOf("if (isJpeg(data)) return null;") < body.indexOf("inJustDecodeBounds"));
         assertTrue(source.contains("public static boolean isJpeg(byte[] data)"));
+    }
+
+    @Test
+    public void imageClientUsesTheHostNetworkStack() throws Exception {
+        String source = readSource(Path.of("com", "fongmi", "android", "tv", "plugin", "hiker", "HikerViewPanel.java"));
+        // 取图必须派生自宿主统一客户端：它带着宿主的 DNS（hosts 映射 / DoH）、代理选择、trust-all 证书。
+        // 自己 new 一个裸 OkHttpClient 只走系统 DNS + 系统代理，会跟原生通道、其它图片入口跑出两套结果。
+        String body = methodBody(source, "private static OkHttpClient http()");
+        assertTrue(body.contains("com.github.catvod.net.OkHttp.client().newBuilder()"));
+        assertTrue(body.contains("followRedirects(true)"));
+        assertTrue(source.contains("http().newCall(request)"));
     }
 
     private static String readSource(Path relative) throws Exception {

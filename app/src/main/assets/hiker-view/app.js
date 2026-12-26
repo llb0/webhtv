@@ -736,7 +736,11 @@
                 window.scrollBy(0, Math.max(240, window.innerHeight - 80));
                 return;
             }
-            click(parseInt(el.getAttribute('data-i'), 10), link ? link.getAttribute('href') : '');
+            // 横幅每张自带 url（本体点轮播就是打开那一张的链接）：有它就把目标地址一起交给宿主，
+            // 没有才按条目自己的 url 走。
+            var slideUrl = el.getAttribute ? (el.getAttribute('data-url') || '') : '';
+            click(parseInt(el.getAttribute('data-i'), 10),
+                link ? link.getAttribute('href') : slideUrl);
         });
 
         page.addEventListener('input', function (event) {

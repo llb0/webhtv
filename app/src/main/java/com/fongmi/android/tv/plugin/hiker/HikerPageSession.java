@@ -608,7 +608,9 @@ public class HikerPageSession {
         page.kind = "list";
         page.title = TextUtils.isEmpty(title) ? rule.getTitle() : title;
         page.rule = rule;
-        page.url = TextUtils.isEmpty(url) ? rule.getUrl() : url;
+        // 第 1 页真地址：条目 url 里带的是规则模板原文（…##fypage），必须换成页码 1 再交给脚本，
+        // 否则规则拿到 pageNo=fypage，服务端回空 body，页面就是「这一页没有内容」。
+        page.url = listFirstPageUrl(TextUtils.isEmpty(url) ? rule.getUrl() : url, rule);
         // 同一份规则、同一套分类：子列表页的 chip 行要跟父页一致（整份列表 + 当前取值）。
         inheritHeaders(stack.peek(), page);
         // 这一页是「点某一条进来的」，就按那条算宿主的 vod_id——与 openDetail 用同一个函数，
@@ -902,20 +904,35 @@ public class HikerPageSession {
      * 规则的首页永远空着（日志：{@code fetch 连接失败 Unable to resolve host "fyclass"}）。
      */
     private String firstPageUrl(ArticleListRule rule) {
-        String raw = rule.getUrl();
-        if (TextUtils.isEmpty(raw)) return raw;
+        return listFirstPageUrl(rule == null ? null : rule.getUrl(), rule);
+    }
+
+    /**
+     * 一个列表地址的**第 1 页真地址**：本体每次取列表都走
+     * {@code CommonParser.parsePageClassUrl(url, page, rule)}（{@code hiker://} 伪页走
+     * {@code HttpParser.getFirstPageUrl}），把 {@code fypage} / {@code fyclass} / {@code fyAll}
+     * 这些占位换成真值。
+     *
+     * <p>点条目进子列表时，条目 url 里带的是规则模板原文（顺丰这条是
+     * {@code hiker://empty##fypage@rule=js:$.require("hiker://page/video")}），不换就把整串
+     * {@code fypage} 原样塞给脚本：规则里 {@code MY_URL.replace('hiker://empty#','')} 得到的是
+     * "fypage" 而不是页码，服务端对 pageNo=fypage 返回空 body，{@code JSON.parse(decrypt(""))}
+     * 直接报 "Empty JSON string"，页面就空着（日志 16:17:18 行数：74 就是这句）。
+     * 原生通道能进是因为它一直走 classPageUrl/parsePageClassUrl，页码是 1。
+     */
+    private String listFirstPageUrl(String url, ArticleListRule rule) {
+        if (TextUtils.isEmpty(url)) return url;
         // hiker://empty#http… / hiker://empty##http… 是「伪协议里塞真地址」：先按 hiker 的
-        // HttpParser 把那层壳剥掉，再当普通网址做占位替换，免得壳一直留在 MY_URL 里。
-        String shell = raw.startsWith("hiker://empty##http") ? "hiker://empty##"
-                : raw.startsWith("hiker://empty#http") ? "hiker://empty#" : null;
-        if (shell != null) {
-            return CommonParser.parsePageClassUrl(raw.substring(shell.length()), 1, rule);
+        // HttpParser 把那层壳剥掉，再当普通网址做占位替换（fyclass / fyAll 也要换，
+        // 直播盒子这类纯 API 规则的首页地址就带着 fyclass）。
+        String shell = url.startsWith("hiker://empty##http") ? "hiker://empty##"
+                : url.startsWith("hiker://empty#http") ? "hiker://empty#" : null;
+        if (shell != null) return CommonParser.parsePageClassUrl(url.substring(shell.length()), 1, rule);
+        if (url.startsWith("hiker://") && !url.startsWith("hiker://files/")) {
+            // hiker://empty##fypage 这类本地伪页：地址交给脚本自取，只做页码运算（与 HttpParser 一致）。
+            return com.fongmi.hiker.utils.HttpParser.getFirstPageUrl(url);
         }
-        if (raw.startsWith("hiker://") && !raw.startsWith("hiker://files/")) {
-            // hiker://empty##fypage 这类本地伪页：地址交给脚本自取，只做页码运算（与旧行为一致）。
-            return com.fongmi.hiker.utils.HttpParser.getFirstPageUrl(raw);
-        }
-        return CommonParser.parsePageClassUrl(raw, 1, rule);
+        return CommonParser.parsePageClassUrl(url, 1, rule);
     }
 
     private ArticleListRule rule() {

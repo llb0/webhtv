@@ -111,6 +111,21 @@ public class HikerViewHeaderSourceTest {
         assertTrue(render.contains("header: [60, 12, 60]"));
     }
 
+    @Test
+    public void listPagesGetTheirFirstPageUrlLikeTheHost() throws Exception {
+        String source = readSession();
+        // 本体取列表一律 parsePageClassUrl(url, page, rule)（hiker:// 伪页走 HttpParser.getFirstPageUrl），
+        // fypage 必须换成页码，否则规则拿到的 MY_URL 里还是字面量 "fypage"。
+        String open = methodBody(source, "private JSONObject openList(");
+        assertTrue(open.contains("listFirstPageUrl("));
+        assertTrue(methodBody(source, "private String listFirstPageUrl(String url, ArticleListRule rule)")
+                .contains("HttpParser.getFirstPageUrl(url)"));
+        assertTrue(methodBody(source, "private String listFirstPageUrl(String url, ArticleListRule rule)")
+                .contains("CommonParser.parsePageClassUrl(url, 1, rule)"));
+        assertTrue("首页也走同一个函数", methodBody(source, "private String firstPageUrl(ArticleListRule rule)")
+                .contains("listFirstPageUrl("));
+    }
+
     private static String readSession() throws Exception {
         return readSource(Path.of("com", "fongmi", "android", "tv", "plugin", "hiker", "HikerPageSession.java"));
     }

@@ -437,8 +437,10 @@ body {
     position: relative;
     display: flex;
     align-items: center;
-    /* 本体 view_article_list_header.xml：上下留白 + paddingBottom 10dp，别让 chip 贴着海报 */
-    padding: 6px 0 10px;
+    /* 本体 view_article_list_header.xml：上下留白 + paddingBottom 10dp，别让 chip 贴着海报。
+       左右留白不能在这里写 0：本体的 getItemOffsets 是按 leftRight 给的（header 是 12），
+       吃掉它 chip 行就顶到屏幕左边，跟下面同档留白的海报对不齐。 */
+    padding: 6px var(--or, 0px) 10px var(--ol, 0px);
 }
 
 /* 本体这一行是横向可滑的（横向 RecyclerView）：手指横拖能看后面的项，
@@ -628,12 +630,19 @@ body {
 .banner-card {
     flex: 0 0 100%;
     scroll-snap-align: start;
-    border-radius: 12px;
+    /* 圆角、高度都照规则给的 spec（NativeCarousel50 的 cornerRadius / height），
+       两者都没给才落到 12px 圆角和图片自身比例 */
+    border-radius: var(--br, 12px);
     overflow: hidden;
     background: var(--ph);
 }
 
-.banner-card img { display: block; width: 100%; height: auto; }
+.banner-card img {
+    display: block;
+    width: 100%;
+    height: var(--bh, auto);
+    object-fit: cover;
+}
 
 /* ---------------------------------------------------------------- 输入 / 搜索 */
 

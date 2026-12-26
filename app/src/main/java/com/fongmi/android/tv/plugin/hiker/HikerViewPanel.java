@@ -62,12 +62,35 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
 
     private static final String TAG = "hiker";
     private static final String PAGE = "file:///android_asset/hiker-view/index.html";
-    private static final OkHttpClient HTTP = new OkHttpClient.Builder()
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .build();
     /** 并发抓图的连接上限（本体用 Glide 也是小并发）。 */
     private static final Semaphore IMAGE_SLOTS = new Semaphore(4);
+    private static volatile OkHttpClient http;
+
+    /**
+     * 取图用的 OkHttp，**派生自宿主统一客户端**（{@code catvod OkHttp.client()}），只改超时和重定向。
+     *
+     * <p>不能自己 {@code new OkHttpClient()}：宿主那一份带着 OkDns（hosts 映射 / DoH）、
+     * OkProxySelector（按规则的代理选择）、trust-all 的 SSLSocketFactory 和 Brotli。
+     * 自己 new 的只走系统 DNS、系统代理，直连那些解析地址被运营商挡住的 CDN（顺丰图标所在的
+     * mogua.co 就是这类：手机侧 connect 12s 全部超时，而宿主其它通道用同一套网络栈能取到）。
+     * 取图跟原生通道、其它图片入口用同一套 DNS/代理/证书，才不会出现「同一个地址别处能出、这里出不来」。
+     */
+    private static OkHttpClient http() {
+        OkHttpClient cached = http;
+        if (cached != null) return cached;
+        synchronized (HikerViewPanel.class) {
+            if (http == null) {
+                http = com.github.catvod.net.OkHttp.client().newBuilder()
+                        .connectTimeout(12, TimeUnit.SECONDS)
+                        .readTimeout(20, TimeUnit.SECONDS)
+                        // 图片站常见 302 换主机，宿主那份默认关着重定向，这里要放开
+                        .followRedirects(true)
+                        .followSslRedirects(true)
+                        .build();
+            }
+            return http;
+        }
+    }
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final LruCache<String, byte[]> images = new LruCache<String, byte[]>(24 * 1024 * 1024) {
@@ -318,7 +341,7 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
             // 一次就放弃的代价是整屏空白。
             Throwable last = null;
             for (int attempt = 0; attempt < 2; attempt++) {
-                try (Response response = HTTP.newCall(request).execute()) {
+                try (Response response = http().newCall(request).execute()) {
                     if (mimeOut != null && mimeOut.length > 0) {
                         String type = response.header("Content-Type", "");
                         int semi = type.indexOf(';');

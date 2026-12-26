@@ -739,13 +739,25 @@
     }
 
     /**
-     * 是不是横幅行。
+     * 横幅的轮播数据。
      *
-     * <p>规则用 {@code $require("hiker://page/BannerCarousel6")} 往列表里塞横幅，落地的是
-     * {@code NativeCarousel50} 的 {@code row()} 产出的条目：一般是 {@code carousel} 这类 col_type，
-     * 也可能是个本体枚举里没有、只有一张图、没有文字的类型。两种都按横幅画，不能再落到文本框里变成空白。
+     * <p>规则里的横幅是 {@code $require("hiker://page/BannerCarousel6")} → {@code NativeCarousel50.row()}：
+     * 它产出的条目 col_type 是 {@code text_center_1}（本体枚举里有的普通类型），图片一张都不在条目本身，
+     * 全在 {@code extra.nativeCarousel} 里（{@code items:[{id,title,pic,blurb,url}], style, height,
+     * cornerRadius, inset, autoplay}）。所以判横幅只能认这个字段，不能靠 col_type 或「没图没字」去猜。
+     */
+    function carouselOf(item) {
+        var extra = extraOf(item);
+        var c = extra && extra.nativeCarousel;
+        if (!c || !c.items || !c.items.length) return null;
+        return c;
+    }
+
+    /**
+     * 是不是横幅行：带 nativeCarousel 的条目、未知 col_type 里长得像轮播的、以及确实叫 carousel 的类型。
      */
     function isBannerRow(item) {
+        if (carouselOf(item)) return true;
         var type = typeOf(item);
         if (type.indexOf('carousel') >= 0) return true;
         return !COLTYPE[type] && !!imageOf(item) && !titleOf(item) && !(item && item.desc);
@@ -754,19 +766,43 @@
     /**
      * 横幅行：整宽圆角海报，多张时横向滑动。
      *
-     * <p>本体横幅是 require 回来的原生轮播（{@code NativeCarousel50}），页面里没有对应的 ViewPager，
-     * 只能按它给的 spec 画一张同比例海报：整宽、圆角、留边。
+     * <p>本体这里挂的是一个原生 ViewPager（style overlay、height 146、cornerRadius 12、inset 10），
+     * 网页里没有原生控件，按它给的 spec 画成同尺寸的海报：左右各留 inset、圆角 12、高度取 spec 的
+     * height。点击照 spec 每张自带的 url 走（本体点横幅就是打开那一张的链接）。
      */
     function renderBanner(items) {
-        var html = items.map(function (item) {
-            var img = imageOf(item);
-            return '<div class="banner-card focusable" tabindex="0" role="button" data-i="' + item.__i + '">' +
-                (img ? '<img src="' + esc(img) + '" alt="" loading="lazy">' : '') + '</div>';
+        var first = items[0];
+        var spec = carouselOf(first);
+        var slides = [];
+        if (spec) {
+            items.forEach(function (item) {
+                var c = carouselOf(item);
+                if (!c) return;
+                c.items.forEach(function (s) {
+                    if (!s) return;
+                    slides.push({ pic: s.pic || s.img || '', url: s.url || '', title: s.title || '' });
+                });
+            });
+        } else {
+            items.forEach(function (item) {
+                slides.push({ pic: imageOf(item), url: '', title: '' });
+            });
+        }
+        var height = spec && (spec.fixedHeight || spec.height) || 0;
+        var radius = spec && spec.cornerRadius || 12;
+        var inset = spec && typeof spec.inset === 'number' ? spec.inset : 10;
+        var html = slides.map(function (s) {
+            // hiker://empty 是规则里「点了什么都不做」的占位，别拿它当跳转地址。
+            var url = s.url && s.url.indexOf('hiker://empty') !== 0 ? s.url : '';
+            return '<div class="banner-card focusable" tabindex="0" role="button" data-i="' + first.__i + '"' +
+                (url ? ' data-url="' + esc(url) + '"' : '') + '>' +
+                (s.pic ? '<img src="' + esc(s.pic) + '" alt="" loading="lazy">' : '') + '</div>';
         }).join('');
-        // 横幅独占整行，span 与 pic_1_full 同一组（60/0/60）。
+        // 横幅独占整行；左右留白用 spec 的 inset（本体 overlay 就是 10），不跟网格对齐。
         var off = offsets('pic_1_full');
         return '<div class="item bannerwrap" style="--span:' + off.span +
-            ';--ol:' + off.left + 'px;--or:' + off.right + 'px">' +
+            ';--ol:' + inset + 'px;--or:' + inset + 'px' +
+            ';--bh:' + (height ? height + 'px' : 'auto') + ';--br:' + radius + 'px">' +
             '<div class="banners">' + html + '</div></div>';
     }
 
