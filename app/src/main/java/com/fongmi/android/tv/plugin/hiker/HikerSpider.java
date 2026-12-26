@@ -1429,6 +1429,54 @@ public class HikerSpider extends Spider {
         return best;
     }
 
+    /** 哪些 col_type 会被海阔画成 chip（可点小方块）。 */
+    private static boolean isChipColType(String col) {
+        if (TextUtils.isEmpty(col)) return false;
+        return col.startsWith("scroll_button") || col.startsWith("flex_button") || col.startsWith("text");
+    }
+
+    /** 分组的含义只看 tag 文案：线路组、选集/排序组，其余归 OTHER 交给去重判定。 */
+    private static int groupKind(String tag) {
+        if (TextUtils.isEmpty(tag)) return GRP_OTHER;
+        String t = tag.replace(" ", "");
+        if (t.contains("线路") || t.contains("線路") || t.contains("源")) return GRP_LINE;
+        if (t.contains("选集") || t.contains("選集") || t.contains("排序") || t.contains("集数") || t.contains("顺序"))
+            return GRP_SORT;
+        return GRP_OTHER;
+    }
+
+    /**
+     * 这个 chip 是不是当前选中项。
+     *
+     * <p>两条路：{@code UI.chip} 推出来的带 {@code extra.backgroundColor}；规则直接手写 layout 的
+     * 没有 extra，靠标题前缀表态 ——{@code ““””名称} 和 {@code ‘‘名称’’} 都是规则在说「我是选中项」
+     * （Av大聚合的站点行用前者、分类行用后者，「岛」的 dynamicClass 封装全都用前者）。
+     * 只认 backgroundColor 时，这些规则的选中项一律认不出来：分类栏靠「第一行」侥幸对上，
+     * 动态分类那些子类行则完全进不了筛选。
+     */
+    private static boolean isChipSelected(ArticleList item) {
+        return isChipSelected(item, true);
+    }
+
+    /**
+     * @param trustBg 是否相信 {@code extra.backgroundColor} 就是「选中」。
+     *                海阔的 {@code UI.chip} 只用它标选中项，但规则自己手写 layout 时经常拿它上随机底色
+     *                （麦田影院 42 个按钮全带随机 backgroundColor），那样每个都算选中，最后一条兜底按钮
+     *                就成了「当前线路」。同组带底色的一多，就说明这批颜色是配色，不是选中态。
+     */
+    private static boolean isChipSelected(ArticleList item, boolean trustBg) {
+        if (item == null) return false;
+        if (trustBg) {
+            String extra = item.getExtra();
+            if (extra != null && extra.length() > 0 && extra.contains("backgroundColor")) return true;
+        }
+        String title = item.getTitle();
+        if (TextUtils.isEmpty(title)) return false;
+        String t = title.trim();
+        // “/‘ 是 UI.chip/UI.tag 的选中标记；✓ 是规则自己写在标题前面的「当前项」（麦田影院 ✓ NB源）。
+        return t.startsWith("“") || t.startsWith("‘") || t.startsWith("✓");
+    }
+
     private static String chipName(String title) {
         String name = stripHtml(title);
         if (TextUtils.isEmpty(name)) return "";
