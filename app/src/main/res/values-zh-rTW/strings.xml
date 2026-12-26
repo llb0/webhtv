@@ -3578,6 +3578,9 @@
 <string name="hiker_import_failed">匯入失敗</string>
 <string name="hiker_import_none">還沒有匯入任何規則</string>
 <string name="hiker_import_clipboard_empty">剪貼簿裡沒有可匯入的內容</string>
+<string name="hiker_import_scan">掃碼匯入</string>
+<string name="hiker_import_scan_title">掃碼匯入</string>
+<string name="hiker_import_scan_hint">用手機掃下方二維碼開啟網頁，把分享口令貼到「配置」欄後點確定，匯入會自動完成。</string>
 <string name="hiker_import_delete_title">刪除規則</string>
 <string name="hiker_import_delete_message">確定刪除「%1$s」？它的 JS 外掛會一起刪掉，此操作不可恢復。</string>
 <string name="hiker_import_deleted">已刪除「%1$s」</string>

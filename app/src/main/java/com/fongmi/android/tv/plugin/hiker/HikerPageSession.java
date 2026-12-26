@@ -1115,6 +1115,29 @@ public class HikerPageSession {
                     episodes.length(), brief(page.title), page.raw.size());
             return null;
         }
+        // 「当前音质/画质」这类档位选择组（无损/高品/标准/流畅）在海阔里是线路，不是剧集：
+        // chip 只 putMyVar 写档位、updateItem 改自己底色，取流脚本播放时才读它。
+        // 交给播放页时必须按「线路 + 同页剧集」交付，每条剧集都裹上这条线路的 chip 脚本，
+        // 播放时先置档位再解析——否则档位线路只换个名字，音质一个档都不会变。
+        java.util.List<ArticleList> chipRow = HikerSpider.firstStateChipRow(page.raw);
+        if (chipRow != null) {
+            java.util.List<ArticleList> contentItems = new java.util.ArrayList<>();
+            for (ArticleList item : page.raw) if (!HikerSpider.isStateChipOf(item)) contentItems.add(item);
+            java.util.List<com.fongmi.hiker.engine.PlayListParser.Line> chipLines =
+                    HikerSpider.stateChipLines(chipRow, contentItems);
+            if (!chipLines.isEmpty()) {
+                ArticleList selected = HikerSpider.selectedStateChip(chipRow);
+                String chipUrl = selected == null || selected.getUrl() == null ? "" : selected.getUrl().trim();
+                // 用户点的这一集要定位在「当前档位」那条线路上：定位不上播放页会从第 1 集开始播。
+                String scoped = HikerSpider.lineScopedUrl(chipUrl, episodeUrl);
+                HikerSpider.putPendingDetail(page.vodId, page.title, pic, chipLines);
+                SpiderDebug.log(TAG, "hikerView 档位选择组按线路交付 档位=%d 当前=%s 集数=%d",
+                        chipLines.size(), HikerSpider.stripHtml(selected == null ? "" : selected.getTitle()),
+                        chipLines.get(0).episodes.size());
+                return queueResult(page, scoped, episode, pic, playUrl, header, parse,
+                        chipLines.get(0).episodes.size());
+            }
+        }
         // 线路名取这一集上面最近的分组标题（「▶ 云播资源 [共 10 集]」→「云播资源」）。
         // 拿不到才退回老的单线路路径：播放页那边的线路名会显示成默认的「线路1」。
         String lineName = HikerSpider.lineNameAt(page.raw, index);
@@ -1126,7 +1149,16 @@ public class HikerPageSession {
         } else {
             HikerSpider.putPendingDetail(page.vodId, page.title, pic, episodes);
         }
-        HikerSpider.putPendingPlay(episodeUrl, content);
+        return queueResult(page, episodeUrl, episode, pic, playUrl, header, parse, episodes.length());
+    }
+
+    /**
+     * 起播报文：{@code episodeUrl} 必须是「播放列表里那一条剧集地址」（档位线路时是裹了 chip 脚本的
+     * 线路作用域地址），播放页才能按它定位到这一集。
+     */
+    private JSONObject queueResult(Page page, String episodeUrl, String episode, String pic,
+                                   String playUrl, JSONObject header, int parse, int episodeCount) {
+        HikerSpider.putPendingPlay(HikerSpider.episodeUrlOfScoped(episodeUrl), playUrl);
         JSONObject result = new JSONObject();
         put(result, "ok", true);
         put(result, "vod", page.vodId);
@@ -1144,7 +1176,7 @@ public class HikerPageSession {
         put(result, "parse", parse);
         put(result, "header", header == null ? new JSONObject() : header);
         SpiderDebug.log(TAG, "hikerView 整页剧集交给宿主 片名=%s 集数=%d 定位集=%s",
-                brief(page.title), episodes.length(), brief(episode));
+                brief(page.title), episodeCount, brief(episode));
         return result;
     }
 

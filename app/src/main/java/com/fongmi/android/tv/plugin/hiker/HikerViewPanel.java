@@ -64,8 +64,16 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
     private static final String PAGE = "file:///android_asset/hiker-view/index.html";
     /** 取图并发上限（本体用 Glide 也是小并发），用信号量而不是自建线程池。 */
     private static final Semaphore IMAGE_SLOTS = new Semaphore(4);
-    /** 同一个图片站连续取不到就整站拉黑：一张超时不代表偶然，34 张全超时就是整站连不通。 */
-    private static final int HOST_FAIL_LIMIT = 2;
+    /**
+     * 同一张图（不是同一个站）短时间内的失败记忆时长。
+     *
+     * <p>不按站拉黑：连不上多数是网络抖动或站点一时抽风，把整个站封掉等于替用户判了死刑，
+     * 而这个站其它图本来可能是好的。只记「这张图刚才没取到」，避免同一屏里反复重试同一张，
+     * 过了这段时间（或整页重载）照常再试。
+     */
+    private static final long IMAGE_FAIL_TTL_MS = 45_000L;
+    /** 同一张图最多试几轮（每轮内部还有一次重试）：挡住死链把并发槽占住。 */
+    private static final int IMAGE_MAX_TRY = 2;
     private static volatile OkHttpClient http;
 
     /**
@@ -103,8 +111,8 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
     };
     /** 图片的真实 MIME（按字节头嗅出来）：交给 WebView 时按它回，别拿 URL 后缀或服务端 Content-Type 猜。 */
     private final LruCache<String, String> imageMimes = new LruCache<String, String>(2048);
-    /** 图片站连续失败计数：命中上限后不再替它取图，直接交回 WebView，免得死站拖住整屏图片与翻页。 */
-    private final Map<String, Integer> hostFails = new java.util.concurrent.ConcurrentHashMap<>();
+    /** 单张图的失败记忆（url → {失败时间, 已试轮数}）：不涉及站点，不做整站封禁。 */
+    private final Map<String, long[]> imageFails = new java.util.concurrent.ConcurrentHashMap<>();
 
     private final Listener listener;
     private final String siteKey;
@@ -341,9 +349,18 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
      */
     private byte[] fetch(String url, String[] mimeOut) {
         String host = hostOf(url);
-        // 这个站的图已经证明连不通：不再替它取，立刻交回 WebView。
-        // 顺丰那类 34 张图同属一个死站，不拉黑就是 34 次 12s 排队，整屏图与翻页全被它拖住。
-        if (hostFails.getOrDefault(host, 0) >= HOST_FAIL_LIMIT) return null;
+        // 只记这一张图：短时间内别重试同一张（避免一屏里反复撞同一张死链），
+        // 但绝不因为几张图取不到就把这个站拉黑——连不上可能就是网络抖动，
+        // 同一站别的图（甚至是同一张图过一会儿）都还能出。
+        long[] fail = imageFails.get(url);
+        if (fail != null) {
+            long age = System.currentTimeMillis() - fail[0];
+            if (age < IMAGE_FAIL_TTL_MS && fail[1] >= IMAGE_MAX_TRY) {
+                SpiderDebug.log(TAG, "hikerView 图片刚失败过，本次跳过 host=%s age=%dms url=%s", host, age, url);
+                return null;
+            }
+            if (age >= IMAGE_FAIL_TTL_MS) imageFails.remove(url);
+        }
         Request request = imageRequest(url);
         // 一屏 30+ 张图同时各开一条连接，移动网络下等于自己把连接配额用光（顺丰那次 34 张
         // 全部 connect timeout）。本体用 Glide，天然按小并发排队；这里同样限个上限。
@@ -358,6 +375,8 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
             // 一次就放弃的代价是整屏空白。
             Throwable last = null;
             boolean deadHost = false;
+            // 拿回了响应但字节不是图（死链 4xx/5xx、空体、HTML 页）：这是站点数据问题，不是连不通。
+            boolean badBytes = false;
             for (int attempt = 0; attempt < 2 && !deadHost; attempt++) {
                 try (Response response = http().newCall(request).execute()) {
                     if (mimeOut != null && mimeOut.length > 0) {
@@ -368,7 +387,22 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
                     }
                     ResponseBody body = response.body();
                     byte[] bytes = body == null ? null : body.bytes();
-                    if (bytes != null && bytes.length > 0) hostFails.remove(host);
+                    // 「拿回了响应」不等于「拿到了图」：这个站的死链会 502 回 150 字节、
+                    // 4xx 回 5 字节「404-1」、或直接回一段 HTML 登录页。以前只要字节非空就当成功，
+                    // 于是这些死链既不算失败（不触发拉黑也从不清零），又要在 downstream 被嗅探挡掉，
+                    // 一张图白跑两轮。这里就地按「是不是图」判：不是图只丢这一张，不动站级计数——
+                    // 单图死链是站点数据的问题，把整站拉黑会连累这个站上其它正常的图。
+                    if (bytes == null || bytes.length == 0) {
+                        last = new java.io.IOException("空响应体 code=" + response.code());
+                        badBytes = true;
+                        continue;
+                    }
+                    if (HikerImageTranscoder.sniffMime(bytes).isEmpty()) {
+                        last = new java.io.IOException("非图片字节 code=" + response.code() + " len=" + bytes.length);
+                        badBytes = true;
+                        continue;
+                    }
+                    imageFails.remove(url);
                     return bytes;
                 } catch (Throwable e) {
                     last = e;
@@ -377,15 +411,18 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
                     if (e instanceof java.net.SocketTimeoutException) deadHost = true;
                 }
             }
-            int fails;
-            if (deadHost) {
-                hostFails.put(host, HOST_FAIL_LIMIT);
-                fails = HOST_FAIL_LIMIT;
-            } else {
-                fails = hostFails.merge(host, 1, Integer::sum);
+            long[] prev = imageFails.get(url);
+            long tries = prev == null || System.currentTimeMillis() - prev[0] >= IMAGE_FAIL_TTL_MS ? 1 : prev[1] + 1;
+            imageFails.put(url, new long[]{System.currentTimeMillis(), tries});
+            if (badBytes) {
+                // 站点回了响应但不是图（502 的 150 字节、4xx 的「404-1」、登录页 HTML）：
+                // 这是这一条数据坏了，跟网络和整站都无关，只丢这一张。
+                SpiderDebug.log(TAG, "hikerView 单张图丢弃（站点回了非图片数据）host=%s urls=%s len信息=%s",
+                        host, url, String.valueOf(last));
+                return null;
             }
-            SpiderDebug.log(TAG, "hikerView 图片取不到 host=%s 连续失败=%d%s url=%s err=%s",
-                    host, fails, deadHost ? "（整站连不通，后续图片交回 WebView）" : "", url, String.valueOf(last));
+            SpiderDebug.log(TAG, "hikerView 图片取不到 host=%s 第%d轮%s url=%s err=%s",
+                    host, tries, deadHost ? "（连接超时，本次直接交回 WebView）" : "", url, String.valueOf(last));
             return null;
         } finally {
             if (acquired) IMAGE_SLOTS.release();

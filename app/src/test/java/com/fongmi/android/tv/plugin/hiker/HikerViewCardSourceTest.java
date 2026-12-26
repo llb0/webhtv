@@ -123,12 +123,16 @@ public class HikerViewCardSourceTest {
     }
 
     @Test
-    public void deadImageHostStopsStallingThePage() throws Exception {
+    public void oneBadImageDoesNotBlacklistTheWholeHost() throws Exception {
         String panel = readSource(Path.of("com", "fongmi", "android", "tv", "plugin", "hiker", "HikerViewPanel.java"));
         String body = methodBody(panel, "private byte[] fetch(String url, String[] mimeOut)");
-        // 34 张图同属一个连不通的死站：不拉黑就是 34 轮超时排队，整屏海报与翻页一起被拖住。
-        assertTrue(body.contains("hostFails.getOrDefault(host, 0) >= HOST_FAIL_LIMIT"));
-        assertTrue("超时等于整站连不通，要立刻拉黑而不是再重试一轮", body.contains("deadHost = true"));
+        // 只有服务端封客户端的份，客户端不该把服务端拉黑：连不上可能就是网络抖动，
+        // 同一站别的图（甚至这张图过一会儿）都还能出。
+        assertFalse("不许按站点记失败次数/封禁站点", body.contains("hostFails") || body.contains("HOST_FAIL_LIMIT"));
+        assertTrue("失败只记这一张图，并且带有效期", body.contains("imageFails"));
+        assertTrue(body.contains("IMAGE_FAIL_TTL_MS"));
+        assertTrue("站点回了响应但不是图片：只丢这一张", body.contains("badBytes"));
+        assertTrue("连接超时不再为同一张图硬等第二轮到超时", body.contains("deadHost = true"));
     }
 
     @Test

@@ -3738,6 +3738,9 @@
 <string name="hiker_import_failed">导入失败</string>
 <string name="hiker_import_none">还没有导入任何规则</string>
 <string name="hiker_import_clipboard_empty">剪贴板里没有可导入的内容</string>
+<string name="hiker_import_scan">扫码导入</string>
+<string name="hiker_import_scan_title">扫码导入</string>
+<string name="hiker_import_scan_hint">用手机扫下方二维码打开网页，把分享口令粘到「配置」框后点确定，导入会自动完成。</string>
 <string name="hiker_import_delete_title">删除规则</string>
 <string name="hiker_import_delete_message">确定删除「%1$s」？它的 JS 插件会一起删掉，此操作不可恢复。</string>
 <string name="hiker_import_deleted">已删除「%1$s」</string>

@@ -792,12 +792,27 @@ public class JSEngine {
         }
     }
 
+    /**
+     * 最近一次脚本报错的流水号（任何 setError 都 +1）。
+     *
+     * <p>宿主需要用「这次解析到底有没有报错」来区分两种「取回 0 条」：规则真的没内容（到底了），
+     * 还是脚本抛异常（顺丰那种短时间二次 login 回 data:null 再 TypeError）。两者都表现为空条目，
+     * 但前者该停翻页、后者该退避重试，混在一起就会「偶发翻不动」。
+     */
+    private static final java.util.concurrent.atomic.AtomicLong ERROR_SERIAL =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    public static long errorSerial() {
+        return ERROR_SERIAL.get();
+    }
+
     @JSAnnotation
     public void setError(@Parameter("o") Object o, @Parameter("callbackKey") Object callbackKey,
                          @Parameter("ruleKey") Object ruleKey) {
         Object res = argsNativeObjectAdjust(o);
         String re = describeError(res);
         Object rule = argsNativeObjectAdjust(ruleKey);
+        ERROR_SERIAL.incrementAndGet();
         HikerLog.e("setError: %s", re);
         String callbackStr = (String) argsNativeObjectAdjust(callbackKey);
         OnFindCallBack onFindCallBack = callbackMap.get(callbackStr);
@@ -817,6 +832,7 @@ public class JSEngine {
 
     /** Java 侧直接报错的入口（异常兜底），与 JS 的 setError 走同一条提示链路。 */
     private void setError(String msg, String callbackKey, Object rule) {
+        ERROR_SERIAL.incrementAndGet();
         HikerLog.e("%s", msg);
         OnFindCallBack onFindCallBack = callbackMap.get(callbackKey);
         if (onFindCallBack == null) return;

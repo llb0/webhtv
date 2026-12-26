@@ -4,22 +4,35 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.text.TextUtils;
+import android.view.Gravity;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import androidx.appcompat.app.AlertDialog;
 
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.bean.Site;
+import com.fongmi.android.tv.event.ServerEvent;
 import com.fongmi.android.tv.lab.LabFileBrowserDialog;
 import com.fongmi.android.tv.plugin.hiker.HikerCloudPaste;
 import com.fongmi.android.tv.plugin.hiker.HikerSiteStore;
+import com.fongmi.android.tv.server.Server;
 import com.fongmi.android.tv.theme.WebHtvAlertDialogBuilder;
 import com.fongmi.android.tv.utils.Notify;
+import com.fongmi.android.tv.utils.QRCode;
+import com.fongmi.android.tv.utils.ResUtil;
+import com.fongmi.android.tv.utils.Util;
 import com.github.catvod.crawler.SpiderDebug;
+
+import org.greenrobot.eventbus.EventBus;
+import org.greenrobot.eventbus.Subscribe;
+import org.greenrobot.eventbus.ThreadMode;
 
 import java.io.File;
 
@@ -35,6 +48,11 @@ import java.io.File;
 public final class HikerImportDialog {
 
     private static final String TAG = "hiker";
+    private static final int ACT_FILE = 0;
+    private static final int ACT_PASTE = 1;
+    private static final int ACT_CLIPBOARD = 2;
+    private static final int ACT_SCAN = 3;
+    private static final int ACT_EXPORT = 4;
 
     public interface Callback {
         /** 站点列表变了，页面跟着刷新摘要。 */
@@ -54,24 +72,38 @@ public final class HikerImportDialog {
     }
 
     public static void show(Activity activity, Callback callback) {
-        String[] entries = {
-                activity.getString(R.string.hiker_import_file),
-                activity.getString(R.string.hiker_import_paste),
-                activity.getString(R.string.hiker_import_clipboard),
-                activity.getString(R.string.hiker_export)
-        };
+        // 菜单按端拼：电视端没有剪贴板，剪贴板一项不出现，换成扫码导入（手机扫码在网页里粘贴口令）。
+        java.util.List<String> labels = new java.util.ArrayList<>();
+        java.util.List<Integer> actions = new java.util.ArrayList<>();
+        labels.add(activity.getString(R.string.hiker_import_file));
+        actions.add(ACT_FILE);
+        labels.add(activity.getString(R.string.hiker_import_paste));
+        actions.add(ACT_PASTE);
+        if (Util.isLeanback()) {
+            labels.add(activity.getString(R.string.hiker_import_scan));
+            actions.add(ACT_SCAN);
+        } else {
+            labels.add(activity.getString(R.string.hiker_import_clipboard));
+            actions.add(ACT_CLIPBOARD);
+        }
+        labels.add(activity.getString(R.string.hiker_export));
+        actions.add(ACT_EXPORT);
         new WebHtvAlertDialogBuilder(activity)
                 .setTitle(R.string.hiker_import_title)
-                .setItems(entries, (dialog, which) -> {
-                    switch (which) {
-                        case 0:
+                .setItems(labels.toArray(new String[0]), (dialog, which) -> {
+                    if (which < 0 || which >= actions.size()) return;
+                    switch (actions.get(which)) {
+                        case ACT_FILE:
                             pickFile(activity, callback);
                             break;
-                        case 1:
+                        case ACT_PASTE:
                             pasteText(activity, callback);
                             break;
-                        case 2:
+                        case ACT_CLIPBOARD:
                             fromClipboard(activity, callback);
+                            break;
+                        case ACT_SCAN:
+                            scanImport(activity, callback);
                             break;
                         default:
                             exportMenu(activity);
@@ -124,6 +156,89 @@ public final class HikerImportDialog {
             return;
         }
         importText(activity, text, callback);
+    }
+
+    /**
+     * 电视端扫码导入：弹一个二维码对话框，手机扫码打开本机网页，把口令粘进去点确定就完成导入。
+     *
+     * <p>电视没有剪贴板，也不好用遥控打一大串口令。宿主自带的网页「設定」页（{@code ?tab=4}）
+     * 提交后走 {@code ServerEvent.SETTING}，这里在对话框开着的时候订阅它：
+     * 网页上点确定 → 事件带着口令回来 → 直接走与粘贴完全相同的导入流程。
+     * 不用全屏扫码界面（那需要摄像头，电视多半没有），也不用新开网页。
+     *
+     * <p>对话框关掉就退订：同一个事件别的对话框（配置、UA、弹幕接口）也在用，
+     * 不退订会把它们的输入抢过来。
+     */
+    private static void scanImport(Activity activity, Callback callback) {
+        SpiderDebug.log(TAG, "import entry=scan");
+        String address = Server.get().getAddress(4);
+        if (TextUtils.isEmpty(address) || address.contains(":0") || address.contains(":-1")) {
+            SpiderDebug.log(TAG, "import scan 服务地址不可用 address=%s", address);
+            Notify.show(R.string.hiker_import_failed);
+            return;
+        }
+        LinearLayout box = new LinearLayout(activity);
+        box.setOrientation(LinearLayout.HORIZONTAL);
+        int pad = ResUtil.dp2px(16);
+        box.setPadding(pad, pad, pad, 0);
+
+        int qrSize = ResUtil.dp2px(160);
+        ImageView qr = new ImageView(activity);
+        qr.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        Bitmap bitmap = QRCode.getLightBitmap(address, 200, 0);
+        if (bitmap != null) qr.setImageBitmap(bitmap);
+        box.addView(qr, new LinearLayout.LayoutParams(qrSize, qrSize));
+
+        LinearLayout pane = new LinearLayout(activity);
+        pane.setOrientation(LinearLayout.VERTICAL);
+        pane.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams paneParams =
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+        paneParams.leftMargin = ResUtil.dp2px(16);
+        TextView hint = new TextView(activity);
+        hint.setText(R.string.hiker_import_scan_hint);
+        hint.setTextSize(14);
+        hint.setLineSpacing(ResUtil.dp2px(4), 1f);
+        pane.addView(hint, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        TextView link = new TextView(activity);
+        link.setText(address);
+        link.setTextSize(12);
+        LinearLayout.LayoutParams linkParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        linkParams.topMargin = ResUtil.dp2px(6);
+        pane.addView(link, linkParams);
+        box.addView(pane, paneParams);
+
+        ScanReceiver receiver = new ScanReceiver(activity, callback);
+        EventBus.getDefault().register(receiver);
+        new WebHtvAlertDialogBuilder(activity)
+                .setTitle(R.string.hiker_import_scan_title)
+                .setView(box)
+                .setNegativeButton(R.string.dialog_negative, null)
+                .setOnDismissListener(dialog -> EventBus.getDefault().unregister(receiver))
+                .show();
+    }
+
+    /** 网页提交回来的口令：和粘贴一条路。 */
+    private static final class ScanReceiver {
+        private final java.lang.ref.WeakReference<Activity> activity;
+        private final Callback callback;
+
+        ScanReceiver(Activity activity, Callback callback) {
+            this.activity = new java.lang.ref.WeakReference<>(activity);
+            this.callback = callback;
+        }
+
+        @Subscribe(threadMode = ThreadMode.MAIN)
+        public void onServerSetting(ServerEvent event) {
+            if (event == null || event.type() != ServerEvent.Type.SETTING) return;
+            String text = event.text() == null ? "" : event.text().trim();
+            Activity target = activity.get();
+            if (target == null || TextUtils.isEmpty(text)) return;
+            SpiderDebug.log(TAG, "import scan 收到网页口令 len=%d", text.length());
+            importText(target, text, callback);
+        }
     }
 
     private static void importText(Activity activity, String text, Callback callback) {
