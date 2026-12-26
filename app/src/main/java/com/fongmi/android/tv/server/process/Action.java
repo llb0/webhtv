@@ -176,6 +176,8 @@ public class Action implements Process {
     private void onSetting(Map<String, String> params) {
         String text = params.get("text");
         String name = params.get("name");
+        com.github.catvod.crawler.SpiderDebug.log("hiker", "网页设定提交到达 nameLen=%d textLen=%d",
+                name == null ? 0 : name.length(), text == null ? 0 : text.length());
         if (TextUtils.isEmpty(text)) return;
         ServerEvent.setting(text, name);
     }

@@ -42,8 +42,24 @@ public class Result implements Parcelable {
 
     private transient Auth.Context auth;
     private transient List<Episode> resolvedEpisodes;
+    /**
+     * 内容源把这一页判成「详情形态」时给的详情入口（目前只有海阔规则的页面会用）：
+     * 前端拿到就直按这个条目打开详情，不再先画一层海报墙，层级与点击本身一致。
+     * 不能加 transient：Gson 会跳过 transient 字段，这个标记就永远读不进来。
+     * 取用后由 getOpenDetail 当场清空，避免跟着 copy/缓存漂到别的请求上。
+     */
+    @SerializedName("open_detail")
+    private String openDetail;
+
     private transient boolean thunderStream;
     private transient java.io.File torrentFile;
+
+    /** 这一页是不是「详情形态」，是的话返回详情入口（vod_id），否则空串。消耗式：读完即清。 */
+    public String getOpenDetail() {
+        String value = TextUtils.isEmpty(openDetail) ? "" : openDetail;
+        openDetail = null;
+        return value;
+    }
 
     public java.io.File getTorrentFile() {
         return torrentFile;

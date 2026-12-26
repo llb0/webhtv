@@ -18,10 +18,10 @@ import androidx.appcompat.app.AlertDialog;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.bean.Site;
-import com.fongmi.android.tv.event.ServerEvent;
 import com.fongmi.android.tv.lab.LabFileBrowserDialog;
 import com.fongmi.android.tv.plugin.hiker.HikerCloudPaste;
 import com.fongmi.android.tv.plugin.hiker.HikerSiteStore;
+import com.fongmi.android.tv.event.ServerEvent;
 import com.fongmi.android.tv.server.Server;
 import com.fongmi.android.tv.theme.WebHtvAlertDialogBuilder;
 import com.fongmi.android.tv.utils.Notify;
@@ -159,19 +159,18 @@ public final class HikerImportDialog {
     }
 
     /**
-     * 电视端扫码导入：弹一个二维码对话框，手机扫码打开本机网页，把口令粘进去点确定就完成导入。
+     * 电视端扫码导入：二维码对话框 + 手机在网页上粘贴口令。
      *
-     * <p>电视没有剪贴板，也不好用遥控打一大串口令。宿主自带的网页「設定」页（{@code ?tab=4}）
-     * 提交后走 {@code ServerEvent.SETTING}，这里在对话框开着的时候订阅它：
-     * 网页上点确定 → 事件带着口令回来 → 直接走与粘贴完全相同的导入流程。
-     * 不用全屏扫码界面（那需要摄像头，电视多半没有），也不用新开网页。
+     * <p>做法与仓库里既有的扫码输入一致（如字幕接口、直播 EPG、多仓地址）：二维码指向本机网页的
+     * 「設定」页，手机在上面填好后由 {@code ServerEvent.SETTING} 把文本送回应用，对话框开着时接收。
+     * 电视没有剪贴板、遥控器也打不进一长串口令，扫码就是把输入搬到手机上；不用全屏扫码界面。
      *
-     * <p>对话框关掉就退订：同一个事件别的对话框（配置、UA、弹幕接口）也在用，
-     * 不退订会把它们的输入抢过来。
+     * <p>两处日志是这个入口唯一的排查依据，别看结果猜：对话框打开时记一条带地址的日志（地址不对
+     * 手机根本打不开页面），收到网页提交后再记一条（没这条就说明请求没到电视）。
      */
     private static void scanImport(Activity activity, Callback callback) {
-        SpiderDebug.log(TAG, "import entry=scan");
         String address = Server.get().getAddress(4);
+        SpiderDebug.log(TAG, "import entry=scan address=%s", address);
         if (TextUtils.isEmpty(address) || address.contains(":0") || address.contains(":-1")) {
             SpiderDebug.log(TAG, "import scan 服务地址不可用 address=%s", address);
             Notify.show(R.string.hiker_import_failed);
@@ -220,7 +219,7 @@ public final class HikerImportDialog {
                 .show();
     }
 
-    /** 网页提交回来的口令：和粘贴一条路。 */
+    /** 网页提交回来的口令：和粘贴走同一条导入链路。 */
     public static final class ScanReceiver {
         private final java.lang.ref.WeakReference<Activity> activity;
         private final Callback callback;
@@ -235,8 +234,8 @@ public final class HikerImportDialog {
             if (event == null || event.type() != ServerEvent.Type.SETTING) return;
             String text = event.text() == null ? "" : event.text().trim();
             Activity target = activity.get();
+            SpiderDebug.log(TAG, "import scan 收到网页文本 len=%d activity=%b", text.length(), target != null);
             if (target == null || TextUtils.isEmpty(text)) return;
-            SpiderDebug.log(TAG, "import scan 收到网页口令 len=%d", text.length());
             importText(target, text, callback);
         }
     }

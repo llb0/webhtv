@@ -366,6 +366,29 @@ public class SiteApi {
         return detailContent(key, id, false);
     }
 
+    /**
+     * 懒加载线路：详情里那条线路只有名字、没有剧集时，宿主在用户切到它时来取一次。
+     *
+     * <p>只有声明了这条能力的源才会给出内容（目前是海阔规则：每条线路都要替用户点一次 chip 重跑页面）。
+     * 取不到就返回空——调用方保持「这条线路暂时没有剧集」，不要退化成报错。
+     */
+    @NonNull
+    public static Result lineContent(@NonNull String key, @NonNull String vodId, @NonNull String flag) throws Exception {
+        Site site = VodConfig.get().getSite(key);
+        if (site == null || site.isEmpty() || TextUtils.isEmpty(vodId) || TextUtils.isEmpty(flag)) return Result.empty();
+        Spider spider;
+        try {
+            spider = site.recent().spider();
+        } catch (Throwable e) {
+            SpiderDebug.log("line", "spider unavailable key=%s err=%s", key, e.toString());
+            return Result.empty();
+        }
+        String content = spider.lineContent(vodId, flag);
+        SpiderDebug.log("line", "key=%s,flag=%s,len=%d", key, flag, content == null ? 0 : content.length());
+        if (TextUtils.isEmpty(content)) return Result.empty();
+        return Result.fromJson(content);
+    }
+
     @NonNull
     public static Result detailContent(@NonNull String key, @NonNull String id, boolean refresh) throws Exception {
         SpiderDebug.log("detail", "key=%s,id=%s,refresh=%s", key, id, refresh);

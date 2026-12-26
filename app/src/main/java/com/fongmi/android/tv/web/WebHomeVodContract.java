@@ -101,6 +101,10 @@ public final class WebHomeVodContract {
         root.add("items", items(site, safeResult.getList(), safeResult.getStyle(Style.rect()), budget));
         root.addProperty("truncated", budget.isTruncated() || isTruncated(safeResult.getList()));
         root.add("capabilities", capabilities(safeResult));
+        // 内容源说「这一页其实是详情」时，把入口带上：前端拿到就直接打开详情，
+        // 不再先画一层海报墙（海阔规则的作品页：封面 + 选集/音质 chip + 剧集网格）。
+        String openDetail = safeResult.getOpenDetail();
+        if (openDetail != null && !openDetail.isEmpty()) root.addProperty("openDetail", openDetail);
         return root;
     }
 
@@ -113,6 +117,28 @@ public final class WebHomeVodContract {
             sb.append(entry.getKey()).append('=').append(entry.getValue()).append('&');
         }
         return sb.toString();
+    }
+
+    /**
+     * 一条懒加载线路的剧集：形状与详情里 {@code sources[].episodes} 完全一致，
+     * 前端拿到就直接替换这条线路的剧集列表（播放引用由同一个会话签发，播放链路不用改）。
+     */
+    public static JsonArray lineEpisodes(Site site, Vod vod, Flag flag, WebThemePlaySession session) {
+        JsonArray episodes = new JsonArray();
+        if (vod == null || flag == null || session == null) return episodes;
+        String siteKey = site == null ? "" : site.getKey();
+        for (Episode episode : flag.getEpisodes()) {
+            if (episode == null || value(episode.getUrl()).isEmpty()) continue;
+            String playRef = session.issue(siteKey, vod.getId(), flag.getFlag(), episode.getName(), episode.getUrl());
+            JsonObject item = new JsonObject();
+            item.addProperty("episodeId", playRef);
+            item.addProperty("name", limited(episode.getName(), 512));
+            item.addProperty("number", episode.getNumber());
+            item.addProperty("playRef", playRef);
+            item.addProperty("selected", false);
+            episodes.add(item);
+        }
+        return episodes;
     }
 
     public static JsonObject detail(Site site, Vod vod, WebThemePlaySession session, boolean favorite, History history,

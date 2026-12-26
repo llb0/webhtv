@@ -1995,7 +1995,7 @@ public class HomeWebController {
                     __remote:true,
                     __session:session,
                     theme:{info:function(){return invoke('theme.info',{});}},
-                    vod:{home:function(options){return invoke('vod.home',options);},category:function(typeId,page,options){return invoke('vod.category',Object.assign({},options||{},{typeId:typeId,page:page||1}));},detail:function(options){return invoke('vod.detail',options||{});}},
+                    vod:{home:function(options){return invoke('vod.home',options);},category:function(typeId,page,options){return invoke('vod.category',Object.assign({},options||{},{typeId:typeId,page:page||1}));},detail:function(options){return invoke('vod.detail',options||{});},line:function(options){return invoke('vod.line',options||{});}},
                     favorite:{status:function(options){return invoke('favorite.status',options||{});},set:function(favorite,options){return invoke('favorite.set',Object.assign({},options||{},{favorite:favorite}));}},
                     history:{item:function(options){return invoke('history.item',options||{});}},
                     person:{open:function(personRef){return invoke('person.open',{personRef:personRef});}},
@@ -2008,7 +2008,7 @@ public class HomeWebController {
                     ui:{getViewport:function(){return invoke('ui.getViewport',{});}},
                     navigation:{back:function(){return invoke('navigation.back',{});},reload:function(){return invoke('navigation.reload',{});},openDetail:function(options){return invoke('navigation.openDetail',options||{});},openNativeDetail:function(options){return invoke('navigation.openNativeDetail',options||{});}}
                   };
-                  window.fm={vodHome:window.fongmi.vod.home,vodCategory:window.fongmi.vod.category,vodDetail:window.fongmi.vod.detail,vod:window.fongmi.player.playVod,themeInfo:window.fongmi.theme.info,openDetail:window.fongmi.navigation.openDetail,openNativeDetail:window.fongmi.navigation.openNativeDetail,favoriteStatus:window.fongmi.favorite.status,favoriteSet:window.fongmi.favorite.set,detailHistory:window.fongmi.history.item,person:window.fongmi.person,image:window.fongmi.image,recommendation:window.fongmi.recommendation,external:window.fongmi.external,episode:window.fongmi.episode,back:window.fongmi.navigation.back,reload:window.fongmi.navigation.reload,search:window.fongmi.app.search,openVod:window.fongmi.app.openVod,openSite:window.fongmi.app.openSite,openSetting:window.fongmi.app.openSetting};
+                  window.fm={vodHome:window.fongmi.vod.home,vodCategory:window.fongmi.vod.category,vodDetail:window.fongmi.vod.detail,vodLine:window.fongmi.vod.line,vod:window.fongmi.player.playVod,themeInfo:window.fongmi.theme.info,openDetail:window.fongmi.navigation.openDetail,openNativeDetail:window.fongmi.navigation.openNativeDetail,favoriteStatus:window.fongmi.favorite.status,favoriteSet:window.fongmi.favorite.set,detailHistory:window.fongmi.history.item,person:window.fongmi.person,image:window.fongmi.image,recommendation:window.fongmi.recommendation,external:window.fongmi.external,episode:window.fongmi.episode,back:window.fongmi.navigation.back,reload:window.fongmi.navigation.reload,search:window.fongmi.app.search,openVod:window.fongmi.app.openVod,openSite:window.fongmi.app.openSite,openSetting:window.fongmi.app.openSetting};
                   window.dispatchEvent(new CustomEvent('fmsdk'));
                 })();
                 """.replace("%s", session);
@@ -2263,7 +2263,8 @@ public class HomeWebController {
                   const vod={
                     home:(options)=>invoke('vod.home',options||{}),
                     category:(typeId,page,options)=>invoke('vod.category',Object.assign({},options||{},{typeId,page:page||1})),
-                    detail:(options)=>invoke('vod.detail',options||{})
+                    detail:(options)=>invoke('vod.detail',options||{}),
+                    line:(options)=>invoke('vod.line',options||{})
                   };
                   const favorite={
                     status:(options)=>invoke('favorite.status',options||{}),
@@ -2341,6 +2342,7 @@ public class HomeWebController {
                     vodHome:vod.home,
                     vodCategory:vod.category,
                     vodDetail:vod.detail,
+                    vodLine:vod.line,
                     vodInline:player.playVodInline,
                     preloadArtwork:player.preloadArtwork,
                     ctrl:player.control,
