@@ -1571,6 +1571,9 @@ public class WebPlayerApi implements Process {
                 case "change":
                     result = page.change(parseInt(session.getParms().get("index"), -1), session.getParms().get("value"));
                     break;
+                case "menu":
+                    result = page.menu(parseInt(session.getParms().get("index"), -1));
+                    break;
                 case "drop":
                     // 浏览器关掉这一页：会话连同页面栈一起丢掉，下次进来从首页开始。
                     HIKER_SESSIONS.remove(mapKey);
@@ -1647,6 +1650,20 @@ public class WebPlayerApi implements Process {
                 upstream.close();
                 return Nano.error(Response.Status.NOT_FOUND, "Not an image");
             }
+            // 浏览器同样不认 HEIC/HEIF（聚合听书这类字节图床的封面就是 heic），改后缀会被签名挡成 403，
+            // 只能由服务端解一次、回 JPEG。手机端同一条兜底在 HikerViewPanel.intercept 里。
+            if (com.fongmi.android.tv.plugin.hiker.HikerImageTranscoder.looksHeif(mime, target)) {
+                byte[] source = body.bytes();
+                byte[] jpeg = com.fongmi.android.tv.plugin.hiker.HikerImageTranscoder.toJpeg(source, target);
+                if (jpeg != null) {
+                    SpiderDebug.log(TAG, "hikerPic HEIC 转 JPEG url=%s len=%d->%d", shortUrl(target), source.length, jpeg.length);
+                    upstream.close();
+                    Response response = NanoHTTPD.newFixedLengthResponse(status(Response.Status.OK),
+                            "image/jpeg", new java.io.ByteArrayInputStream(jpeg), jpeg.length);
+                    response.addHeader("Cache-Control", "max-age=86400");
+                    return response;
+                }
+            }
             Response response = passThrough(upstream, body.byteStream(), mime);
             response.addHeader("Cache-Control", "max-age=86400");
             return response;
@@ -1685,6 +1702,10 @@ public class WebPlayerApi implements Process {
                 org.json.JSONObject item = items.optJSONObject(i);
                 if (item == null) continue;
                 item.put("pic", proxiedPic(item.optString("pic"), siteKey, token));
+                // 有的规则把封面写在 img 而不是 pic（聚合听书的书卡就是 {img: cover}），
+                // 只改 pic 的话浏览器仍会直连图床：403/HEIC 一律白封面。
+                String img = item.optString("img");
+                if (isHttp(img)) item.put("img", proxiedPic(img, siteKey, token));
             }
         }
         // 详情/播放入口也带一张封面（{ok,vod,episode,name,pic}），同样要走代取。

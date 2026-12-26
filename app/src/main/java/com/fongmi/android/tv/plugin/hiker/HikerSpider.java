@@ -309,10 +309,12 @@ public class HikerSpider extends Spider {
                     return "";
                 }
             }
-            String url = classPageUrl(rule, index, page);
-            // hiker 的 MY_PAGE：规则里写 `if (MY_PAGE === 1)` 决定首屏要不要出筛选条，页码必须带下去
+            // hiker 的 MY_PAGE：规则里写 `if (MY_PAGE === 1)` 决定首屏要不要出筛选条，页码必须带下去。
+            // 页码与筛选都必须先写回 rule 再拼地址：classPageUrl 是深拷一份 rule 再去替换
+            // fyclass/fyarea/…，晚于拼地址设置的话，筛选项根本进不了地址，fyAll 也就永远是分类。
             rule.setPage(page);
-            applyFilters(rule, extend);
+            applyFilters(rule, extend, index);
+            String url = classPageUrl(rule, index, page);
             long start = System.currentTimeMillis();
             List<ArticleList> items = run(rule, url);
             try {
@@ -3583,13 +3585,31 @@ public class HikerSpider extends Spider {
         groups.put(group);
     }
 
-    /** 把用户选的筛选值写回规则：fyarea/fyyear/fysort 的替换词，以及 MY_AREA 系列环境变量。 */
-    private void applyFilters(ArticleListRule rule, HashMap<String, String> extend) {
-        if (extend == null || extend.isEmpty()) return;
-        String area = extend.get("area");
-        String year = extend.get("year");
-        String sort = extend.get("sort");
-        if (area != null) SpiderDebug.log(TAG, "filter id=%s area=%s", siteId, area);
+    /**
+     * 每个分类「上一轮请求时的分类与筛选选择」。
+     *
+     * <p>本体 {@code ArticleListFragment#onClassClick} 每次点 chip 都 {@code setFirstHeader(urltype)}，
+     * 之后 {@code parsePageClassUrl} 遇到 {@code fyAll}（四维共用一个占位）就按那一维替换。
+     * 宿主的分类页是一次请求把「分类 + 已选筛选」一起带过来，没有点击事件可挂，只能靠比较：
+     * 分类变了 → class；分类没变而某一维筛选变了 → 那一维；两者都没变（翻页、重进）→ 沿用上次的。
+     */
+    private static final java.util.Map<String, String> LAST_FILTER_DIM = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 同一 key 上一次看到的「分类 + 筛选」取值快照，用来判断这一次到底改了什么。 */
+    private static final java.util.Map<String, String> LAST_FILTER_STATE = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * 把用户选的筛选值写回规则（fyarea/fyyear/fysort 与 MY_AREA 系列环境变量），
+     * 并把 {@code firstHeader} 定成这一次真正被改动的维度。
+     */
+    private void applyFilters(ArticleListRule rule, HashMap<String, String> extend, int index) {
+        if (rule == null) return;
+        String key = siteId + "|" + index;
+        String area = extend == null ? null : extend.get("area");
+        String year = extend == null ? null : extend.get("year");
+        String sort = extend == null ? null : extend.get("sort");
+        String state = index + "|" + (area == null ? "" : area) + "|" + (year == null ? "" : year) + "|" + (sort == null ? "" : sort);
+        String dim = resolveFirstHeader(key, state, rule);
         if (area != null) {
             rule.setArea_url(area);
             rule.setEnv("MY_AREA_NAME", filterLabel(rule.getArea_name(), rule.getArea_url(), area));
@@ -3605,6 +3625,60 @@ public class HikerSpider extends Spider {
             rule.setEnv("MY_SORT_NAME", filterLabel(rule.getSort_name(), rule.getSort_url(), sort));
             rule.setEnv("MY_SORT_URL", sort);
         }
+        rule.setFirstHeader(dim);
+        SpiderDebug.log(TAG, "filter id=%s index=%d firstHeader=%s area=%s year=%s sort=%s", siteId, index, dim,
+                String.valueOf(area), String.valueOf(year), String.valueOf(sort));
+    }
+
+    /**
+     * 这一次该按哪一维替换 {@code fyAll}。
+     *
+     * @param state {@code 分类下标|area|year|sort} 快照
+     */
+    private String resolveFirstHeader(String key, String state, ArticleListRule rule) {
+        String previous = LAST_FILTER_STATE.get(key);
+        String dim = LAST_FILTER_DIM.get(key);
+        LAST_FILTER_STATE.put(key, state);
+        String next;
+        if (previous == null || TextUtils.isEmpty(dim)) {
+            // 第一次进这个分类：本体 instance() 的优先级（分类先占）
+            next = firstHeaderOf(rule);
+        } else if (previous.equals(state)) {
+            // 分类、筛选都没动（翻页、重进同一页）：沿用上一次的维度，别把选了地区又翻页的规则打回分类
+            next = dim;
+        } else {
+            int bar = previous.indexOf('|');
+            String prevIndex = bar < 0 ? previous : previous.substring(0, bar);
+            String prevFilters = bar < 0 ? "" : previous.substring(bar + 1);
+            int bar2 = state.indexOf('|');
+            String filters = bar2 < 0 ? "" : state.substring(bar2 + 1);
+            if (!prevIndex.equals(bar2 < 0 ? state : state.substring(0, bar2))) {
+                next = "class";
+            } else if (!prevFilters.equals(filters)) {
+                // area|year|sort 三段里取最后变动的那一段，和用户「最后点的那一项」等价
+                String[] before = prevFilters.split("\\|", -1);
+                String[] after = filters.split("\\|", -1);
+                String[] names = {"area", "year", "sort"};
+                next = dim;
+                for (int i = 0; i < names.length && i < before.length && i < after.length; i++) {
+                    if (!before[i].equals(after[i])) next = names[i];
+                }
+            } else {
+                next = "class";
+            }
+        }
+        LAST_FILTER_DIM.put(key, next);
+        return next;
+    }
+
+    /** 本体 {@code instance()}：分类 → 地区 → 年代 → 排序，取第一个声明的维度。 */
+    private static String firstHeaderOf(ArticleListRule rule) {
+        if (rule == null) return "class";
+        if (!TextUtils.isEmpty(rule.getClass_name())) return "class";
+        if (!TextUtils.isEmpty(rule.getArea_name())) return "area";
+        if (!TextUtils.isEmpty(rule.getYear_name())) return "year";
+        if (!TextUtils.isEmpty(rule.getSort_name())) return "sort";
+        return "class";
     }
 
     /** 取筛选项的显示名（规则里 name/url 一一对应，没对上就原样用替换词）。 */

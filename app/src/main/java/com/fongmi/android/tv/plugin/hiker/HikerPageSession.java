@@ -55,6 +55,11 @@ public class HikerPageSession {
         String vodId;
         final List<ArticleList> raw = new ArrayList<>();
         final List<String> signatures = new ArrayList<>();
+        /**
+         * 页面顶部的分类/地区/年代/排序 chip（hiker 的 {@code initHeaders}）。
+         * 它们是页面内容的一部分、跟着列表一起滚，不是宿主顶栏，也不参与翻页追加。
+         */
+        final List<ArticleList> headers = new ArrayList<>();
     }
 
     private final String siteKey;
@@ -116,7 +121,79 @@ public class HikerPageSession {
         return state();
     }
 
-    /** 打开这个源的首页。返回可直接交给页面的状态。 */
+    /**
+     * 长按一条条目要弹的菜单（hiker 的 {@code ArticleListFragment#onLongClick}）。
+     *
+     * <p>本体按 col_type 分两套：普通条目给「访问链接/下载资源/批量下载/批量投屏/外部打开/
+     * 网站首页/调试数据/复制链接」，{@code rich_text}/{@code long_text} 只给「自由复制/调试数据」。
+     * 本地没有下载器、没有投屏队列，硬摆上去点了只会什么都不发生，所以这两项不带；
+     * 其余每项都能真的落到宿主能力上（访问=click、外部打开=浏览器、网站首页=hiker://home）。
+     *
+     * <p>地址不放进 itemJson（列表渲染用不着它），长按要复制/外部打开时才在这里按需取。
+     */
+    public JSONObject menu(int index) {
+        Page page = stack.peek();
+        if (page == null) return error("没有打开的页面");
+        int at = index;
+        if (at >= page.raw.size() || at < 0) {
+            // 负下标在本会话里表示「分类行」，那些条目没有链接菜单。
+            if (index < 0 && page.headers != null && -index - 1 < page.headers.size()) {
+                return error("分类行没有长按菜单");
+            }
+            return error("条目已失效，请刷新");
+        }
+        ArticleList item = page.raw.get(at);
+        String type = item.getType() == null ? "" : item.getType();
+        String url = item.getUrl() == null ? "" : item.getUrl();
+        boolean text = "rich_text".equals(type) || "long_text".equals(type);
+        JSONArray items = new JSONArray();
+        if (text) {
+            addMenuItem(items, "copy_text", "自由复制");
+        } else {
+            addMenuItem(items, "open", "访问链接");
+            addMenuItem(items, "copy", "复制链接");
+            addMenuItem(items, "external", "外部打开");
+            addMenuItem(items, "home", "网站首页");
+        }
+        addMenuItem(items, "debug", "调试数据");
+        JSONObject root = new JSONObject();
+        put(root, "ok", true);
+        put(root, "index", at);
+        put(root, "title", item.getTitle() == null ? "" : item.getTitle());
+        put(root, "type", type);
+        put(root, "url", text ? "" : url);
+        put(root, "text", text ? (item.getContent() == null ? item.getTitle() : item.getContent()) : "");
+        put(root, "debug", debugOf(item));
+        put(root, "items", items);
+        SpiderDebug.log(TAG, "hikerView 长按菜单 site=%s index=%d type=%s 项=%d url=%s",
+                siteId, at, type, items.length(), brief(url));
+        return root;
+    }
+
+    /** 调试数据：本体菜单「调试数据」弹的就是这一条的完整字段，排查规则时全靠它。 */
+    private static String debugOf(ArticleList item) {
+        if (item == null) return "";
+        try {
+            return com.alibaba.fastjson.JSON.toJSONString(item, true);
+        } catch (Throwable e) {
+            return String.valueOf(item);
+        }
+    }
+
+    private static void addMenuItem(JSONArray items, String id, String label) {
+        JSONObject one = new JSONObject();
+        put(one, "id", id);
+        put(one, "label", label);
+        try {
+            items.put(one);
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "hikerView 菜单项写入失败 id=%s err=%s", id, describe(e));
+        }
+    }
+
+    /**
+     * 打开这个源的首页。返回可直接交给页面的状态。 */
+
     public JSONObject open() {
         ArticleListRule rule = rule();
         if (rule == null) return error("规则不存在或无法解析");
@@ -132,6 +209,10 @@ public class HikerPageSession {
         rule.setArea_url(firstOf(rule.getArea_url()));
         rule.setYear_url(firstOf(rule.getYear_url()));
         rule.setSort_url(firstOf(rule.getSort_url()));
+        // 规则里有的站用 {@code fyAll} 一个占位塞四种维度（分类/地区/年代/排序），
+        // 到底替换成哪个由 firstHeader 决定（hiker 的 ArticleListFragment#instance 按
+        // class → area → year → sort 的优先级挑第一个非空的）。漏了这一步，fyAll 恒按分类替换。
+        rule.setFirstHeader(firstHeaderOf(rule));
         page.url = firstPageUrl(rule);
         // 脚本里的 MY_PAGE 取的是规则对象上的页码（HikerEngine.parse → rule.getPage()），
         // 不写回这里，首页之后翻页读到的还是上一次留下的页码。
@@ -282,7 +363,14 @@ public class HikerPageSession {
         Page page = stack.peek();
         if (page == null) return error("没有打开的页面");
         applyStorageScope(page);
-        if (index < 0 || index >= page.raw.size()) return error("条目已变化，请刷新");
+        // 负下标是页面顶部那几行分类/筛选 chip（见 {@link #state()}）：点它等于本体的
+        // {@code onClassClick}——换当前维度的取值后重载**同一页**，不往栈上压新页。
+        if (index < 0) {
+            int at = -index - 1;
+            if (at >= page.headers.size()) return error("条目已变化，请刷新");
+            return openClass(page, page.headers.get(at));
+        }
+        if (index >= page.raw.size()) return error("条目已变化，请刷新");
         ArticleList item = page.raw.get(index);
         String url = item.getUrl() == null ? "" : item.getUrl().trim();
         String col = item.getType() == null ? "" : item.getType();
@@ -456,6 +544,39 @@ public class HikerPageSession {
 
     // ---------------------------------------------------------------- 页面装载
 
+    /**
+     * 切换分类/地区/年代/排序（hiker 的 {@code onClassClick}）。
+     *
+     * <p>本体换的是<strong>同一个页面</strong>：把这一维度的取值写回规则、{@code firstHeader}
+     * 指向它、页码回到 1，再把列表重载一遍；历史里不留一条「上一个分类」，返回键还是回到进这条
+     * 列表之前的地方。所以这里替换栈顶，不压新页。
+     */
+    private JSONObject openClass(Page current, ArticleList chip) {
+        if (current == null || chip == null) return error("没有打开的页面");
+        ArticleListRule rule = current.rule;
+        if (rule == null) return error("规则不存在或无法解析");
+        String dim = TextUtils.isEmpty(chip.getDesc()) ? "class" : chip.getDesc();
+        String value = chip.getUrl() == null ? "" : chip.getUrl();
+        // fyAll 到底替换成哪个维度由 firstHeader 决定，必须跟着切换一起换
+        rule.setFirstHeader(dim);
+        if ("area".equals(dim)) rule.setArea_url(value);
+        else if ("year".equals(dim)) rule.setYear_url(value);
+        else if ("sort".equals(dim)) rule.setSort_url(value);
+        else rule.setClass_url(value);
+        rule.setPage(1);
+        Page next = new Page();
+        next.kind = "list";
+        next.title = current.title;
+        next.rule = rule;
+        next.url = firstPageUrl(rule);
+        if (!load(next, false)) return error("这个分类没有内容");
+        stack.pop();
+        stack.push(next);
+        SpiderDebug.log(TAG, "hikerView 切换分类 site=%s dim=%s name=%s url=%s 条数=%d",
+                siteId, dim, brief(chip.getTitle()), brief(next.url), next.raw.size());
+        return state();
+    }
+
     private JSONObject openList(ArticleListRule rule, String url, String title, ArticleList item) {
         Page page = new Page();
         page.kind = "list";
@@ -601,8 +722,17 @@ public class HikerPageSession {
             SpiderDebug.log(TAG, "hikerView 页面为空 site=%s kind=%s url=%s", siteId, page.kind, brief(page.url));
             return false;
         }
-        page.canPage = !detail && !page.search && page.rule.getUrl() != null && page.rule.getUrl().contains("fypage");
+        // 翻页判据照本体 onScrollStateChanged 来：地址里有 fypage 就按页码翻；没有 fypage 但写了
+        // #autoPage# 的，本体允许继续往下取（它靠首页聚合的分页数据，视图里没有那一层，就按页码
+        // 重跑同一个脚本，靠 load() 末尾的内容签名比对兜底——规则不认页码时第 N 页与上一页一模一样，
+        // 直接关掉 canPage，不会对着同一地址死翻）。
+        String template = page.rule.getUrl() == null ? "" : page.rule.getUrl();
+        page.canPage = !detail && !page.search
+                && (template.contains("fypage") || template.contains("#autoPage#"));
         page.signatures.add(signatureOf(page.raw));
+        // 分类/筛选项是列表页的一部分（本体 initHeaders）；详情页没有这一行。
+        if (detail) page.headers.clear();
+        else fillHeaders(page);
         SpiderDebug.log(TAG, "hikerView 装载 site=%s kind=%s 条数=%d canPage=%s url=%s",
                 siteId, page.kind, page.raw.size(), String.valueOf(page.canPage), brief(page.url));
         return true;
@@ -613,6 +743,68 @@ public class HikerPageSession {
         if (TextUtils.isEmpty(value)) return value;
         int amp = value.indexOf('&');
         return amp < 0 ? value : value.substring(0, amp);
+    }
+
+    /**
+     * 进站时哪个维度先占 {@code fyAll}。
+     *
+     * <p>照 hiker 的 {@code ArticleListFragment#instance}：分类 → 地区 → 年代 → 排序，
+     * 取第一个非空的；四者都空时按分类。
+     */
+    private static String firstHeaderOf(ArticleListRule rule) {
+        if (rule == null) return "class";
+        if (!TextUtils.isEmpty(rule.getClass_name())) return "class";
+        if (!TextUtils.isEmpty(rule.getArea_name())) return "area";
+        if (!TextUtils.isEmpty(rule.getYear_name())) return "year";
+        if (!TextUtils.isEmpty(rule.getSort_name())) return "sort";
+        return "class";
+    }
+
+    /**
+     * 页面顶部的分类与筛选项（hiker 的 {@code ArticleListFragment#initHeaders}）。
+     *
+     * <p>本体的列表页最前面永远跟着几行 chip：分类（class）、地区（area）、年代（year）、
+     * 排序（sort）。名字取规则对应字段、地址也取对应字段，两边都按 {@code &} 切开配对。
+     * 「哪一项算选中」不用另记状态：规则上该字段现在的值就是当前项（进站时已经只留第一段，
+     * 切换分类时把那一段写回去），所以直接拿它比。
+     *
+     * <p>每一条 chip 在这里是独立的一条条目，不是「一条含整串的分隔串」——点击按下标定位，
+     * 和页面其它条目走同一条路（{@link #click}），前端按下标把它交回来。
+     */
+    private void fillHeaders(Page page) {
+        if (page == null) return;
+        page.headers.clear();
+        if (page.rule == null) return;
+        ArticleListRule rule = page.rule;
+        addHeaderChips(page.headers, "class", rule.getClass_name(), rule.getClass_url());
+        addHeaderChips(page.headers, "area", rule.getArea_name(), rule.getArea_url());
+        addHeaderChips(page.headers, "year", rule.getYear_name(), rule.getYear_url());
+        addHeaderChips(page.headers, "sort", rule.getSort_name(), rule.getSort_url());
+        SpiderDebug.log(TAG, "hikerView 分类行 site=%s chips=%d firstHeader=%s class=%s area=%s year=%s sort=%s",
+                siteId, page.headers.size(), rule.getFirstHeader(),
+                brief(firstOf(rule.getClass_url())), brief(firstOf(rule.getArea_url())),
+                brief(firstOf(rule.getYear_url())), brief(firstOf(rule.getSort_url())));
+    }
+
+    /** 一个维度的整行 chip：名字段与地址段按 {@code &} 一一对应，缺的段留空地址。 */
+    private void addHeaderChips(List<ArticleList> out, String dim, String names, String urls) {
+        if (TextUtils.isEmpty(names)) return;
+        String current = firstOf(urls);
+        String[] ns = names.split("&");
+        String[] us = TextUtils.isEmpty(urls) ? new String[0] : urls.split("&");
+        for (int i = 0; i < ns.length; i++) {
+            String name = ns[i].trim();
+            if (TextUtils.isEmpty(name)) continue;
+            String link = i < us.length ? us[i].trim() : (us.length > 0 ? us[0].trim() : "");
+            ArticleList chip = new ArticleList();
+            chip.setType("header");
+            // desc 存维度名：hiker 的 onClassClick(url, urltype) 里那个 urltype 就是它
+            chip.setDesc(dim);
+            chip.setTitle(name);
+            chip.setUrl(link);
+            if (!TextUtils.isEmpty(link) && link.equals(current)) chip.setExtra("{\"selected\":true}");
+            out.add(chip);
+        }
     }
 
     /**
@@ -846,6 +1038,9 @@ public class HikerPageSession {
         put(root, "canPage", page.canPage);
         put(root, "canBack", stack.size() > 1);
         JSONArray items = new JSONArray();
+        // 分类/筛选行排在内容前面，下标取负数（-1 是第一条）：raw 的下标一点都不能动，
+        // 它同时是引擎条目表、点击定位、翻页追加的基准；负下标只表示「这是页面顶部那几行」。
+        for (int i = 0; i < page.headers.size(); i++) items.put(itemJson(page.headers.get(i), -i - 1));
         for (int i = 0; i < page.raw.size(); i++) items.put(itemJson(page.raw.get(i), i));
         put(root, "items", items);
         return root;

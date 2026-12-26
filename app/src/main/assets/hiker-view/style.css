@@ -498,6 +498,13 @@ body {
 .chip .c-red { color: #ff5c5c; }
 .chip .c-orange { color: #ffa53d; }
 
+/* 分类/筛选行里当前选中的那一项（本体是 tab_item_selected：主色底、白字）。
+   选中态由宿主按规则当前取值给（extra.selected），不靠规则自己染色。 */
+.chip.on {
+    background: var(--accent);
+    color: var(--on-fg);
+}
+
 /* 规则里常有一两条只用来占位/当锚点的空 chip（title 就是 "<b></b>"）：
  * 富文本清理后它是空的，画出来就是一个没内容的药丸，直接不占位。 */
 .chip.blank { display: none; }
@@ -987,3 +994,78 @@ html.tv-mode .rich a[href]:focus {
 
 html.tv-mode #g-title, html.tv-mode .bar-title { font-size: 17px; }
 html.tv-mode #reader .rich { font-size: 19px; line-height: 1.95; padding: 18px 6vw 12vh; }
+
+/* ---------------------------------------------------------------- 长按菜单（本体 onLongClick） */
+
+/* 与「请选择」同一套浮层语言：全屏压暗 + 一张卡片，只是项是一条一条横排的列表。 */
+#menu {
+    position: fixed;
+    inset: 0;
+    z-index: 92;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 22px;
+    background: rgba(0, 0, 0, .55);
+}
+
+.menu-box {
+    width: 100%;
+    max-width: 420px;
+    max-height: 82vh;
+    overflow-y: auto;
+    padding: 0 0 12px;
+    border-radius: 16px;
+    background: var(--card);
+    box-shadow: 0 18px 48px rgba(0, 0, 0, .4);
+}
+
+.menu-title {
+    padding: 15px;
+    font-size: 20px;
+    color: var(--fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: clip;
+}
+
+.menu-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 0 12px;
+}
+
+.menu-item {
+    height: 44px;
+    line-height: 44px;
+    padding: 0 14px;
+    border-radius: 8px;
+    background: var(--chip);
+    color: var(--chip-fg);
+    font-size: 16px;
+    text-align: left;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: clip;
+}
+
+.menu-item:focus,
+html.tv-mode .menu-item:focus {
+    outline: none;
+    background: var(--accent);
+    color: var(--on-fg);
+    box-shadow: 0 0 0 3px var(--accent);
+}
+
+/* 调试数据（长按菜单）：整段字段原样可读、可复制。 */
+.rich pre.debug {
+    margin: 0;
+    white-space: pre-wrap;
+    word-break: break-all;
+    font-family: monospace;
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--fg);
+}

@@ -46,6 +46,14 @@
         <div class="picker-grid" id="picker-grid"></div>
     </div>
 </div>
+<!-- 长按条目的菜单（本体 ArticleListFragment#onLongClick）：条目在列表里被长按后，
+     宿主给出这一条可做的动作，页面自己画一层列表式的浮层，不再走「请选择」那种网格。 -->
+<div id="menu" class="hidden">
+    <div class="menu-box">
+        <div id="menu-title" class="menu-title"></div>
+        <div id="menu-list" class="menu-list"></div>
+    </div>
+</div>
 <div id="toast"></div>
 <script src="focus.js"></script>
 <script src="render.js"></script>

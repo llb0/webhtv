@@ -179,6 +179,9 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
         web.setFocusableInTouchMode(true);
         web.setVerticalScrollBarEnabled(false);
         web.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        // 长按条目由页面自己出菜单（本体 onLongClick）：WebView 自带的「保存图片 / 打开链接」长按面板
+        // 会同时弹出来抢这一手，这里在 View 层把长按吃掉，触摸事件照样进网页。
+        web.setOnLongClickListener(v -> true);
         bridge = new HikerViewBridge(web, session, this);
         web.addJavascriptInterface(bridge, "hikerHost");
         web.setWebChromeClient(new WebChromeClient() {
@@ -260,6 +263,20 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
                 }
                 images.put(url, data);
                 imageMimes.put(url, mime);
+            }
+            // HEIC/HEIF 的封面（聚合听书这类字节图床）WebView 解不出来，不转就是一片空白。
+            // 本体用 Glide 走系统解码器，能显示；这里没有那层，只能在宿主取图这一层先转成 JPEG，
+            // 并把转好的字节进缓存——否则每滚一屏都要把同一张 HEIC 重新解一遍。
+            if (HikerImageTranscoder.looksHeif(mime, url)) {
+                byte[] jpeg = HikerImageTranscoder.toJpeg(data, url);
+                if (jpeg != null) {
+                    SpiderDebug.log(TAG, "hikerView HEIC 转 JPEG url=%s len=%d->%d", url, data.length, jpeg.length);
+                    data = jpeg;
+                    mime = "image/jpeg";
+                    images.put(url, data);
+                    // MIME 也要跟着改：留在 image/heic 上的话，下面每次命中缓存都会重新解一遍。
+                    imageMimes.put(url, mime);
+                }
             }
             WebResourceResponse response = new WebResourceResponse(
                     TextUtils.isEmpty(mime) ? mimeOf(url) : mime, null, new ByteArrayInputStream(data));

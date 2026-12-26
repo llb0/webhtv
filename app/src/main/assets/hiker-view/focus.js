@@ -329,7 +329,9 @@
 
     /** 按条目下标注入焦点：整页重绘后 DOM 全换了，得把焦点放回用户刚才那一条。 */
     api.focusByIndex = function (index) {
-        if (index === undefined || index === null || index < 0) return false;
+        // 分类/筛选行的下标是负数（宿主给的分区编号），照样能按下标找回：
+        // 电视端点了第几个分类，重绘后就该停在第几个上。
+        if (index === undefined || index === null) return false;
         var nodes = document.querySelectorAll('[data-i="' + index + '"]');
         for (var i = 0; i < nodes.length; i++) {
             if (isShown(nodes[i])) return focusTo(nodes[i]);

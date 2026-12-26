@@ -689,6 +689,30 @@
             html + '</div>';
     }
 
+    /**
+     * 分类/筛选行（col_type {@code header}，hiker 的 initHeaders + item_button_group）。
+     *
+     * <p>本体这一行是「分类：剧集 电影 综艺」那种横向可滑的 chip 行，当前取值是选中的 tab。
+     * 这里的线序照本体：一条 chip 一条条目，行宽整行（spanCount 12 / 60），左右不留白（leftRight=0）。
+     * 选中态由宿主给（条目 extra 里的 selected），前端不自己猜。
+     */
+    function renderHeaders(items) {
+        var html = items.map(function (item) {
+            var extra = extraOf(item);
+            var on = extra.selected === true || extra.selected === 'true';
+            var blank = plainText(item.title) === '' && !imageOf(item);
+            return '<div class="chip focusable' + (on ? ' on' : '') + (blank ? ' blank' : '') + '"' +
+                ' tabindex="0" role="button" data-i="' + item.__i + '">' +
+                (blank ? '' : colorize(item.title || '')) + '</div>';
+        }).join('');
+        var off = offsets('header');
+        return '<div class="item chipswrap" style="--span:' + off.span +
+            ';--ol:' + off.left + 'px;--or:' + off.right + 'px">' +
+            '<div class="chips scroll">' + html + '</div>' +
+            '<div class="chip-more focusable" tabindex="0" role="button" aria-label="更多"></div>' +
+            '</div>';
+    }
+
     function renderChips(items, kind) {
         // 选中态不自己造：海阔的规则已经用 <font color> 把选中的项染成主色，
         // 额外再套一层「选中底」会跟本体对不上，所以这里只按 title 里的颜色画。
@@ -797,6 +821,18 @@
                 }
                 i--;
                 if (btns.length) out.push(renderFlexButtons(btns));
+                continue;
+            }
+
+            if (type === 'header') {
+                var heads = [];
+                while (i < items.length && typeOf(items[i]) === 'header') {
+                    if (items[i].__i === undefined) items[i].__i = typeof items[i].index === 'number' ? items[i].index : i;
+                    heads.push(items[i]);
+                    i++;
+                }
+                i--;
+                if (heads.length) out.push(renderHeaders(heads));
                 continue;
             }
 

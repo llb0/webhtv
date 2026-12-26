@@ -184,6 +184,10 @@ public class HikerViewBridge {
                 JSONObject arg = TextUtils.isEmpty(payload) ? new JSONObject() : new JSONObject(payload);
                 return session.change(arg.optInt("index", -1), arg.optString("value", ""));
             }
+            case "menu": {
+                JSONObject arg = TextUtils.isEmpty(payload) ? new JSONObject() : new JSONObject(payload);
+                return session.menu(arg.optInt("index", -1));
+            }
             default:
                 return error("未知操作：" + method);
         }

@@ -16,7 +16,7 @@
     var pending = new Map();
     var seq = 0;
     // focusIndex 记「用户点的是第几条」：整页重绘后 DOM 全换，靠它把焦点放回原处（电视端必须）。
-    var state = {title: '', kind: 'list', canBack: false, canPage: false, tv: false, busy: false, focusIndex: -1, theme: 'dark',
+    var state = {title: '', kind: 'list', canBack: false, canPage: false, tv: false, busy: false, focusIndex: null, theme: 'dark',
         // 已渲染的条目和当前横竖屏：横竖屏一换，列数（landSpanCount）就变，整页得按新跨度重排。
         items: [], land: isLand()};
 
@@ -32,6 +32,14 @@
     var pickerGrid = document.getElementById('picker-grid');
     var pickerIndex = [];
     var toastTimer = 0;
+    // 长按菜单（本体 onLongClick）：条目、标题、动作都由宿主给，页面只负责画与分发。
+    var menuEl = document.getElementById('menu');
+    var menuList = document.getElementById('menu-list');
+    var menuTitleEl = document.getElementById('menu-title');
+    var menuData = null;
+    var menuAt = -1;
+    // 长按之后手指抬起来还会派生一次 click，不能让它顺手把条目点开。
+    var menuSuppressAt = 0;
 
     // ------------------------------------------------------------------ 与宿主通信
 
@@ -126,6 +134,99 @@
         closePicker();
         if (target === undefined || target === null || target === '') return;
         click(parseInt(target, 10), '');
+    }
+
+    // ------------------------------------------------------------------ 长按菜单
+
+    function closeMenu() {
+        if (!menuEl) return;
+        menuEl.classList.add('hidden');
+        menuList.innerHTML = '';
+        menuTitleEl.textContent = '';
+        menuData = null;
+        menuAt = -1;
+    }
+
+    function openMenu(result) {
+        if (!result) return;
+        if (result.error) {
+            toast(result.error);
+            return;
+        }
+        menuData = result;
+        menuAt = typeof result.index === 'number' ? result.index : -1;
+        menuTitleEl.textContent = result.title || '';
+        var list = result.items || [];
+        var html = '';
+        for (var i = 0; i < list.length; i++) {
+            html += '<div class="menu-item focusable" tabindex="0" role="button" data-m="' + i + '">' +
+                global.HikerRender.esc(list[i].label || '') + '</div>';
+        }
+        menuList.innerHTML = html;
+        menuEl.classList.remove('hidden');
+        menuSuppressAt = Date.now();
+        var first = menuList.querySelector('.menu-item');
+        if (first) {
+            try {
+                first.focus({preventScroll: true});
+            } catch (e) {
+            }
+        }
+    }
+
+    /** 长按一条条目：问宿主这条能做什么。宿主只读不跳，动作仍在这边选完再交回去。 */
+    function menu(index) {
+        if (state.busy) return;
+        if (isNaN(index)) return;
+        call('menu', {index: index}).then(function (result) {
+            openMenu(result);
+        }).catch(function (e) {
+            toast('菜单打开失败：' + e.message);
+        });
+    }
+
+    /** 复制到剪贴板：Android WebView 与浏览器都还认 execCommand，比宿主再开一层接口稳。 */
+    function copyText(text) {
+        if (!text) return false;
+        try {
+            var field = document.createElement('textarea');
+            field.value = text;
+            field.setAttribute('readonly', '');
+            field.style.position = 'fixed';
+            field.style.top = '-1000px';
+            field.style.opacity = '0';
+            document.body.appendChild(field);
+            field.select();
+            if (field.setSelectionRange) field.setSelectionRange(0, text.length);
+            var ok = document.execCommand('copy');
+            document.body.removeChild(field);
+            return ok;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    /** 本体菜单项 → 宿主能力。「下载资源」「批量下载」「批量投屏」宿主没有对应能力，宿主那边就不给这几项。 */
+    function performMenu(id) {
+        var data = menuData;
+        var at = menuAt;
+        closeMenu();
+        if (!data) return;
+        if (id === 'open') {
+            click(at, '');
+        } else if (id === 'home') {
+            open();
+        } else if (id === 'external') {
+            if (data.url && HOST) HOST.action('external', data.url);
+        } else if (id === 'copy') {
+            toast(copyText(data.url) ? '已复制链接' : '复制失败');
+        } else if (id === 'copy_text') {
+            toast(copyText(data.text) ? '已复制内容' : '复制失败');
+        } else if (id === 'debug') {
+            // 调试数据要能整段看、整段复制，所以走正文浮层而不是 toast。
+            openReader({name: '调试数据', text: '<pre class="debug">' +
+                global.HikerRender.esc(data.debug || (data.type + '\n' + data.url)) + '</pre>'});
+        }
     }
 
     /** 站点名只给宿主顶栏用（document.title 供网页端），页面里不再自己画一条标题。 */
@@ -255,6 +356,10 @@
      * 返回 true 让宿主这一次不要退页面栈——海阔本体里这些浮层是 Dialog，返回键先关的是它。
      */
     function backOverlay() {
+        if (menuEl && !menuEl.classList.contains('hidden')) {
+            closeMenu();
+            return true;
+        }
         if (pickerEl && !pickerEl.classList.contains('hidden')) {
             closePicker();
             return true;
@@ -494,6 +599,72 @@
     function bind() {
         // 页面里没有返回/刷新按钮：返回走系统返回键（宿主转给 back()），刷新由宿主/规则触发。
 
+        if (menuEl) {
+            menuEl.addEventListener('click', function (event) {
+                var cell = event.target.closest ? event.target.closest('[data-m]') : null;
+                if (cell) {
+                    var item = menuData && menuData.items ? menuData.items[parseInt(cell.getAttribute('data-m'), 10)] : null;
+                    if (item) performMenu(item.id);
+                    return;
+                }
+                closeMenu();
+            });
+        }
+
+        // 长按条目出菜单（本体 onLongClick）：手机上按住 500ms 不动就算，桌面浏览器没有 touch，
+        // 用鼠标按住同样时长兜底。输入框里长按是要选字，不抢那一手。
+        var pressTimer = 0;
+        var pressOrigin = null;
+        var pressIndex = -1;
+        function cancelPress() {
+            clearTimeout(pressTimer);
+            pressTimer = 0;
+            pressOrigin = null;
+            pressIndex = -1;
+        }
+        function startPress(target, x, y) {
+            if (!target || !target.closest) return;
+            if (target.closest('.inputbox')) return;
+            var el = target.closest('[data-i]');
+            if (!el) return;
+            var index = parseInt(el.getAttribute('data-i'), 10);
+            // 分类行是负下标，本体那行本来就没有长按菜单。
+            if (isNaN(index) || index < 0) return;
+            cancelPress();
+            pressOrigin = {x: x, y: y};
+            pressIndex = index;
+            pressTimer = setTimeout(function () {
+                pressTimer = 0;
+                var at = pressIndex;
+                cancelPress();
+                if (at >= 0) menu(at);
+            }, 500);
+        }
+        page.addEventListener('touchstart', function (event) {
+            if (event.touches.length !== 1) {
+                cancelPress();
+                return;
+            }
+            startPress(event.target, event.touches[0].clientX, event.touches[0].clientY);
+        }, { passive: true });
+        page.addEventListener('touchmove', function (event) {
+            if (!pressOrigin || event.touches.length !== 1) return;
+            var dx = Math.abs(event.touches[0].clientX - pressOrigin.x);
+            var dy = Math.abs(event.touches[0].clientY - pressOrigin.y);
+            if (dx > 10 || dy > 10) cancelPress();
+        }, { passive: true });
+        page.addEventListener('touchend', cancelPress, { passive: true });
+        page.addEventListener('touchcancel', cancelPress, { passive: true });
+        page.addEventListener('mousedown', function (event) {
+            startPress(event.target, event.clientX, event.clientY);
+        });
+        page.addEventListener('mousemove', function (event) {
+            if (!pressOrigin) return;
+            if (Math.abs(event.clientX - pressOrigin.x) > 10 || Math.abs(event.clientY - pressOrigin.y) > 10) cancelPress();
+        });
+        page.addEventListener('mouseup', cancelPress);
+        page.addEventListener('mouseleave', cancelPress);
+
         pickerEl.addEventListener('click', function (event) {
             var cell = event.target.closest ? event.target.closest('[data-p]') : null;
             if (cell) {
@@ -534,6 +705,8 @@
         }, { passive: true });
         page.addEventListener('click', function (event) {
             if (Date.now() - lastSwipeAt < 350) return;
+            // 长按抬起后的这一次 click 不能把条目点开：菜单刚弹出来就被点走等于白按。
+            if (Date.now() - menuSuppressAt < 600) return;
             var box = event.target.closest ? event.target.closest('.inputbox') : null;
             if (box) {
                 if (event.target.closest('.go')) submitInput(box);
@@ -631,7 +804,7 @@
         page.innerHTML = global.HikerRender.render(state.items, state.tv);
         measureChips();
         window.scrollTo(0, y);
-        if (state.tv && state.focusIndex >= 0) global.HikerFocus.focusByIndex(state.focusIndex);
+        if (state.tv && state.focusIndex !== null) global.HikerFocus.focusByIndex(state.focusIndex);
     }
 
     // ------------------------------------------------------------------ 启动
