@@ -42,6 +42,42 @@ public final class HikerImageTranscoder {
         return lower.endsWith(".heic") || lower.endsWith(".heif");
     }
 
+    /**
+     * 按字节头判断图片格式，返回对应 MIME；不是图片返回空串。
+     *
+     * <p>服务端给的 Content-Type 不能信：顺丰视频站（hzlld56）对真图回 {@code text/base64.jpg}、
+     * {@code text/plain}、{@code text/html}，按 Content-Type 拦就等于把整屏海报判成「不是图片」。
+     * 本体用 Glide 取图，Glide 也是读字节头（ImageHeaderParser）定格式，不看 Content-Type；
+     * 这里照同一套语义，按魔数定格式，MIME 只用于告诉 WebView 怎么解。
+     */
+    public static String sniffMime(byte[] data) {
+        if (data == null || data.length < 12) return "";
+        int b0 = data[0] & 0xFF;
+        int b1 = data[1] & 0xFF;
+        int b2 = data[2] & 0xFF;
+        int b3 = data[3] & 0xFF;
+        if (b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF) return "image/jpeg";
+        if (b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47) return "image/png";
+        if (b0 == 'G' && b1 == 'I' && b2 == 'F' && b3 == '8') return "image/gif";
+        if (b0 == 'B' && b1 == 'M') return "image/bmp";
+        if (b0 == 'R' && b1 == 'I' && b2 == 'F' && b3 == 'F'
+                && data[8] == 'W' && data[9] == 'E' && data[10] == 'B' && data[11] == 'P') return "image/webp";
+        // ISO BMFF：4..8 是 "ftyp"，brand 在 8..12。HEIC/HEIF 与 AVIF 都是这一族。
+        if (data[4] == 'f' && data[5] == 't' && data[6] == 'y' && data[7] == 'p') {
+            String brand = "" + (char) data[8] + (char) data[9] + (char) data[10] + (char) data[11];
+            if ("heic".equals(brand) || "heix".equals(brand) || "hevc".equals(brand)
+                    || "hevx".equals(brand) || "mif1".equals(brand) || "msf1".equals(brand)) return "image/heic";
+            if ("avif".equals(brand) || "avis".equals(brand)) return "image/avif";
+        }
+        // SVG 是文本：本体注册了 Glide 的 SVG 解码器，这类封面也得认，不然规则里的 svg 图标全空。
+        if (data[0] == '<' || (data[0] == 0xEF && b1 == 0xBB && b2 == 0xBF)) {
+            int limit = Math.min(data.length, 512);
+            String head = new String(data, 0, limit, java.nio.charset.StandardCharsets.UTF_8);
+            if (head.contains("<svg")) return "image/svg+xml";
+        }
+        return "";
+    }
+
     /** 字节是不是已经是 JPEG（SOI 0xFFD8 后面跟一段标记）。 */
     public static boolean isJpeg(byte[] data) {
         return data != null && data.length > 3

@@ -126,6 +126,21 @@ public class HikerViewHeaderSourceTest {
                 .contains("listFirstPageUrl("));
     }
 
+    @Test
+    public void nextPageFailureKeepsPagingInsteadOfLatchingOff() throws Exception {
+        String source = readSession();
+        // 下一页装载失败（网络挂了 / 脚本报错）和「已经到底」不是一回事：一次抖动就回 canPage=false，
+        // 前端把翻页一关就再也翻不动。这里要求保留翻页能力，攒够次数才关。
+        String more = methodBody(source, "public JSONObject more()");
+        assertTrue(more.contains("page.pageFails++"));
+        assertTrue(more.contains("if (page.pageFails >= MAX_NEXT_FAILS)"));
+        assertTrue(more.contains("put(retry, \"retry\", true)"));
+        assertTrue("失败的下一页不能把规则停在错误页码上", more.contains("page.rule.setPage(page.page);"));
+        String js = readAsset("app.js");
+        assertTrue(js.contains("result.retry"));
+        assertFalse("catch 里不许再把 canPage 打死", methodBody(js, "function more()").contains("state.canPage = false"));
+    }
+
     private static String readSession() throws Exception {
         return readSource(Path.of("com", "fongmi", "android", "tv", "plugin", "hiker", "HikerPageSession.java"));
     }

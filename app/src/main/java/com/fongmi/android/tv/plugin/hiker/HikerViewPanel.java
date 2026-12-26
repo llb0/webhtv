@@ -62,8 +62,10 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
 
     private static final String TAG = "hiker";
     private static final String PAGE = "file:///android_asset/hiker-view/index.html";
-    /** 并发抓图的连接上限（本体用 Glide 也是小并发）。 */
+    /** 取图并发上限（本体用 Glide 也是小并发），用信号量而不是自建线程池。 */
     private static final Semaphore IMAGE_SLOTS = new Semaphore(4);
+    /** 同一个图片站连续取不到就整站拉黑：一张超时不代表偶然，34 张全超时就是整站连不通。 */
+    private static final int HOST_FAIL_LIMIT = 2;
     private static volatile OkHttpClient http;
 
     /**
@@ -99,8 +101,10 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
             return value == null ? 0 : value.length;
         }
     };
-    /** 图片的真实 Content-Type：交给 WebView 时按它回，别拿 URL 后缀猜。 */
+    /** 图片的真实 MIME（按字节头嗅出来）：交给 WebView 时按它回，别拿 URL 后缀或服务端 Content-Type 猜。 */
     private final LruCache<String, String> imageMimes = new LruCache<String, String>(2048);
+    /** 图片站连续失败计数：命中上限后不再替它取图，直接交回 WebView，免得死站拖住整屏图片与翻页。 */
+    private final Map<String, Integer> hostFails = new java.util.concurrent.ConcurrentHashMap<>();
 
     private final Listener listener;
     private final String siteKey;
@@ -122,6 +126,10 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
 
     public HikerViewPanel(Context context, String siteKey, String api, Listener listener) {
         super(context);
+        // 必须赶在会话装载之前初始化：直接进海阔视图时，宿主原生通道的 Spider.init 还没跑过，
+        // HikerEnv 是空的，规则里 eval(getCryptoJS())、getHikerUrl() 读 assets 全部失败——
+        // 顺丰点二级目录就是这么报的「assets/aes.js 不可用」，页面直接空。
+        com.fongmi.hiker.engine.HikerEngine.init(context.getApplicationContext());
         this.listener = listener;
         this.siteKey = siteKey;
         this.api = api;
@@ -278,15 +286,20 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
             byte[] data = images.get(url);
             String mime = imageMimes.get(url);
             if (data == null) {
-                String[] type = new String[1];
-                data = fetch(url, type);
+                String[] serverType = new String[1];
+                data = fetch(url, serverType);
                 if (data == null || data.length == 0) return null;
-                mime = type[0] == null ? "" : type[0];
-                // 拿回来的不是图片就交回 WebView：宁可让它自己再发一次，也不要喂错 MIME。
-                if (!mime.startsWith("image/")) {
-                    SpiderDebug.log(TAG, "hikerView 图片拦截跳过非图片 mime=%s url=%s", mime, url);
+                // 按字节头定格式，不看服务端 Content-Type：顺丰视频站对真图回 text/base64.jpg、
+                // text/plain，按 Content-Type 判就把整屏海报当成「不是图片」全丢回 WebView，
+                // 而 WebView 用同一份响应也解不出来，于是整页空白。本体 Glide 就是读字节头定格式的。
+                String sniffed = HikerImageTranscoder.sniffMime(data);
+                if (sniffed.isEmpty()) {
+                    // 真的是非图片（登录页/错误页 HTML）：交回 WebView 再试一次，别喂错 MIME。
+                    SpiderDebug.log(TAG, "hikerView 图片拦截跳过非图片数据 serverType=%s len=%d url=%s",
+                            serverType[0], data.length, url);
                     return null;
                 }
+                mime = sniffed;
                 images.put(url, data);
                 imageMimes.put(url, mime);
             }
@@ -327,6 +340,10 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
      * @param mimeOut 出参，回填服务端给的 Content-Type（已去掉 charset 后缀、转小写）
      */
     private byte[] fetch(String url, String[] mimeOut) {
+        String host = hostOf(url);
+        // 这个站的图已经证明连不通：不再替它取，立刻交回 WebView。
+        // 顺丰那类 34 张图同属一个死站，不拉黑就是 34 次 12s 排队，整屏图与翻页全被它拖住。
+        if (hostFails.getOrDefault(host, 0) >= HOST_FAIL_LIMIT) return null;
         Request request = imageRequest(url);
         // 一屏 30+ 张图同时各开一条连接，移动网络下等于自己把连接配额用光（顺丰那次 34 张
         // 全部 connect timeout）。本体用 Glide，天然按小并发排队；这里同样限个上限。
@@ -340,7 +357,8 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
             // 对齐本体 OkGo 的 setRetryCount(1)：失败重试一次。移动网络上偶发握手失败，
             // 一次就放弃的代价是整屏空白。
             Throwable last = null;
-            for (int attempt = 0; attempt < 2; attempt++) {
+            boolean deadHost = false;
+            for (int attempt = 0; attempt < 2 && !deadHost; attempt++) {
                 try (Response response = http().newCall(request).execute()) {
                     if (mimeOut != null && mimeOut.length > 0) {
                         String type = response.header("Content-Type", "");
@@ -349,15 +367,37 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
                         mimeOut[0] = type.trim().toLowerCase();
                     }
                     ResponseBody body = response.body();
-                    return body == null ? null : body.bytes();
+                    byte[] bytes = body == null ? null : body.bytes();
+                    if (bytes != null && bytes.length > 0) hostFails.remove(host);
+                    return bytes;
                 } catch (Throwable e) {
                     last = e;
+                    // 连都连不上（connect/read 超时）说明是整站连不通，不是单张图的问题：
+                    // 重试只会让后面排队的图再等一轮，直接把该站拉黑，剩下的全交回 WebView。
+                    if (e instanceof java.net.SocketTimeoutException) deadHost = true;
                 }
             }
-            SpiderDebug.log(TAG, "hikerView 图片取不到 url=%s err=%s", url, String.valueOf(last));
+            int fails;
+            if (deadHost) {
+                hostFails.put(host, HOST_FAIL_LIMIT);
+                fails = HOST_FAIL_LIMIT;
+            } else {
+                fails = hostFails.merge(host, 1, Integer::sum);
+            }
+            SpiderDebug.log(TAG, "hikerView 图片取不到 host=%s 连续失败=%d%s url=%s err=%s",
+                    host, fails, deadHost ? "（整站连不通，后续图片交回 WebView）" : "", url, String.valueOf(last));
             return null;
         } finally {
             if (acquired) IMAGE_SLOTS.release();
+        }
+    }
+
+    private static String hostOf(String url) {
+        try {
+            String host = okhttp3.HttpUrl.parse(url) == null ? "" : okhttp3.HttpUrl.parse(url).host();
+            return host == null ? "" : host;
+        } catch (Throwable e) {
+            return "";
         }
     }
 

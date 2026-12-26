@@ -106,6 +106,42 @@ public class HikerViewCardSourceTest {
         assertTrue(source.contains("http().newCall(request)"));
     }
 
+    @Test
+    public void imageFormatIsSniffedFromBytesNotContentType() throws Exception {
+        String source = readSource(Path.of("com", "fongmi", "android", "tv", "plugin", "hiker", "HikerImageTranscoder.java"));
+        String panel = readSource(Path.of("com", "fongmi", "android", "tv", "plugin", "hiker", "HikerViewPanel.java"));
+        String body = methodBody(panel, "private WebResourceResponse intercept(WebResourceRequest request)");
+        // 顺丰视频站（hzlld56）对真图回 text/base64.jpg、text/plain、text/html：
+        // 按服务端 Content-Type 判图片就等于把整屏海报判成非图片。本体 Glide 是读字节头定格式的。
+        assertTrue(body.contains("HikerImageTranscoder.sniffMime(data)"));
+        assertFalse("不许再拿服务端 Content-Type 决定要不要这张图", body.contains("!mime.startsWith(\"image/\")"));
+        String sniff = methodBody(source, "public static String sniffMime(byte[] data)");
+        assertTrue(sniff.contains("\"image/jpeg\""));
+        assertTrue(sniff.contains("\"image/png\""));
+        assertTrue(sniff.contains("\"image/webp\""));
+        assertTrue(sniff.contains("\"image/heic\""));
+    }
+
+    @Test
+    public void deadImageHostStopsStallingThePage() throws Exception {
+        String panel = readSource(Path.of("com", "fongmi", "android", "tv", "plugin", "hiker", "HikerViewPanel.java"));
+        String body = methodBody(panel, "private byte[] fetch(String url, String[] mimeOut)");
+        // 34 张图同属一个连不通的死站：不拉黑就是 34 轮超时排队，整屏海报与翻页一起被拖住。
+        assertTrue(body.contains("hostFails.getOrDefault(host, 0) >= HOST_FAIL_LIMIT"));
+        assertTrue("超时等于整站连不通，要立刻拉黑而不是再重试一轮", body.contains("deadHost = true"));
+    }
+
+    @Test
+    public void hikerEnvIsInitialisedWhenTheViewOpens() throws Exception {
+        String panel = readSource(Path.of("com", "fongmi", "android", "tv", "plugin", "hiker", "HikerViewPanel.java"));
+        int init = panel.indexOf("HikerEngine.init(context.getApplicationContext())");
+        int attach = panel.indexOf("HikerPageSession.attach(");
+        // 直接进海阔视图时原生通道的 Spider.init 还没跑过：不先初始化，规则读 assets/aes.js 就是 404，
+        // 顺丰点二级目录直接空页（日志实证 assetString app 未初始化）。
+        assertTrue(init >= 0);
+        assertTrue("初始化必须赶在会话装载之前", init < attach);
+    }
+
     private static String readSource(Path relative) throws Exception {
         Path moduleRelative = Path.of("src", "main", "java").resolve(relative);
         Path path = Files.exists(moduleRelative) ? moduleRelative : Path.of("app").resolve(moduleRelative);

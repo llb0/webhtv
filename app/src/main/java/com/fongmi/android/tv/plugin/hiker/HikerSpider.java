@@ -32,6 +32,20 @@ public class HikerSpider extends Spider {
 
     private static final String TAG = "hiker";
     private static final String PREFIX = "hiker://site/";
+    /**
+     * 图标大类卡 / 折叠开关的脚本里写了哪个变量、取什么值。
+     *
+     * <p>大类卡是 {@code putMyVar('ak_module','film')}；折叠开关（聚合大全V2 的 ➥）名字以 fold 结尾，
+     * 但它是把名字当参数传给自己的 helper（{@code putMyVar(k,v)}、实参 "sd_fold"），
+     * 所以折叠只认「脚本里出现一个以 fold 结尾的变量名字面量」，不看它出现在 putMyVar 的哪个位置。
+     *
+     * <p>两处判据都只看脚本结构（写了什么变量），不看站点名，也不看具体变量名，换一个小程序照样能认出来。
+     */
+    private static final java.util.regex.Pattern MODULE_VAR = java.util.regex.Pattern.compile(
+            "putMyVar\\(\\s*['\"]([A-Za-z0-9_$]+)['\"]\\s*,\\s*['\"]([^'\"]*)['\"]");
+    private static final java.util.regex.Pattern FOLD_VAR = java.util.regex.Pattern.compile(
+            "['\"][A-Za-z0-9_$]*[Ff]old['\"]");
+
     /** 目录条目（还有下一层列表）的 vod_id 前缀，解码后是 {n:标题,u:条目url,p:extra}。 */
     private static final String DIR_ID = "hiker://dir?";
     /** 末层条目（可播放/进详情）的 vod_id 前缀，解码后是 {n:标题,u:地址}。 */
@@ -226,8 +240,19 @@ public class HikerSpider extends Spider {
                 // 分类/筛选都从原始条目里按行切：分组靠 blank_block，组名靠行首的不可点项，
                 // 所以这里必须把未过滤的 items 交进去（控件、组名、选中项都在里面）。
                 List<ArticleList> contents = contents(items);
+                // 子类 chips 行的真实地址顺手记进 CATE_URL_CACHE（选中项地址被置空时补地址要用），
+                // 大类模式下它虽然只当筛选，这份缓存同样成立。所以这一步要在大类判断之前跑。
                 JSONArray cateClasses = cateClasses(items);
-                if (cateClasses.length() > 0) {
+                // 有图标大类卡时：大类行是分类栏（整页模块切换＝站点级），本页的子类 chips 行是它的筛选条。
+                JSONArray moduleClasses = moduleClasses(items);
+                if (moduleClasses.length() > 0) {
+                    classes = moduleClasses;
+                    filters = moduleFilters(items);
+                    mergeCachedFilters(filters);
+                    list = toVodList(rule, contents, true);
+                    SpiderDebug.log(TAG, "homeContent id=%s url=%s mode=module-classes classes=%d filters=%d items=%d cost=%dms",
+                            siteId, url, classes.length(), filters.length(), list.length(), System.currentTimeMillis() - start);
+                } else if (cateClasses.length() > 0) {
                     classes = cateClasses;
                     filters = dynFilters(items, cateClasses);
                     // 分类页里算出来的筛选（dynContent 落进缓存）也并进来：
@@ -1887,7 +1912,12 @@ public class HikerSpider extends Spider {
                         sniffUrl == null ? "" : sniffUrl.substring(0, Math.min(120, sniffUrl.length())));
                 return "";
             }
-            boolean direct = !sniffUrl.startsWith("hiker://") && com.fongmi.android.tv.utils.Sniffer.isVideoFormat(sniffUrl);
+            // 音频文件也是「直链」：Host 的 SNIFFER 正则只列了 m3u8/mp4/mp3/m4a/aac 那几种，
+            // flac/wav/ogg/opus/ape 一律不算视频，于是 .flac 被判成 parse=1 丢给 WebView 嗅探，
+            // 30 秒后什么也拿不到。音乐模块的取流地址正是这类文件（解析：kuwo 的 .flac）。
+            boolean direct = !sniffUrl.startsWith("hiker://")
+                    && (com.fongmi.android.tv.utils.Sniffer.isVideoFormat(sniffUrl)
+                    || com.fongmi.android.tv.utils.AudioUtil.isAudioUrl(sniffUrl));
             JSONObject header = playHeader();
             // JSON 播放数据自带的请求头（{"headers":{…}} / {"headers":[{…}]}）优先级最高：
             // 这是规则针对这一集专门算出来的头，缺了站点直接拒。
@@ -2626,6 +2656,13 @@ public class HikerSpider extends Spider {
                 skipped++;
                 continue;
             }
+            // 图标型「大类切换」卡（聚合大全V2 的影视/音乐/听书/短剧/直播）：脚本只写一个模块变量再
+            // refreshPage，语义是切整页模块 —— 它是导航，不是影片。留着就成了一张「分类名当海报」的大卡片。
+            if (isModuleSwitch(item)) {
+                skipped++;
+                SpiderDebug.log(TAG, "contents 略过大类切换卡 title=%s col=%s", chipName(item.getTitle()), col);
+                continue;
+            }
             // 横幅/轮播在规则里通常是一整行的单图卡（col_type=pic_1 / pic_1_card / pic_1_full / pic_1_center，
             // 海阔按 span=60 整行渲染）。宿主列表是固定比例的海报墙，塞一张整行大图就成了
             // 「比例失真的巨幅海报」；而且分类点击是重跑首页脚本、banner 每次都会重新 push，
@@ -2853,6 +2890,211 @@ public class HikerSpider extends Spider {
     private boolean isSameRow(List<ArticleList> row, List<ArticleList> other) {
         if (row == null || other == null || row.isEmpty() || other.isEmpty()) return false;
         return row.get(0) == other.get(0);
+    }
+
+    /**
+     * 图标型「大类切换」卡：col_type 是 icon*，点击是纯脚本（{@code @lazyRule=} + {@code refreshPage}），
+     * 且 URL 里没有 {@code @rule=} 的目录载荷。
+     *
+     * <p>聚合类小程序（聚合大全V2）把「影视/音乐/听书/短剧/直播」做成 5 张 icon_5 大卡，脚本只做
+     * {@code putMyVar('ak_module','film')} + {@code refreshPage} —— 语义是切整页模块（站点级），
+     * 和「站点：A/B/C」那一行同一层级，不是一部影片。顺丰那种 icon_4_card 是目录入口
+     * （URL 带 {@code @rule=js:…fypage}），不满足这里的判据，仍按目录处理。
+     */
+    private boolean isModuleSwitch(ArticleList item) {
+        if (item == null) return false;
+        String col = item.getType() == null ? "" : item.getType().trim().toLowerCase();
+        if (!col.startsWith("icon")) return false;
+        String url = item.getUrl() == null ? "" : item.getUrl().trim();
+        if (TextUtils.isEmpty(url)) return false;
+        if (!url.contains("@lazyRule=") || !url.contains("refreshPage")) return false;
+        return !url.contains("@rule=");
+    }
+
+    /**
+     * 本页的「大类行」：连续一段 icon* 切换卡（中间允许 blank_block/line 这类排版占位），至少两项。
+     *
+     * <p>只取第一段：一页里若有多段图标切换（如上排模块 + 下排频道），先出现的那段是整页模块切换，
+     * 后面的通常已经是内容区的入口。
+     */
+    private List<ArticleList> moduleRow(List<ArticleList> items) {
+        if (items == null) return null;
+        List<ArticleList> row = new ArrayList<>();
+        for (ArticleList item : items) {
+            if (item == null) continue;
+            if (isModuleSwitch(item)) {
+                row.add(item);
+                continue;
+            }
+            String col = item.getType() == null ? "" : item.getType().trim();
+            // blank_block / line 是排版占位，夹在两张图标卡之间不该把这一行切断
+            if ("blank_block".equals(col) || "line".equals(col)) continue;
+            if (row.size() >= 2) return row;
+            row.clear();
+        }
+        return row.size() >= 2 ? row : null;
+    }
+
+    /** 大类项的 type_id（与分类栏同一套编码，categoryContent 走 CATE_ID → dynContent 执行它的脚本）。 */
+    private String moduleClassId(ArticleList item) throws Exception {
+        if (item == null) return "";
+        String url = item.getUrl() == null ? "" : item.getUrl().trim();
+        String title = chipName(item.getTitle());
+        if (TextUtils.isEmpty(title) || TextUtils.isEmpty(url)) return "";
+        return CATE_ID + encode("", title, url, null, null, null);
+    }
+
+    /** 大类行 → 分类栏。 */
+    private JSONArray moduleClasses(List<ArticleList> items) throws Exception {
+        JSONArray result = new JSONArray();
+        List<ArticleList> row = moduleRow(items);
+        if (row == null) return result;
+        for (ArticleList item : row) {
+            String id = moduleClassId(item);
+            if (TextUtils.isEmpty(id)) continue;
+            JSONObject c = new JSONObject();
+            c.put("type_id", id);
+            c.put("type_name", chipName(item.getTitle()));
+            result.put(c);
+        }
+        return result;
+    }
+
+    /** 本页大类脚本里写的是哪个变量（每项都写同一个 key 才算，取不到返回空）。 */
+    private String moduleVarKey(List<ArticleList> row) {
+        if (row == null || row.isEmpty()) return "";
+        String key = null;
+        for (ArticleList item : row) {
+            java.util.regex.Matcher m = MODULE_VAR.matcher(item.getUrl() == null ? "" : item.getUrl());
+            if (!m.find()) return "";
+            String k = m.group(1);
+            if (key == null) key = k;
+            else if (!key.equals(k)) return "";
+        }
+        return key == null ? "" : key;
+    }
+
+    /** 这一项的大类脚本给 {@code key} 写的取值。 */
+    private String moduleVarValue(ArticleList item, String key) {
+        if (item == null || TextUtils.isEmpty(key)) return "";
+        java.util.regex.Matcher m = MODULE_VAR.matcher(item.getUrl() == null ? "" : item.getUrl());
+        while (m.find()) {
+            if (key.equals(m.group(1))) return m.group(2);
+        }
+        return "";
+    }
+
+    /** 标题上被标了颜色/字号样式 —— 本体用它标「当前大类」。 */
+    private boolean moduleTitleMarked(ArticleList item) {
+        String title = item == null || item.getTitle() == null ? "" : item.getTitle();
+        String lower = title.toLowerCase();
+        return lower.contains("<font") || lower.contains("color=");
+    }
+
+    /**
+     * 本页当前是哪一个大类（返回它的 type_id，认不出返回空）。
+     *
+     * <p>只靠「唯一一项被标色」太脆（不同规则说不定全给上色），所以优先读规则自己的状态变量：
+     * 大类脚本写的是同一个 key（聚合大全就是 {@code ak_module}），用 {@code getMyVar} 读当前值，
+     * 对上哪一项的取值就是哪一类。读不到再退到标色判断，两者都认不出就返回空 —— 宁可不挂筛选，
+     * 也不要把别的模块的子类挂上来（挂错了点一下就取回空页面）。
+     */
+    private String selectedModuleId(List<ArticleList> items) throws Exception {
+        List<ArticleList> row = moduleRow(items);
+        if (row == null || row.isEmpty()) return "";
+        String key = moduleVarKey(row);
+        if (!TextUtils.isEmpty(key)) {
+            String now = "";
+            try {
+                now = HikerEngine.lazyRule("js:getMyVar('" + key + "','')", "", rule());
+            } catch (Throwable e) {
+                SpiderDebug.log(TAG, "读大类变量失败 key=%s msg=%s", key, e.getMessage());
+            }
+            if (!TextUtils.isEmpty(now)) {
+                for (ArticleList item : row) {
+                    if (!now.equals(moduleVarValue(item, key))) continue;
+                    SpiderDebug.log(TAG, "首页当前大类 key=%s value=%s name=%s", key, now, chipName(item.getTitle()));
+                    return moduleClassId(item);
+                }
+                SpiderDebug.log(TAG, "首页大类变量 %s=%s 与任何一项的脚本取值都对不上，改按标色判断", key, now);
+            }
+        }
+        int marked = -1;
+        int markedCount = 0;
+        for (int i = 0; i < row.size(); i++) {
+            if (!moduleTitleMarked(row.get(i))) continue;
+            marked = i;
+            markedCount++;
+        }
+        if (markedCount == 1) {
+            SpiderDebug.log(TAG, "首页当前大类按标色认定 name=%s", chipName(row.get(marked).getTitle()));
+            return moduleClassId(row.get(marked));
+        }
+        return "";
+    }
+
+    /** 子类 chips 行整行做成一个「分类」筛选组（模块模式下它不再是分类栏）。 */
+    private JSONArray chipsGroupValues(List<ArticleList> chips) {
+        JSONArray values = new JSONArray();
+        if (chips == null) return values;
+        for (int i = 0; i < chips.size(); i++) {
+            ArticleList item = chips.get(i);
+            if (isGroupNameAt(chips, i)) continue;
+            String raw = item.getUrl() == null ? "" : item.getUrl().trim();
+            if (isFoldClick(raw) || isFilterClick(raw)) continue;
+            if (isDeadAction(item.getTitle())) continue;
+            String title = chipName(item.getTitle());
+            if (TextUtils.isEmpty(title)) continue;
+            String url = raw;
+            if (isBlankChipUrl(url)) {
+                // 当前选中那一项的地址被规则置空（UI.chip 选中态）：同名缓存里有真实脚本就补回来。
+                // 补不到也照样留在这一组里 —— 它代表「就停在这一页」，宿主点它等于重抓当前页，
+                // 把这一项丢掉会让筛选条少一个选项（首屏第一次进来时缓存还是空的，最容易踩到）。
+                String cached = CATE_URL_CACHE.get(siteId + "|" + title);
+                if (!TextUtils.isEmpty(cached)) url = cached;
+            }
+            JSONObject value = new JSONObject();
+            value.put("n", title);
+            value.put("v", url);
+            values.put(value);
+        }
+        return values;
+    }
+
+    /**
+     * 大类模式下的筛选组：本页子类 chips 行 → 一个「分类」组，再并上其它带组名的筛选行（chipFilterGroups 的产物）。
+     *
+     * <p>为什么不能直接用 chipFilterGroups：它只在「行首有组名」或「多行各带选中项」时才产出分组，
+     * 聚合大全V2 的子类行是「➥ + 精选推荐/电影/剧集/综艺/动漫」这样一整行并列 chip、没有组名，
+     * 于是 filters 恒为 0（日志 filters=0），子类在宿主里就无处可放。
+     */
+    private JSONArray moduleFilterGroups(List<ArticleList> items) throws Exception {
+        JSONArray groups = chipFilterGroups(items);
+        JSONArray chips = chipsGroupValues(pickClassRow(items));
+        if (chips.length() == 0) return groups;
+        for (int i = 0; i < groups.length(); i++) {
+            if ("分类".equals(groups.optJSONObject(i) == null ? "" : groups.optJSONObject(i).optString("name"))) return groups;
+        }
+        JSONObject group = new JSONObject();
+        group.put("key", FILTER_KEY + "分类");
+        group.put("name", "分类");
+        group.put("value", chips);
+        groups.put(group);
+        return groups;
+    }
+
+    /** 大类模式首页的筛选：本页渲染的是哪一类，就只给那一类挂（脚本里的状态属于它自己）。 */
+    private JSONObject moduleFilters(List<ArticleList> items) throws Exception {
+        JSONObject root = new JSONObject();
+        JSONArray groups = moduleFilterGroups(items);
+        if (groups.length() == 0) return root;
+        String tid = selectedModuleId(items);
+        if (TextUtils.isEmpty(tid)) {
+            SpiderDebug.log(TAG, "首页认不出当前是哪个大类，子类筛选先不挂（进分类页时再由该分类带回） key=%s", siteId);
+            return root;
+        }
+        root.put(tid, groups);
+        return root;
     }
 
     private JSONArray cateClasses(List<ArticleList> items) throws Exception {
@@ -3357,7 +3599,12 @@ public class HikerSpider extends Spider {
 
     /** 折叠/展开按钮：脚本里操作的是 {@code MY_RULE.group}，与分类无关。 */
     private boolean isFoldClick(String url) {
-        return !TextUtils.isEmpty(url) && url.contains("MY_RULE.group");
+        if (TextUtils.isEmpty(url)) return false;
+        if (url.contains("MY_RULE.group")) return true;
+        // 脚本自己管的折叠开关：聚合大全V2 的 ➥ 是 putMyVar('sd_fold','0'/'1') + refreshPage，
+        // 只切「筛选行显不显示」，既不换分类也不带筛选值。以前只认 MY_RULE.group，它就被收进了分类栏
+        // （日志 homeContent classes=6，而真分类只有 5 个），点了没反应。
+        return FOLD_VAR.matcher(url).find();
     }
 
     private String filterTypeOf(String url) {
@@ -4096,7 +4343,11 @@ public class HikerSpider extends Spider {
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "dynContent 记录分类地址失败 err=%s", e.toString());
         }
-        JSONArray groups = chipFilterGroups(items);
+        // 大类模式下（聚合大全V2 这类），子类 chips 行是这一类的筛选条而不是分类栏：
+        // 走 moduleFilterGroups 才能把它变成一个「分类」组带回去，否则进大类后筛选条永远是空的
+        // （chipFilterGroups 只认「行首有组名」或「多行各带选中项」，一整行并列且无组名的 chips 认不出来）。
+        boolean moduleMode = moduleRow(items) != null;
+        JSONArray groups = moduleMode ? moduleFilterGroups(items) : chipFilterGroups(items);
         // 有的站把筛选行放在「展开」后面：默认收起时页面只 push 一个「展开」chip，
         // 点了它（脚本置位后 refreshPage）才把类型/地区/年份/排序几行 push 出来。
         // 海阔本体里这一步是用户手点的，宿主原生列表没有地方放这个按钮，
@@ -4105,7 +4356,8 @@ public class HikerSpider extends Spider {
             List<ArticleList> expanded = expandFilterArea(rule, url, items);
             if (expanded != null) {
                 items = expanded;
-                groups = chipFilterGroups(items);
+                moduleMode = moduleRow(items) != null;
+                groups = moduleMode ? moduleFilterGroups(items) : chipFilterGroups(items);
             }
         }
         JSONArray list = toVodList(rule, contents(items), true);

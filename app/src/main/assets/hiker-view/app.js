@@ -331,10 +331,15 @@
         setBusy(true, '正在加载下一页…');
         call('more').then(function (result) {
             setBusy(false);
+            // 宿主说这次没取到（网络/脚本错误），不是「到底了」：留着翻页能力，下次滑动再试。
+            if (result && result.retry) {
+                toast('下一页没加载出来，稍后再试');
+                return;
+            }
             renderState(result, true);
         }).catch(function () {
             setBusy(false);
-            state.canPage = false;
+            toast('下一页没加载出来，稍后再试');
         });
     }
 

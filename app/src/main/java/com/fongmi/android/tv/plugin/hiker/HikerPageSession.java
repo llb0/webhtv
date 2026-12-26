@@ -39,6 +39,8 @@ public class HikerPageSession {
     private static final int MAX_REDIRECTS = 4;
     /** 单次「下一页」最多接受多少条，防止规则忽略页码时把内存吃满。 */
     private static final int MAX_PAGES = 200;
+    /** 同一页的「下一页」连续装载失败多少次才真的关掉翻页（一次抖动不该把整页锁死）。 */
+    private static final int MAX_NEXT_FAILS = 3;
 
     /** 一层页面：列表（含分类/推荐）或详情；详情层点条目就是播放。 */
     /** 四个筛选维度，顺序就是本体 initHeaders 的 class → area → year → sort。 */
@@ -52,6 +54,8 @@ public class HikerPageSession {
         String url;
         int page = 1;
         boolean canPage;
+        /** 下一页连续装载失败的次数：网络抖一下就永久翻不动是 bug，攒够上限才真的关掉翻页。 */
+        int pageFails;
         /** 这一层是搜索结果页：取数走 search 通道（MY_TYPE=search、关键词进 MY_KEYWORD）。 */
         boolean search;
         /** 这一层「这一部片」在宿主里的 vod_id：进详情时按原生列表同一算法算好，播放/历史都用它。 */
@@ -265,7 +269,26 @@ public class HikerPageSession {
         next.url = url;
         next.page = pageNo;
         inheritHeaders(page, next);
-        if (!load(next, false)) return json("canPage", false);
+        if (!load(next, false)) {
+            // 装载失败（请求挂了、脚本报错）跟「已经到底」是两件事：以前这里直接回 canPage=false，
+            // 前端把翻页一关就再也翻不动，用户只能退出重进。这里保留翻页，把这次失败记次数，
+            // 连续 MAX_NEXT_FAILS 次才真的关。规则对象的页取值要回滚，别让失败的下一页留在规则上。
+            page.rule.setPage(page.page);
+            applyHeaders(page, page.rule);
+            page.pageFails++;
+            if (page.pageFails >= MAX_NEXT_FAILS) {
+                page.canPage = false;
+                SpiderDebug.log(TAG, "hikerView more 下一页连续装载失败 %d 次，停止翻页 site=%s page=%d",
+                        page.pageFails, siteId, pageNo);
+                return json("canPage", false);
+            }
+            SpiderDebug.log(TAG, "hikerView more 下一页装载失败（第 %d 次，保留翻页可重试）site=%s page=%d url=%s",
+                    page.pageFails, siteId, pageNo, brief(url));
+            JSONObject retry = json("canPage", true);
+            put(retry, "retry", true);
+            return retry;
+        }
+        page.pageFails = 0;
         // 规则不认页码时，第 N 页和上一页完全一样：比对内容签名，一样就不再追加（对齐 hiker 的 dataStr 比较）。
         String signature = signatureOf(next.raw);
         if (page.signatures.contains(signature)) {
