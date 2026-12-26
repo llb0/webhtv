@@ -3034,7 +3034,7 @@ public class HikerSpider extends Spider {
     }
 
     /** 子类 chips 行整行做成一个「分类」筛选组（模块模式下它不再是分类栏）。 */
-    private JSONArray chipsGroupValues(List<ArticleList> chips) {
+    private JSONArray chipsGroupValues(List<ArticleList> chips) throws Exception {
         JSONArray values = new JSONArray();
         if (chips == null) return values;
         for (int i = 0; i < chips.size(); i++) {
