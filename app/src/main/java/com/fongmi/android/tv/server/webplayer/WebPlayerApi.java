@@ -1658,7 +1658,7 @@ public class WebPlayerApi implements Process {
                 if (jpeg != null) {
                     SpiderDebug.log(TAG, "hikerPic HEIC 转 JPEG url=%s len=%d->%d", shortUrl(target), source.length, jpeg.length);
                     upstream.close();
-                    Response response = NanoHTTPD.newFixedLengthResponse(status(Response.Status.OK),
+                    Response response = NanoHTTPD.newFixedLengthResponse(status(200),
                             "image/jpeg", new java.io.ByteArrayInputStream(jpeg), jpeg.length);
                     response.addHeader("Cache-Control", "max-age=86400");
                     return response;
