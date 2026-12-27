@@ -38,7 +38,7 @@ public class HikerSpiderModuleClassSourceTest {
         assertTrue(moduleSwitch.contains("refreshPage"));
         assertTrue(moduleSwitch.contains("!url.contains(\"@rule=\")"));
         // 大类行 → 分类栏：homeContent 先认大类，再退回原来的 chips 分类
-        String home = methodBody(source, "public String homeContent(boolean filter)");
+        String home = methodBody(source, "public String homeContent(boolean filter, HashMap<String, String> extend)");
         assertTrue(home.contains("mode=module-classes"));
         // 大类分支要压在原 chips 分类分支之前（cateClasses 先跑只是为了顺手记下标 chip 的真实地址）
         assertTrue(home.indexOf("if (moduleClasses.length() > 0)") < home.indexOf("} else if (cateClasses.length() > 0)"));
@@ -48,6 +48,9 @@ public class HikerSpiderModuleClassSourceTest {
         assertTrue(groups.contains("chipsGroupValues(pickClassRow(items))"));
         assertTrue(groups.contains("FILTER_KEY + \""));
         String dyn = methodBody(source, "private String dynContent(ArticleListRule rule, String payload, int page, HashMap<String, String> extend)");
+        // 首页与分类页共用同一份筛选执行入口（applyDynChips），不再各写一份两趟逻辑
+        assertTrue(home.contains("applyDynChips(rule, rule, extend,"));
+        assertTrue(dyn.contains("applyDynChips(rule, rule, extend,"));
         assertTrue(dyn.contains("moduleRow(items) != null"));
         assertTrue(dyn.contains("moduleFilterGroups(items)"));
     }

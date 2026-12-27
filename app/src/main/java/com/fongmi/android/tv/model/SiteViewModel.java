@@ -119,11 +119,32 @@ public class SiteViewModel extends ViewModel {
 
 
     interface HomeLoader {
+
         Result load(Site site) throws Exception;
+
+        /**
+         * 带二级筛选状态的首页取数。
+         *
+         * <p>只有海阔源用得上（首页形态的子类 chip 要回放到首页脚本上）；其它站点原样忽略，
+         * 所以默认实现直接退回 {@link #load(Site)}，不为它们加任何分支。
+         */
+        default Result load(Site site, HashMap<String, String> extend) throws Exception {
+            return load(site);
+        }
     }
 
     public SiteViewModel() {
-        this(App::post, SiteApi::homeContent, Notify::show);
+        this(App::post, new HomeLoader() {
+            @Override
+            public Result load(Site site) throws Exception {
+                return SiteApi.homeContent(site);
+            }
+
+            @Override
+            public Result load(Site site, HashMap<String, String> extend) throws Exception {
+                return SiteApi.homeContentWithFilter(site, extend);
+            }
+        }, Notify::show);
     }
 
     SiteViewModel(Executor callbackExecutor, HomeLoader homeLoader, Consumer<String> errorNotifier) {
@@ -204,8 +225,16 @@ public class SiteViewModel extends ViewModel {
     }
 
     public void homeContent() {
+        homeContent(null);
+    }
+
+    /**
+     * 首页取数 + 二级筛选状态：海阔首页的「分类/热门/评书/榜单/我的」选中项要跟着首页脚本一起跑，
+     * 不带这份 extend 就等于「筛选条上有选项、点了一点反应没有」。
+     */
+    public void homeContent(HashMap<String, String> extend) {
         loadingHome = true;
-        loadHomeContent(VodConfig.get().getHome(), false);
+        loadHomeContent(VodConfig.get().getHome(), false, extend);
     }
 
     public void refreshHomeContent(Site site) {
@@ -213,13 +242,17 @@ public class SiteViewModel extends ViewModel {
     }
 
     private void loadHomeContent(Site site, boolean notifyCategories) {
+        loadHomeContent(site, notifyCategories, null);
+    }
+
+    private void loadHomeContent(Site site, boolean notifyCategories, HashMap<String, String> extend) {
         if (cleared) return;
         AtomicInteger taskId = Objects.requireNonNull(taskIds.get(TaskType.RESULT));
         int currentId = taskId.incrementAndGet();
         ListenableFuture<?> old = futures.get(TaskType.RESULT);
         if (old != null) old.cancel(true);
         String siteKey = site == null ? "" : site.getKey();
-        FluentFuture<Result> future = FluentFuture.from(Task.executor().submit(() -> homeLoader.load(site)))
+        FluentFuture<Result> future = FluentFuture.from(Task.executor().submit(() -> homeLoader.load(site, extend)))
                 .withTimeout(Constant.timeoutOf(siteKey), TimeUnit.MILLISECONDS, Task.scheduler());
         futures.put(TaskType.RESULT, future);
         future.addCallback(Task.callback(

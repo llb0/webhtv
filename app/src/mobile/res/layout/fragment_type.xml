@@ -5,21 +5,55 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent">
 
-    <com.fongmi.android.tv.ui.custom.ProgressLayout
-        android:id="@+id/progressLayout"
+    <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="match_parent">
+        android:layout_height="match_parent"
+        android:orientation="vertical">
 
-        <com.fongmi.android.tv.ui.custom.CustomRecyclerView
-            android:id="@+id/recycler"
+        <!--
+            二级筛选条：海阔源首页/分类页里那些「只是标签」的子类行（分类/热门/评书/榜单/我的、
+            推荐榜/完结榜/真人榜）。它们以前跟海报一起排在列表里，没有封面又占位，往下翻两下就被挤出屏幕。
+            这里固定在列表上方、不随列表滚动，点一下就在原页面切换（与海阔本体一致）。
+            内容由 TypeFragment 按响应里的「分类」筛选组填，没有这一组时整条隐藏。
+        -->
+        <HorizontalScrollView
+            android:id="@+id/filterStrip"
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:clipChildren="false"
-            android:clipToPadding="false"
+            android:layout_height="wrap_content"
             android:paddingStart="8dp"
+            android:paddingTop="4dp"
             android:paddingEnd="8dp"
-            android:paddingBottom="8dp"
-            tools:listitem="@layout/adapter_vod_rect" />
+            android:paddingBottom="2dp"
+            android:scrollbars="none"
+            android:visibility="gone">
 
-    </com.fongmi.android.tv.ui.custom.ProgressLayout>
+            <LinearLayout
+                android:id="@+id/filterStripRow"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal" />
+
+        </HorizontalScrollView>
+
+        <com.fongmi.android.tv.ui.custom.ProgressLayout
+            android:id="@+id/progressLayout"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <com.fongmi.android.tv.ui.custom.CustomRecyclerView
+                android:id="@+id/recycler"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clipChildren="false"
+                android:clipToPadding="false"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:paddingBottom="8dp"
+                tools:listitem="@layout/adapter_vod_rect" />
+
+        </com.fongmi.android.tv.ui.custom.ProgressLayout>
+
+    </LinearLayout>
+
 </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>

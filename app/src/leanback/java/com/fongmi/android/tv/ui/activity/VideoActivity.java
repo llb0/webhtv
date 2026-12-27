@@ -12810,6 +12810,24 @@ private void showAudioPlaylistSwitchSheet() {
             item.setBackground(audioSheetItemBackground(selected));
             root.addView(item, audioSheetTopParams(i == 0 ? 8 : 0, 50));
         }
+        // 音频站点里每档音质就是一条线路，直接在这个「切换」弹层里一起切；只有一条线路时不显示这一段。
+        // 歌单与线路是两回事：名字撞了也各自照原样列一份，不按名字去重。
+        List<Flag> lines = audioLineFlags();
+        if (lines.size() > 1) {
+            root.addView(createAudioSheetTitle(getString(R.string.player_audio_flag)), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ResUtil.dp2px(32)));
+            Flag current = getFlag();
+            for (int i = 0; i < lines.size(); i++) {
+                Flag line = lines.get(i);
+                boolean on = current != null && TextUtils.equals(current.getFlag(), line.getFlag());
+                TextView lineItem = createAudioSheetItem((on ? "✓ " : "") + line.getFlag(), () -> {
+                    dialog.dismiss();
+                    switchAudioFlag(line);
+                });
+                lineItem.setTextColor(on ? SHEET_TEXT_PRIMARY : SHEET_TEXT_SECONDARY);
+                lineItem.setBackground(audioSheetItemBackground(on));
+                root.addView(lineItem, audioSheetTopParams(i == 0 ? 8 : 0, 50));
+            }
+        }
         dialog.setContentView(root);
         showCompactPlaybackSheet(dialog);
     }
@@ -13015,6 +13033,57 @@ private void onAudioMore() {
         root.addView(createKaraokeActionGrid(dialog, true, items.toArray(new String[0]), actions.toArray(new Runnable[0]), 3), karaokeActionGridParams(10));
         dialog.setContentView(root);
         showCompactPlaybackSheet(dialog);
+    }
+
+    /** 当前影片可供切换的线路（音频站点里就是音质档位）。 */
+    private List<Flag> audioLineFlags() {
+        List<Flag> lines = new ArrayList<>();
+        if (mVod == null || mVod.getFlags() == null) return lines;
+        for (Flag flag : mVod.getFlags()) {
+            if (flag == null || TextUtils.isEmpty(flag.getFlag())) continue;
+            if (flag.getEpisodes().isEmpty()) continue;
+            lines.add(flag);
+        }
+        return lines;
+    }
+
+    /** 音频面板里换线路：保持当前这一集，按集名在新线路里找同名集，找不到就从第一集起播。 */
+    private void switchAudioFlag(Flag target) {
+        if (target == null) return;
+        Flag current = getFlag();
+        if (current != null && TextUtils.equals(current.getFlag(), target.getFlag())) return;
+        String keepName = "";
+        if (current != null) {
+            for (Episode episode : current.getEpisodes()) {
+                if (episode != null && episode.isSelected()) {
+                    keepName = Objects.toString(episode.getName(), "");
+                    break;
+                }
+            }
+        }
+        Flag resolved = target;
+        if (mFlagAdapter != null && !mFlagAdapter.isEmpty()) {
+            for (Flag item : mFlagAdapter.getItems()) {
+                if (item != null && TextUtils.equals(item.getFlag(), target.getFlag())) {
+                    resolved = item;
+                    break;
+                }
+            }
+            mFlagAdapter.setSelected(resolved);
+        }
+        setHistoryFlag(resolved);
+        setEpisodeAdapter(resolved.getEpisodes());
+        Episode pick = TextUtils.isEmpty(keepName) ? null : resolved.findByName(keepName);
+        if (pick == null || TextUtils.isEmpty(pick.getUrl())) {
+            List<Episode> items = resolved.getEpisodes();
+            pick = items.isEmpty() ? null : items.get(0);
+        }
+        if (pick == null) {
+            Notify.show(getString(R.string.player_audio_playlist_empty));
+            return;
+        }
+        if (SpiderDebug.isEnabled()) SpiderDebug.log("playback", "音频面板切线路 name=%s 集数=%d", resolved.getFlag(), resolved.getEpisodes().size());
+        onItemClick(pick);
     }
 
 private void addAudioMoreItem(List<String> items, List<Runnable> actions, String label, Runnable action) {

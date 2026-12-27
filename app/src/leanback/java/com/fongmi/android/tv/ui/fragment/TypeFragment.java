@@ -52,6 +52,10 @@ import java.util.List;
 
 public class TypeFragment extends BaseFragment implements CustomScroller.Callback, VodPresenter.OnClickListener, SwipeRefreshLayout.OnRefreshListener {
 
+    /** 子类/榜档次 filter 组名：海阔源里「只是标签」的那一行（分类/热门/评书/榜单/我的、推荐榜/…）。 */
+    private static final String SUB_CLASS_GROUP = "分类";
+
+    /** 当前分类的筛选项（键是筛选组 key，值是选中项的 v）：顶部固定条与行内筛选行共用这一份。 */
     private HashMap<String, String> mExtends;
     private FragmentTypeBinding mBinding;
     private ArrayObjectAdapter mAdapter;
@@ -197,6 +201,14 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
         checkFilter();
         mScroller.reset();
         if ("home".equals(getTypeId())) {
+            // 首页形态（聚合听书的 番茄畅听 那一页）选了子类（分类/热门/评书/榜单/我的）：
+            // 缓存里那份是没带选中的默认页，必须带着选中态真取一次；没选就照旧用缓存，不多发请求。
+            if (!mExtends.isEmpty()) {
+                mAdapter.removeItems(0, mAdapter.size());
+                mBinding.progressLayout.showProgress();
+                mViewModel.homeContent(new HashMap<>(mExtends));
+                return;
+            }
             Result result = new Result();
             result.setList(HomeActivity.sRecommendCache);
             setAdapter(result);
@@ -216,6 +228,8 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
         mBinding.progressLayout.showContent(first & flag, size);
         mBinding.swipeLayout.setRefreshing(false);
         mScroller.endLoading(result);
+        // 只在第一页重建固定条：翻页回来的响应可能不带筛选组，跟着重建会把已经显示的条抹掉。
+        if (first) refreshFilterStrip(result);
         applyFiltersFromResult(result);
         if (size > 0) {
             addVideo(result);
@@ -225,7 +239,24 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
             Vod pending = HomeActivity.sPendingVideo;
             HomeActivity.sPendingVideo = null;
             mBinding.recycler.post(() -> onItemClick(pending));
+            return;
         }
+        openDetailIfAsked(result);
+    }
+
+    /**
+     * 规则这一页其实已经是详情（目录层直接给出了剧集/线路）时，响应里带 {@code open_detail}：
+     * 收到就直接按这条卡进详情，不把一张「共 N 集」的卡留在列表里等用户点。
+     * {@code Result.getOpenDetail()} 读一次即清空，重复观察不会反复弹详情。
+     */
+    private void openDetailIfAsked(Result result) {
+        String openDetail = result == null ? null : result.getOpenDetail();
+        if (openDetail == null || openDetail.isEmpty()) return;
+        if (result.getList().isEmpty()) return;
+        Vod vod = result.getList().get(0);
+        com.github.catvod.crawler.SpiderDebug.log("hiker", "原生列表收到详情形态，直接进详情 name=%s id=%s",
+                vod.getName(), openDetail.length() > 64 ? openDetail.substring(0, 64) : openDetail);
+        mBinding.recycler.post(() -> onItemClick(vod));
     }
 
     private void addVideo(Result result) {
@@ -286,6 +317,78 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
         mAdapter.addAll(mAdapter.size(), rows);
     }
 
+    /**
+     * 行内筛选行要显示的分组：去掉「分类」那一组。
+     *
+     * <p>「分类」（海阔源里的子类：分类/热门/评书/榜单/我的、推荐榜/完结榜/真人榜）固定在这一页顶上
+     * {@code filterStrip}，同一组再进列表就是「同一个东西两处出现」，点哪边都别扭。
+     */
+    private List<Filter> rowFilters() {
+        List<Filter> out = new ArrayList<>();
+        for (Filter filter : mFilters) {
+            if (filter != null && !SUB_CLASS_GROUP.equals(filter.getName())) out.add(filter);
+        }
+        return out;
+    }
+
+    /**
+     * 顶部固定的二级筛选条：只放「分类」这一组（本页的子类/榜档）。
+     *
+     * <p>这些条目本来只是标签，规则没给封面；以前它们排在海报墙里，既是一张张无图大卡，
+     * 往下翻两下又被挤出屏幕。海阔本体里它们固定在这一页顶上，点一下原地重算本页。
+     *
+     * <p>数据只有一个来源：响应里的筛选组（与行内筛选行同一份），这里不另判「哪一行是标签」。
+     */
+    private void refreshFilterStrip(Result result) {
+        // 首页不加二级筛选条（首页那层只有第一屏、没有页码通路）：子类组仍照旧下发，切换走「筛选」入口。
+        if (isHome()) {
+            mBinding.filterStrip.setVisibility(View.GONE);
+            mBinding.filterStrip.setAdapter(null);
+            return;
+        }
+        Filter group = pickSubClassGroup(result);
+        if (group == null) {
+            mBinding.filterStrip.setVisibility(View.GONE);
+            mBinding.filterStrip.setAdapter(null);
+            return;
+        }
+        // 没有名字的选项（空占位）不画：条上出现一枚点不动的空白 chip 比没有更糟。
+        List<Value> values = new ArrayList<>();
+        for (Value value : group.getValue()) if (value != null && !value.getN().isEmpty()) values.add(value);
+        if (values.isEmpty()) {
+            mBinding.filterStrip.setVisibility(View.GONE);
+            mBinding.filterStrip.setAdapter(null);
+            return;
+        }
+        String key = group.getKey();
+        if (mExtends.containsKey(key)) group.setSelected(mExtends.get(key));
+        FilterPresenter presenter = new FilterPresenter(key);
+        ArrayObjectAdapter strip = new ArrayObjectAdapter(presenter);
+        presenter.setOnClickListener((clickKey, item) -> setClick(strip, clickKey, item));
+        strip.setItems(values, null);
+        mBinding.filterStrip.setAdapter(new ItemBridgeAdapter(strip));
+        mBinding.filterStrip.setVisibility(View.VISIBLE);
+    }
+
+    /**
+     * 响应里这一页的「分类」组；没有就返回 null（这一页没有子类标签）。
+     *
+     * <p>只按本页 tid 取，不放宽：三种会下挂筛选的页面（{@code categoryContent}、{@code DIR_ID}、
+     * {@code CATE_ID}）都是以这一页自己的 type_id 为键，取不到就是这一页没有。
+     */
+    private Filter pickSubClassGroup(Result result) {
+        if (result == null || result.getFilters() == null) return null;
+        return findSubClass(result.getFilters().get(getTypeId()));
+    }
+
+    private Filter findSubClass(List<Filter> groups) {
+        if (groups == null) return null;
+        for (Filter group : groups) {
+            if (group != null && SUB_CLASS_GROUP.equals(group.getName())) return group;
+        }
+        return null;
+    }
+
     private ListRow getRow(Filter filter) {
         FilterPresenter presenter = new FilterPresenter(filter.getKey());
         ArrayObjectAdapter adapter = new ArrayObjectAdapter(presenter);
@@ -296,17 +399,17 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
 
     private void showFilter() {
         List<ListRow> rows = new ArrayList<>();
-        for (Filter filter : mFilters) rows.add(getRow(filter));
+        for (Filter filter : rowFilters()) rows.add(getRow(filter));
         mBinding.recycler.postDelayed(() -> mBinding.recycler.scrollToPosition(0), 48);
         mAdapter.addAll(0, rows);
     }
 
     private void hideFilter() {
-        mAdapter.removeItems(0, mFilters.size());
+        mAdapter.removeItems(0, rowFilters().size());
     }
 
     public void toggleFilter(boolean visible) {
-        if (mFilters.isEmpty()) return;
+        if (rowFilters().isEmpty()) return;
         this.filterVisible = visible;
         if (visible) showFilter();
         else hideFilter();
@@ -314,7 +417,7 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
 
     private void checkFilter() {
         int adapterSize = mAdapter.size();
-        int filterSize = filterVisible ? mFilters.size() : 0;
+        int filterSize = filterVisible ? rowFilters().size() : 0;
         if (adapterSize > filterSize) mAdapter.removeItems(filterSize, mAdapter.size() - filterSize);
         if (adapterSize == 0) mBinding.progressLayout.showProgress();
         else mBinding.swipeLayout.setRefreshing(true);
@@ -376,6 +479,8 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
 
     @Override
     public boolean onLoadMore(String page) {
+        // 首页那层没有页码通路（也没有二级筛选条），不能再拿 "home" 当分类去走分类页取数。
+        if ("home".equals(getTypeId())) return false;
         getVideo(getTypeId(), page);
         return true;
     }

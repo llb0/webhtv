@@ -3092,6 +3092,8 @@
 
 <string name="player_audio_more">More</string>
 
+<string name="player_audio_flag">Lines</string>
+
 <string name="player_audio_background">Background</string>
 
 <string name="player_audio_background_decorated_on">Details on</string>

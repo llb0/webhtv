@@ -2760,6 +2760,8 @@
 
 <string name="player_audio_more">更多</string>
 
+<string name="player_audio_flag">線路</string>
+
 <string name="player_audio_background">背景</string>
 
 <string name="player_audio_background_decorated_on">裝飾已開</string>

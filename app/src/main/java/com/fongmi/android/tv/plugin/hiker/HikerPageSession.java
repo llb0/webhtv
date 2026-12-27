@@ -1122,7 +1122,10 @@ public class HikerPageSession {
         java.util.List<ArticleList> chipRow = HikerSpider.firstStateChipRow(page.raw);
         if (chipRow != null) {
             java.util.List<ArticleList> contentItems = new java.util.ArrayList<>();
-            for (ArticleList item : page.raw) if (!HikerSpider.isStateChipOf(item)) contentItems.add(item);
+            for (ArticleList item : page.raw) {
+                if (HikerSpider.isStateChipOf(item) || HikerSpider.belongsTo(chipRow, item)) continue;
+                contentItems.add(item);
+            }
             java.util.List<com.fongmi.hiker.engine.PlayListParser.Line> chipLines =
                     HikerSpider.stateChipLines(chipRow, contentItems);
             if (!chipLines.isEmpty()) {
@@ -1135,7 +1138,7 @@ public class HikerPageSession {
                         chipLines.size(), HikerSpider.stripHtml(selected == null ? "" : selected.getTitle()),
                         chipLines.get(0).episodes.size());
                 return queueResult(page, scoped, episode, pic, playUrl, header, parse,
-                        chipLines.get(0).episodes.size());
+                        chipLines.get(0).episodes.size(), content);
             }
         }
         // 线路名取这一集上面最近的分组标题（「▶ 云播资源 [共 10 集]」→「云播资源」）。
@@ -1149,7 +1152,7 @@ public class HikerPageSession {
         } else {
             HikerSpider.putPendingDetail(page.vodId, page.title, pic, episodes);
         }
-        return queueResult(page, episodeUrl, episode, pic, playUrl, header, parse, episodes.length());
+        return queueResult(page, episodeUrl, episode, pic, playUrl, header, parse, episodes.length(), content);
     }
 
     /**
@@ -1157,8 +1160,12 @@ public class HikerPageSession {
      * 线路作用域地址），播放页才能按它定位到这一集。
      */
     private JSONObject queueResult(Page page, String episodeUrl, String episode, String pic,
-                                   String playUrl, JSONObject header, int parse, int episodeCount) {
-        HikerSpider.putPendingPlay(HikerSpider.episodeUrlOfScoped(episodeUrl), playUrl);
+                                   String playUrl, JSONObject header, int parse, int episodeCount,
+                                   String content) {
+        // 暂存的必须是 playerContent 的完整报文（content），不是 playUrl 这个裸直链：
+        // 播放页起播时 playerContent 会把这份东西原样当返回值交出去，裸地址交回去宿主解析不出 url，
+        // 界面就只剩「播放地址加载失败」。
+        HikerSpider.putPendingPlay(HikerSpider.episodeUrlOfScoped(episodeUrl), content);
         JSONObject result = new JSONObject();
         put(result, "ok", true);
         put(result, "vod", page.vodId);

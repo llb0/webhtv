@@ -15,8 +15,10 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 海阔小程序站点 → catvod Spider 适配（main 源集，双端共用）。
@@ -93,14 +95,31 @@ public class HikerSpider extends Spider {
                     return size() > MAX_PENDING;
                 }
             });
-    /** 当前这一集已经解析好的报文：播放页起播时直接复用，别把同一集解析两遍。 */
-    private static final java.util.Map<String, String> PENDING_PLAY =
-            java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<String, String>(8, 0.75f, true) {
+    /**
+     * 当前这一集已经解析好的报文：播放页起播时直接复用，别把同一集解析两遍。
+     *
+     * <p>存进来的必须是 {@link #playerContent} 的**完整报文**（{@code {"parse":…,"url":…,"header":…}}），
+     * 不是那个裸直链：{@code playerContent} 命中暂存时是把它整个当返回值交给宿主的，裸地址交回去，
+     * 宿主解析报文失败就是「url 为空」，界面上直接报「播放地址加载失败」。
+     */
+    private static final java.util.Map<String, PendingPlay> PENDING_PLAY =
+            java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<String, PendingPlay>(8, 0.75f, true) {
                 @Override
-                protected boolean removeEldestEntry(java.util.Map.Entry<String, String> eldest) {
+                protected boolean removeEldestEntry(java.util.Map.Entry<String, PendingPlay> eldest) {
                     return size() > MAX_PENDING;
                 }
             });
+
+    /** 一次播放暂存：写入时刻 + 报文正文。时刻用来过期，和暂存剧集同一道闸门。 */
+    private static final class PendingPlay {
+        final long at;
+        final String content;
+
+        PendingPlay(long at, String content) {
+            this.at = at;
+            this.content = content;
+        }
+    }
     private static final int MAX_PENDING = 8;
     /**
      * 暂存剧集的有效期。点播后播放页取详情是立刻发生的，几秒内就消费掉了；超过这个时长还留在表里的
@@ -333,6 +352,17 @@ public class HikerSpider extends Spider {
 
     @Override
     public String homeContent(boolean filter) throws Exception {
+        return homeContent(filter, null);
+    }
+
+    /**
+     * 首页 + 二级筛选状态。
+     *
+     * <p>首页形态（规则没声明 class_name）的子类是页面里自己 push 的 chips 行，宿主把它们挂成
+     * 「分类」筛选组；选中项要真的生效，必须在这一页上执行那个 chip —— 与分类页同一个入口
+     * {@link #applyDynChips}。以前首页没有这条腿，筛选条上有选项、点了一点反应都没有。
+     */
+    public String homeContent(boolean filter, HashMap<String, String> extend) throws Exception {
         try {
             ArticleListRule rule = rule();
             if (rule == null) {
@@ -346,6 +376,8 @@ public class HikerSpider extends Spider {
             JSONObject filters = new JSONObject();
             if (TextUtils.isEmpty(rule.getClass_name())) {
                 applyEnv(rule, 0);
+                // 首页永远是第 1 页：选中项每次都按「当前状态」重放（与分类页 page<=1 一致）。
+                rule = applyDynChips(rule, rule, extend, "");
                 String url = firstPageUrl(rule);
                 long start = System.currentTimeMillis();
                 List<ArticleList> items = run(rule, url);
@@ -382,8 +414,12 @@ public class HikerSpider extends Spider {
                     JSONArray dirClasses = dirClasses(rule, contents);
                     if (dirClasses != null) {
                         classes = dirClasses;
-                        SpiderDebug.log(TAG, "homeContent id=%s url=%s mode=dir-classes classes=%d items=%d cost=%dms",
-                                siteId, url, classes.length(), items.size(), System.currentTimeMillis() - start);
+                        // 目录分类的筛选是「进这一页才 push 出来」的（子类图标行在分类页里），
+                        // 首页这一层本来没有。分类页把算出来的组记进了缓存，这里并进去，
+                        // 重进站点时这个分类的筛选条就已经在，不用再等一次分类页回来。
+                        mergeCachedFilters(filters);
+                        SpiderDebug.log(TAG, "homeContent id=%s url=%s mode=dir-classes classes=%d filters=%d items=%d cost=%dms",
+                                siteId, url, classes.length(), filters.length(), items.size(), System.currentTimeMillis() - start);
                     } else {
                         classes = singleClass(rule);
                         list = toVodList(rule, contents, true);
@@ -418,7 +454,7 @@ public class HikerSpider extends Spider {
             ArticleListRule rule = rule();
             if (rule == null) return "";
             if (tid != null && tid.startsWith(DIR_ID)) {
-                return dirContent(rule, tid.substring(DIR_ID.length()), parsePage(pg));
+                return dirContent(rule, tid.substring(DIR_ID.length()), parsePage(pg), extend);
             }
             if (tid != null && tid.startsWith(CATE_ID)) {
                 return dynContent(rule, tid.substring(CATE_ID.length()), parsePage(pg), extend);
@@ -453,6 +489,17 @@ public class HikerSpider extends Spider {
             // hiker 的 MY_PAGE：规则里写 `if (MY_PAGE === 1)` 决定首屏要不要出筛选条，页码必须带下去。
             // 页码与筛选都必须先写回 rule 再拼地址：classPageUrl 是深拷一份 rule 再去替换
             // fyclass/fyarea/…，晚于拼地址设置的话，筛选项根本进不了地址，fyAll 也就永远是分类。
+            rule.setPage(page);
+            // 筛选条上「分类/热门/评书/榜单/我的」这类本页 chip：以前这一支只认 area/year/sort，
+            // dyn: 的值被直接丢掉，于是筛选条上有选项、点下去列表一条不变。执行逻辑只有一份
+            // （applyDynChips），与目录页、动态分类页、首页共用。
+            // 顺序：先执行 chip（它可能整页换掉规则），再在**最终**那份规则上写 area/year/sort 与页码，
+            // 否则换页之后筛选项落在被丢掉的那份规则上，等于没选。
+            // 第 2 页起只重放 @rule 这一类（纯解析、无副作用）：不重放它会退回没被换过的原分类地址，
+            // 翻出来就成了另一份列表；@lazyRule 的仍只在第 1 页执行（脚本头常 clearMyVar，
+            // 重放会把页码/状态打回第一页），第 2 页起沿用同一份引擎状态把页面脚本再跑一遍。
+            rule = applyDynChips(rule, rule, extend, "", page <= 1);
+            if (page <= 1) applyEnv(rule, index);
             rule.setPage(page);
             applyFilters(rule, extend, index);
             String url = classPageUrl(rule, index, page);
@@ -657,7 +704,10 @@ public class HikerSpider extends Spider {
                             List<ArticleList> content = items;
                             if (chipRow != null) {
                                 content = new ArrayList<>();
-                                for (ArticleList item : items) if (!isStateChipOf(item)) content.add(item);
+                                for (ArticleList item : items) {
+                                    if (isStateChipOf(item) || belongsTo(chipRow, item)) continue;
+                                    content.add(item);
+                                }
                             }
                             List<PlayListParser.Line> chipLines = chipRow == null
                                     ? new ArrayList<>() : stateChipLines(chipRow, content);
@@ -810,7 +860,47 @@ public class HikerSpider extends Spider {
             List<ArticleList> row = stateChipRowAt(items, i);
             if (row != null) return row;
         }
+        return qualityTagRow(items);
+    }
+
+    /**
+     * 「当前音质：」这类档位行的兜底识别：组名就是规则自己写的「当前音质/当前画质/清晰度」，
+     * 组内每个选项只把档位写进变量（{@code putMyVar/setItem}）再 refreshPage，脚本里没有 updateItem。
+     *
+     * <p>只按组名认，不能放宽 {@link #isStateChip}：区间行（1-50/51-100…）的脚本同样是「写变量 + refreshPage」，
+     * 放宽会把整排区间也当成档位组，听书那 27 段线路就会走错分支。
+     */
+    static List<ArticleList> qualityTagRow(List<ArticleList> items) {
+        if (items == null) return null;
+        for (int i = 0; i < items.size(); i++) {
+            ArticleList tag = items.get(i);
+            String name = chipName(tag.getTitle());
+            if (TextUtils.isEmpty(name)) continue;
+            if (!(name.startsWith("当前") || name.contains("音质") || name.contains("画质") || name.contains("清晰度"))) continue;
+            String tagUrl = tag.getUrl() == null ? "" : tag.getUrl().trim();
+            if (tagUrl.contains("@lazyRule=")) continue;
+            List<ArticleList> row = new ArrayList<>();
+            for (int j = i + 1; j < items.size(); j++) {
+                ArticleList item = items.get(j);
+                String col = item == null || item.getType() == null ? "" : item.getType().trim().toLowerCase();
+                String url = item == null || item.getUrl() == null ? "" : item.getUrl().trim();
+                if (!isChipColType(col) || !url.contains("@lazyRule=")) break;
+                if (isDeadAction(item.getTitle())) continue;
+                row.add(item);
+            }
+            if (row.size() >= 2) {
+                SpiderDebug.log(TAG, "detail 档位行按组名识别 tag=%s 档位=%d", name, row.size());
+                return row;
+            }
+        }
         return null;
+    }
+
+    /** 这一页里属于档位行（或状态选择组）的条目，从内容里剔掉用。 */
+    static boolean belongsTo(List<ArticleList> row, ArticleList item) {
+        if (row == null || item == null) return false;
+        for (ArticleList chip : row) if (chip == item) return true;
+        return false;
     }
 
     static boolean isStateChipOf(ArticleList item) {
@@ -958,10 +1048,21 @@ public class HikerSpider extends Spider {
         }
     }
 
-    /** 这一集刚才已经解析过（海阔视图点击时），播放页起播直接复用。 */
+    /**
+     * 这一集刚才已经解析过（海阔视图点击时），播放页起播直接复用。
+     *
+     * <p>{@code content} 必须是 {@code playerContent} 的完整报文；只传直链一律不存，
+     * 否则播放页拿到的是一个解析不了的「报文」，结果就是空地址 + 播放地址加载失败。
+     */
     public static void putPendingPlay(String url, String content) {
         if (TextUtils.isEmpty(url) || TextUtils.isEmpty(content)) return;
-        PENDING_PLAY.put(url.trim(), content);
+        String body = content.trim();
+        if (!body.startsWith("{")) {
+            SpiderDebug.log(TAG, "暂存播放报文不是报文，忽略 len=%d 前缀=%s",
+                    body.length(), body.length() > 40 ? body.substring(0, 40) : body);
+            return;
+        }
+        PENDING_PLAY.put(url.trim(), new PendingPlay(System.currentTimeMillis(), body));
     }
 
     /**
@@ -999,8 +1100,21 @@ public class HikerSpider extends Spider {
         return at != null && System.currentTimeMillis() - at <= PENDING_ONLY_TTL_MS;
     }
 
+    /**
+     * 取走暂存报文（一次性消费）。过期的直接丢掉、返回 null，让调用方照常规解析再跑一遍：
+     * 宁可多跑一次脚本，也不能拿二十秒前解析出来的地址去起播（地址可能已经失效）。
+     */
     private static String takePendingPlay(String url) {
-        return TextUtils.isEmpty(url) ? null : PENDING_PLAY.remove(url.trim());
+        if (TextUtils.isEmpty(url)) return null;
+        PendingPlay pending = PENDING_PLAY.remove(url.trim());
+        if (pending == null) return null;
+        long age = System.currentTimeMillis() - pending.at;
+        if (pending.at <= 0 || age > PENDING_TTL_MS) {
+            SpiderDebug.log(TAG, "暂存报文已过期 age=%dms 上限=%dms，弃用改走常规解析", age, PENDING_TTL_MS);
+            return null;
+        }
+        SpiderDebug.log(TAG, "取用暂存报文 age=%dms len=%d", age, pending.content.length());
+        return pending.content;
     }
 
     /**
@@ -1240,9 +1354,17 @@ public class HikerSpider extends Spider {
         /** 点了出播放地址的普通 chip（剧集按钮）。 */
         final List<ArticleList> plain = new ArrayList<>();
 
-        /** 候选：有切换类就只枚举切换类，一条都没有才退回普通 chip（对齐改造前的行为）。 */
+        /**
+         * 候选：有切换类就只枚举切换类，一条都没有才退回普通 chip。
+         *
+         * <p>「收藏/订阅」这类动作钮也算切换类（脚本里 refreshPage 改自己的样式），但它不是线路。
+         * 详情页把收藏放在剧集行上面时，以前它会把整行剧集挤掉：那一组只剩「♡ 收藏」一个候选，
+         * 页面被当成普通目录，短剧点开就落成二级目录（海报 + 共 N 集 + 第1集…）。
+         */
         List<ArticleList> candidates() {
-            return switchers.isEmpty() ? plain : switchers;
+            List<ArticleList> live = new ArrayList<>();
+            for (ArticleList item : switchers) if (!isDeadAction(item.getTitle())) live.add(item);
+            return live.isEmpty() ? plain : live;
         }
     }
 
@@ -2115,10 +2237,16 @@ public class HikerSpider extends Spider {
             String chipUrl = chipUrlOfScoped(url);
             if (!TextUtils.isEmpty(chipUrl)) {
                 url = episodeUrlOfScoped(url);
+                // 这次重跑不是用户点了 chip，只是宿主为了还原档位变量把脚本再执行一遍：
+                // 脚本自带的 toast（规则里写的「音质：无损」这类）不能让用户每换一集就看到一次，
+                // 所以整段静默，只留日志。用户自己点 chip 的那次不受影响，提示照常弹。
+                com.fongmi.hiker.compat.HikerEnv.muteToast(true);
                 try {
                     clickRule(chipUrl, rule());
                 } catch (Throwable e) {
                     SpiderDebug.log(TAG, "线路档位脚本执行失败 err=%s", e.toString());
+                } finally {
+                    com.fongmi.hiker.compat.HikerEnv.muteToast(false);
                 }
                 SpiderDebug.log(TAG, "player 线路档位已置 flag=%s chipLen=%d", flag, chipUrl.length());
             }
@@ -2128,6 +2256,11 @@ public class HikerSpider extends Spider {
                 SpiderDebug.log(TAG, "player 原地址还原 len=%d", url.length());
             }
             String pendingPlay = takePendingPlay(url);
+            if (pendingPlay != null && !pendingPlay.trim().startsWith("{")) {
+                // 旧版本往暂存里塞过裸直链：那不是报文，交回去宿主解析不出 url。
+                SpiderDebug.log(TAG, "暂存报文不是报文，忽略 len=%d", pendingPlay.length());
+                pendingPlay = null;
+            }
             if (pendingPlay != null) {
                 // 海阔视图点这一集时已经解析过一遍（要先判断它是视频还是图集/正文），
                 // 播放页起播别再解析一次，避免同一集跑两遍脚本、发两次请求。
@@ -2150,6 +2283,9 @@ public class HikerSpider extends Spider {
                 SpiderDebug.log(TAG, "player 阅读条目没取到正文 id=%s", url.substring(0, Math.min(64, url.length())));
                 return "";
             }
+            // 地址是不是规则脚本解析出来的（@lazyRule 返回的结果）。对齐本体：
+            // 脚本给的 http(s) 就是最终取流地址，直接播，不再按扩展名判「要不要嗅探」。
+            boolean fromRule = false;
             if (url.contains("@lazyRule=")) {
                 // 用 indexOf 切，不用 split：脚本正文里也可能出现 "@lazyRule="（拼二次解析地址），
                 // split 会把它拆断，只有第一段是地址、其余全部是脚本。
@@ -2196,6 +2332,7 @@ public class HikerSpider extends Spider {
                     url = base;
                 } else {
                     url = stripMarks(resolved);
+                    fromRule = true;
                     SpiderDebug.log(TAG, "player lazyRule 解析出地址 url=%s", url);
                 }
                 // x5Play:// 是「播放包」前缀（本体 clearTag 先剥它，再由 getPlayData 解析 {urls:[…]}）。
@@ -2331,9 +2468,13 @@ public class HikerSpider extends Spider {
             // 音频文件也是「直链」：Host 的 SNIFFER 正则只列了 m3u8/mp4/mp3/m4a/aac 那几种，
             // flac/wav/ogg/opus/ape 一律不算视频，于是 .flac 被判成 parse=1 丢给 WebView 嗅探，
             // 30 秒后什么也拿不到。音乐模块的取流地址正是这类文件（解析：kuwo 的 .flac）。
+            // 脚本解析出来的 http(s) 地址就是这一集的取流地址：本体拿到它直接播，
+            // 不看扩展名。按扩展名判会把「/stream/xxx?ts=&sign=」这种没有后缀的音频/视频流
+            // 判成网页丢去嗅探，30 秒后什么也拿不到（听书、部分短剧都是这种地址）。
             boolean direct = !sniffUrl.startsWith("hiker://")
                     && (com.fongmi.android.tv.utils.Sniffer.isVideoFormat(sniffUrl)
-                    || com.fongmi.android.tv.utils.AudioUtil.isAudioUrl(sniffUrl));
+                    || com.fongmi.android.tv.utils.AudioUtil.isAudioUrl(sniffUrl)
+                    || fromRule);
             JSONObject header = playHeader();
             // JSON 播放数据自带的请求头（{"headers":{…}} / {"headers":[{…}]}）优先级最高：
             // 这是规则针对这一集专门算出来的头，缺了站点直接拒。
@@ -3038,17 +3179,26 @@ public class HikerSpider extends Spider {
         List<ArticleList> out = new ArrayList<>();
         List<ArticleList> banners = new ArrayList<>();
         if (items == null) return out;
-        // 图标子类行（分类/热门/评书/榜单/我的）已经进了筛选条，不能再当海报排进列表：
-        // 它们没有封面，排出去就是几张点不开的空卡。
-        List<ArticleList> iconRow = iconSubRow(items);
+        // 状态 chip 行（分类/热门/评书/榜单/我的、推荐榜/完结榜/真人榜）已经进了筛选条，
+        // 不能再当海报排进列表：它们没有封面，排出去就是几张点不开的空卡。
+        List<List<ArticleList>> navRows = subChipRows(items);
         int skipped = 0;
         for (ArticleList item : items) {
             if (item == null) continue;
-            if (iconRow != null && containsSame(iconRow, item)) {
+            if (inNavRow(navRows, item)) {
                 skipped++;
                 continue;
             }
             String col = item.getType() == null ? "" : item.getType();
+            // 搜索卡（icon_1_search）也是导航：点它只弹输入框，不是影片。以前只靠标题字样认，
+            // 标题是一个「？」或图标符时认不出来，就成了列表首张点不开的绿卡。
+            // 地址也认一次：海阔的搜索入口协议是 hiker://search?rule=…&s=（日志实证）。
+            String rawUrl = item.getUrl() == null ? "" : item.getUrl().trim();
+            if (rawUrl.startsWith("hiker://search")
+                    || (col.startsWith("icon") && col.contains("search"))) {
+                skipped++;
+                continue;
+            }
             // flex_button 是海阔的按钮控件（UI.flex_button），本身没有封面：分类、线路、翻页都是它。
             // 不排掉，麦田影院首页那 7 个彩色分类按钮就会当海报进海报墙（截图里那排彩色方块）。
             if ("scroll_button".equals(col) || "flex_button".equals(col)
@@ -3071,13 +3221,17 @@ public class HikerSpider extends Spider {
                 continue;
             }
             // 纯文本行（text_1/text_icon…）本来就不是海报位：规则常用它做「分区标题」，
-            // 形如 “电影·热门 ➜”，点它是换分类/展开首页（@lazyRule= 里带 refreshPage）。
+            // 形如 “电影·热门 ➜” 或 “▐ 必听推荐”，地址是 hiker://empty 或者只做一次 refreshPage。
             // 宿主列表没有文本行这种形态，硬塞进去就成了「把标签当视频」的大卡片，
-            // 分区标题下面的正片反而被挤掉。这类条目当标签略过，分类走分类栏。
-            if (col.startsWith("text") && item.getUrl() != null
-                    && item.getUrl().contains("@lazyRule=") && item.getUrl().contains("refreshPage")) {
-                skipped++;
-                continue;
+            // 分区标题下面的正片反而被挤掉。判据是「文本行 + 没有封面 + 地址不是真内容」，
+            // 阅读类靠 hiker://page/text 取正文的章节行有真地址，不会被误删。
+            if (col.startsWith("text") && TextUtils.isEmpty(item.getPic())) {
+                String textUrl = item.getUrl() == null ? "" : item.getUrl().trim();
+                if (TextUtils.isEmpty(textUrl) || "hiker://empty".equals(textUrl)
+                        || (textUrl.contains("@lazyRule=") && textUrl.contains("refreshPage"))) {
+                    skipped++;
+                    continue;
+                }
             }
             // 图标型「大类切换」卡（聚合大全V2 的影视/音乐/听书/短剧/直播）：脚本只写一个模块变量再
             // refreshPage，语义是切整页模块 —— 它是导航，不是影片。留着就成了一张「分类名当海报」的大卡片。
@@ -3494,7 +3648,7 @@ public class HikerSpider extends Spider {
     private JSONArray moduleFilterGroups(List<ArticleList> items) throws Exception {
         JSONArray groups = chipFilterGroups(items);
         JSONArray chips = chipsGroupValues(pickClassRow(items));
-        if (chips.length() == 0) chips = iconRowValues(items);
+        if (chips.length() == 0) chips = subChipValues(items);
         if (chips.length() == 0) return groups;
         for (int i = 0; i < groups.length(); i++) {
             if ("分类".equals(groups.optJSONObject(i) == null ? "" : groups.optJSONObject(i).optString("name"))) return groups;
@@ -3505,6 +3659,13 @@ public class HikerSpider extends Spider {
         group.put("value", chips);
         groups.put(group);
         return groups;
+    }
+
+    /** 这一项是不是某一行的成员（行里的元素就是同一批对象，按对象同一性比）。 */
+    private static boolean inNavRow(List<List<ArticleList>> rows, ArticleList item) {
+        if (rows == null || item == null) return false;
+        for (List<ArticleList> row : rows) if (containsSame(row, item)) return true;
+        return false;
     }
 
     /** 同一个条目（按对象同一性比：条目表里的对象就是同一份，不去比标题字符串）。 */
@@ -3531,40 +3692,121 @@ public class HikerSpider extends Spider {
     }
 
     /**
-     * 找出这一页里的「图标子类行」：连续 ≥2 个 icon_* 条目，且每一项都是页面项。
+     * 找出这一页里所有的「状态 chip 行」：连续 ≥2 个 chip 条目，点下去都停在同一个基址上。
      *
-     * <p>为什么不能直接按 col_type 排掉图标行：影视/短剧的子类行是 {@code scroll_button}，
-     * 音乐的（首页/分类/榜单）和聚合听书的（分类/热门/评书/榜单/我的）都是 {@code icon_*}。
-     * 只认前者，这些子类既进不了筛选条，还会被当海报排到列表里。
-     *
-     * <p>排除两类「不该当子类」的图标行：
+     * <p>一条链路一个来源：海阔里「点一下就重算本页」的导航有两套形状（日志实证，聚合听书）：
      * <ul>
-     *   <li>大类切换行（点它是 putMyVar + refreshPage 换整个大类，属于分类栏那一层）；</li>
-     *   <li>「当前音质」这类状态选择组（它只改自己底色，是详情页的线路，不是列表的子类）。</li>
+     *   <li>分类/热门/评书/榜单/我的：{@code icon_5} + {@code hiker://empty#page=fypage#@rule=js:…}；</li>
+     *   <li>推荐榜/完结榜/真人榜：{@code scroll_button} + {@code #noLoading#@lazyRule=…putMyVar()…refreshPage()}。</li>
      * </ul>
-     * 多行同时符合时取最长的一行：站点卡片行（icon_4 的 12 个站点）本来就比其余行大。
+     * 形状不同、语义相同：点它不离开这一页，只是换本页的状态。所以不能按 col_type 只认其中一种，
+     * 否则另一种既进不了筛选条，又被当海报排进列表（截图里那几张「图标当影片」的大卡）。
+     *
+     * <p>排除的不是「哪种形状」，而是「哪一行」：
+     * <ul>
+     *   <li>大类切换行（{@link #isModuleSwitch}：icon* + 只写模块变量再 refreshPage，属于分类栏那一层）；</li>
+     *   <li>「当前音质」这类状态选择组（只改自己底色，是详情页的线路，不是列表的子类）；</li>
+     *   <li>已经当分类栏的那一行（{@code 站点}，同一行既分类又筛选，点哪边都别扭）；</li>
+     *   <li>带组名的筛选组行（组名 + 选项，由 {@link #chipFilterGroups} 按组名收）；</li>
+     *   <li>各带各的地址的卡片行（顺丰 icon_4 的 12 个站点、封面各异，那是下一层的唯一入口）。</li>
+     * </ul>
      */
-    private List<ArticleList> iconSubRow(List<ArticleList> items) {
-        if (items == null) return null;
-        List<ArticleList> best = null;
+    private List<List<ArticleList>> subChipRows(List<ArticleList> items) {
+        List<List<ArticleList>> out = new ArrayList<>();
+        if (items == null) return out;
+        List<ArticleList> classRow = pickClassRow(items);
         int i = 0;
         while (i < items.size()) {
             int j = i;
-            while (j < items.size() && isIconItem(items.get(j))) j++;
+            while (j < items.size() && isSubChipItem(items.get(j))) j++;
             if (j - i >= 2) {
                 List<ArticleList> row = new ArrayList<>(items.subList(i, j));
-                if (!isModuleRow(row) && !hasStateChip(row) && pageEntryCount(row) >= 2) {
-                    if (best == null || row.size() > best.size()) best = row;
-                }
+                if (isStateChipRow(row, classRow)) out.add(row);
             }
             i = Math.max(j, i + 1);
         }
-        return best;
+        return out;
+    }
+
+    /**
+     * 「停在本页、只换状态」的 chip 行的全部判据 —— 分类/筛选这条链路只留这一处。
+     *
+     * <p>这条链路改过很多轮：判据一旦在多处各写一份，就会有地方按行收、有地方按类型排，
+     * 同一页两个渲染通道互相打架。所以只留这一个方法，{@link #subChipRows} 用它，
+     * 原生列表顶部那条二级筛选条也只用它的产物。
+     */
+    private boolean isStateChipRow(List<ArticleList> row, List<ArticleList> classRow) {
+        return !isModuleRow(row) && !hasStateChip(row) && pageEntryCount(row) >= 2
+                && sameBaseRow(row) && !isSameRow(row, classRow) && filterTagIndex(row) < 0;
+    }
+
+    /** 状态 chip 行的一员：图标/按钮型，且点它带脚本（换页或重算本页），不是纯占位。 */
+    private static boolean isSubChipItem(ArticleList item) {
+        if (item == null) return false;
+        // 翻页按钮（下一页/加载更多/上一页）不是本页的子类：它们的地址同样停在同一个基址，
+        // 混进「分类」组，筛选条上就会出现一个「点下一页」的选项。
+        if (isPagingChip(item)) return false;
+        if (isIconItem(item)) return isPageEntry(item);
+        String col = item.getType() == null ? "" : item.getType().trim().toLowerCase();
+        if (!col.startsWith("scroll_button") && !col.startsWith("flex_button")) return false;
+        String url = item.getUrl() == null ? "" : item.getUrl().trim();
+        return url.contains("@rule=") || url.contains("@lazyRule=");
+    }
+
+    /** 翻页/加载更多的按钮（与 {@link #rememberNextPage} 同一套文案判据，另加「上一页」）。 */
+    private static boolean isPagingChip(ArticleList item) {
+        String title = chipName(item.getTitle());
+        if (TextUtils.isEmpty(title)) return false;
+        String name = title.replaceAll("[\\s›»>→]", "");
+        String lower = name.toLowerCase();
+        return name.startsWith("下一页") || name.startsWith("下页") || name.startsWith("下一頁")
+                || name.startsWith("上一页") || name.startsWith("上一頁")
+                || lower.startsWith("next") || lower.startsWith("prev")
+                || name.startsWith("加载更多") || name.startsWith("載入更多")
+                || name.startsWith("查看更多") || name.startsWith("上拉加载") || name.startsWith("点击加载")
+                || name.equals("更多") || name.equals("加载")
+                || lower.startsWith("loadmore") || lower.startsWith("load more");
     }
 
     private static boolean hasStateChip(List<ArticleList> row) {
         for (ArticleList item : row) if (isStateChipOf(item)) return true;
         return false;
+    }
+
+    /**
+     * 这一行是不是「停在同一页、只换状态」的 chip 行：每一项点下去重新渲染的都是同一个基址。
+     *
+     * <p>必须加这条，否则「子目录卡片行」会被当成子类行：icon_4 的站点卡片（顺丰的 12 个站点、
+     * 封面各异、点下去各去各的一页）和聚合听书的 分类/热门/评书/榜单/我的 一样是「一大排 icon」，
+     * 只按数量与长短去挑，最长的那行常常正是站点卡片行 —— 那行一旦被当成子类搬进筛选条，
+     * 列表里就再没有进入下一层的入口了。子类 chip 的地址去掉 {@code @rule=}/{@code @lazyRule=}
+     * 之后是同一个覆盖页（{@code hiker://empty#page=fypage#} / {@code #noLoading#}），
+     * 站点卡片各带各的地址。
+     *
+     * <p>选中项被规则置空（{@code hiker://empty}）时不参与比较：它只是当前态占位。
+     */
+    private static boolean sameBaseRow(List<ArticleList> row) {
+        String base = null;
+        int n = 0;
+        for (ArticleList item : row) {
+            String url = item.getUrl() == null ? "" : item.getUrl().trim();
+            if (isBlankChipUrl(url)) continue;
+            String b = chipBaseOf(url);
+            if (TextUtils.isEmpty(b)) return false;
+            if (base == null) base = b;
+            else if (!base.equals(b)) return false;
+            n++;
+        }
+        return n >= 2;
+    }
+
+    /** chip 地址去掉点击脚本后的那部分（{@code base@rule=…} / {@code base@lazyRule=…}）。 */
+    private static String chipBaseOf(String url) {
+        if (TextUtils.isEmpty(url)) return "";
+        int at = url.indexOf("@rule=");
+        if (at < 0) at = url.indexOf("@lazyRule=");
+        if (at < 0) return "";
+        return url.substring(0, at);
     }
 
     private static int pageEntryCount(List<ArticleList> row) {
@@ -3573,19 +3815,41 @@ public class HikerSpider extends Spider {
         return n;
     }
 
-    /** 大类切换行：行内每一项点下去都是 refreshPage 重刷（不是换页）。 */
-    private static boolean isModuleRow(List<ArticleList> row) {
+    /**
+     * 大类切换行：行内每一项都是 {@link #isModuleSwitch}。
+     *
+     * <p>不能写成「每项都含 refreshPage」：子类 chip 正常就是 {@code putMyVar + refreshPage} 重算本页，
+     * 那样判会把「推荐榜/完结榜/真人榜」这种本页档位行误判成大类行，子类又回不到筛选条。
+     */
+    private boolean isModuleRow(List<ArticleList> row) {
+        if (row == null || row.isEmpty()) return false;
         for (ArticleList item : row) {
-            String url = item.getUrl() == null ? "" : item.getUrl();
-            if (!url.contains("refreshPage")) return false;
+            if (!isModuleSwitch(item)) return false;
         }
         return true;
     }
 
-    /** 图标子类行 → 「分类」筛选组的取值（复用 chip 组的清洗逻辑：去组名、去折叠/展开口、空地址回填缓存）。 */
-    private JSONArray iconRowValues(List<ArticleList> items) throws Exception {
-        List<ArticleList> row = iconSubRow(items);
-        return row == null ? new JSONArray() : chipsGroupValues(row);
+    /**
+     * 状态 chip 行 → 「分类」筛选组的取值。
+     *
+     * <p>一行是导航（分类/热门/评书/榜单/我的），另一行是这一页的榜单档位（推荐榜/完结榜/真人榜），
+     * 点哪一项都是「本页按新状态重算」，所以并成一组：分开挂宿主筛选条只有一行，第二行就没地方摆了。
+     * 清洗复用 {@link #chipsGroupValues}：去组名、去折叠/展开口、空地址回填缓存。
+     */
+    private JSONArray subChipValues(List<ArticleList> items) throws Exception {
+        JSONArray values = new JSONArray();
+        Set<String> seen = new HashSet<>();
+        for (List<ArticleList> row : subChipRows(items)) {
+            JSONArray chips = chipsGroupValues(row);
+            for (int i = 0; i < chips.length(); i++) {
+                JSONObject chip = chips.optJSONObject(i);
+                if (chip == null) continue;
+                String key = chip.optString("n") + "|" + chip.optString("v");
+                if (!seen.add(key)) continue;
+                values.put(chip);
+            }
+        }
+        return values;
     }
 
     /** 大类模式首页的筛选：本页渲染的是哪一类，就只给那一类挂（脚本里的状态属于它自己）。 */
@@ -3638,19 +3902,21 @@ public class HikerSpider extends Spider {
     }
 
     /**
-     * 筛选控件 → 宿主筛选条。
+     * 这一页有没有「真筛选」组（类型/地区/年份/排序…）。
      *
-     * <p>海阔里筛选有两种写法，都要认：
-     * <ol>
-     *   <li>TVBox 味的老写法：点击参数是 {@code json:{type,value}}（分类项是 {@code json:"分类地址"}），
-     *       效果是写 {@code dt_<type>} 后重算当前页；</li>
-     *   <li>脚本自己管的写法（河豚这类）：一行 {@code scroll_button} 当分组名（筛选/类型/地区/年份/排序），
-     *       后面跟一串选项 chip，每个 chip 的 {@code @lazyRule} 只做一件事——把整份状态 JSON
-     *       （{@code {"type":"全部","area":"内地","year":"全部","sort":"最新"}}）写进自己的变量再 refreshPage。</li>
-     * </ol>
-     * 两种都按「分组名 + 选项（选项值就是它自己的点击脚本）」交给宿主：选中后先跑脚本、再重抓这一页，
-     * 等价于在海阔里点这一下，宿主不需要知道规则内部用的是哪个变量。
+     * <p>只有「分类」一组（子类状态 chip 行挂出来的那组）时不算：那只是本页的子类开关，
+     * 真正的筛选行不少站点要手点「展开」才 push 出来，不能因为已经有子类组就不去点了。
      */
+    private static boolean hasRealFilterGroup(JSONArray groups) {
+        if (groups == null) return false;
+        for (int i = 0; i < groups.length(); i++) {
+            JSONObject group = groups.optJSONObject(i);
+            if (group == null) continue;
+            if (!"分类".equals(group.optString("name"))) return true;
+        }
+        return false;
+    }
+
     private JSONObject dynFilters(List<ArticleList> items, JSONArray cateClasses) throws Exception {
         JSONObject root = new JSONObject();
         JSONArray filters = chipFilterGroups(items);
@@ -3767,7 +4033,20 @@ public class HikerSpider extends Spider {
         return t.length() <= max ? t : t.substring(0, max) + "…";
     }
 
-    /** 条目里能认出来的筛选分组（两种写法合并）。 */
+    /**
+     * 筛选控件 → 宿主筛选条（两种写法合并）。
+     *
+     * <p>海阔里筛选有两种写法，都要认：
+     * <ol>
+     *   <li>TVBox 味的老写法：点击参数是 {@code json:{type,value}}（分类项是 {@code json:"分类地址"}），
+     *       效果是写 {@code dt_<type>} 后重算当前页；</li>
+     *   <li>脚本自己管的写法（河豚这类）：一行 {@code scroll_button} 当分组名（筛选/类型/地区/年份/排序），
+     *       后面跟一串选项 chip，每个 chip 的 {@code @lazyRule} 只做一件事——把整份状态 JSON
+     *       （{@code {"type":"全部","area":"内地","year":"全部","sort":"最新"}}）写进自己的变量再 refreshPage。</li>
+     * </ol>
+     * 两种都按「分组名 + 选项（选项值就是它自己的点击脚本）」交给宿主：选中后先跑脚本、再重抓这一页，
+     * 等价于在海阔里点这一下，宿主不需要知道规则内部用的是哪个变量。
+     */
     private JSONArray chipFilterGroups(List<ArticleList> items) throws Exception {
         java.util.LinkedHashMap<String, JSONArray> groups = new java.util.LinkedHashMap<>();
         if (items == null) return new JSONArray();
@@ -3854,6 +4133,17 @@ public class HikerSpider extends Spider {
                     values.put(value);
                 }
                 if (values.length() > 0) groups.put("分类", values);
+            }
+        }
+        // ④ 没有组名的「状态 chip 行」（聚合听书：分类/热门/评书/榜单/我的、推荐榜/完结榜/真人榜）：
+        //    它们没有组名可认，②③ 都收不到；但点哪一项都是「本页按新状态重算」，等价于筛选。
+        //    不挂成筛选，这一页的子类在宿主原生列表里就既没了入口、又被当海报（老问题）。
+        //    已有同名组（② 的组名或 ③ 的「分类」）时不重复挂。
+        if (!groups.containsKey("分类")) {
+            JSONArray chips = subChipValues(items);
+            if (chips.length() > 0) {
+                groups.put("分类", chips);
+                SpiderDebug.log(TAG, "筛选 状态 chip 行 → 分类组 选项=%d（本页子类/榜单档位）", chips.length());
             }
         }
         JSONArray filters = new JSONArray();
@@ -4662,7 +4952,104 @@ public class HikerSpider extends Spider {
      * 这里按 hiker 的两条路径还原出「下一层」的规则，然后照常跑一次列表：
      * ① {@code hiker://page/xx} → PageParser.getNextPage；② 带 {@code @rule=} 的 → clickItem 的拆分逻辑。
      */
-    private String dirContent(ArticleListRule parent, String payload, int page) throws Exception {
+    /**
+     * 目录页筛选条上的选择 → 这一页该按哪个规则/状态取。
+     *
+     * <p>目录页的筛选组来自本页自己的子类行，选项值就是那一项条目的地址，海阔里点它有两种语义：
+     * <ul>
+     *   <li>{@code @lazyRule=}：脚本写自己的变量后 {@code refreshPage}，页面按新状态重算，
+     *       地址还是同一页 —— 直接执行脚本、原样跑这一页；</li>
+     *   <li>{@code @rule=}：脚本返回「点这一下要去的那一页」（听书的分类/热门/评书就是
+     *       {@code hiker://empty#page=fypage#} 这种由规则自己渲染的空页）—— 按它重建一条规则，
+     *       这一页的内容改由它取。</li>
+     * </ul>
+     * 以前目录页根本不读 extend（{@code categoryContent} 的 DIR 分支直接把 extend 丢了），
+     * 筛选条即使挂出来，点了也只是把同一页再取一遍，看着像没反应。
+     */
+    /**
+     * 宿主筛选条上「本页 chip」选项的执行 —— 分类/筛选这条链路**只有这一份实现**。
+     *
+     * <p>海阔里点一下 chip 只有两种语义，都落在这里：
+     * <ul>
+     *   <li>{@code @lazyRule}：写本页状态（putMyVar）再 refreshPage，重算同一页；</li>
+     *   <li>{@code @rule}：脚本自己渲染出一页（聚合听书的 分类/热门/评书/榜单/我的 就是
+     *       {@code hiker://empty#page=fypage#@rule=js:…}）。</li>
+     * </ul>
+     * 两趟顺序固定：先本页状态、后换页。反过来先换页时，被换出来的那一页会拿旧页的 state
+     * 再叠一次点击，容易自相矛盾。
+     *
+     * <p>此前这套两趟逻辑在三处各写了一份（目录页 {@code applyDirFilter}、动态分类页
+     * {@code dynContent}），普通分类页和首页根本没有——于是「筛选条上有选项，点了一点反应都没有」：
+     * 选项挂上了，执行这一步缺了两条腿。这里收成一份，四个入口（首页/普通分类页/目录页/动态分类页）
+     * 都调它，谁都不会再漏。
+     *
+     * @param rule  当前这一页的规则（本页 chip 相对它执行）
+     * @param base  换页 chip 相对哪份规则渲染（目录页传它上一层的规则，其余传 rule 自己）
+     * @param params 目录页带下来的参数串，其余传空串
+     * @return 执行完这些 chip 之后该用哪份规则取页面
+     */
+    private ArticleListRule applyDynChips(ArticleListRule rule, ArticleListRule base,
+                                          HashMap<String, String> extend, String params) {
+        return applyDynChips(rule, base, extend, params, true);
+    }
+
+    /**
+     * 执行 chip，翻页时按 {@code replayClick} 区分两类。
+     *
+     * <p>翻页（第 2 页起）只重放 {@code @rule} 那一类：它由 {@code ruleFromItem} 纯解析出「选中的那份页面」，
+     * 不产生副作用；不重放它会退回到没被换过的原页地址，翻出来的就不是同一份列表了——分类页、目录页、
+     * 动态分类页以前都缺这一下，表现为「选了子类，第二页回到默认列表」。
+     * {@code @lazyRule} 那一类是「写变量后重算本页」，脚本头常是 clearMyVar，重放会把状态与页码打回第一页，
+     * 所以只允许在第 1 页执行（与 {@link #dynContent} 的既有做法一致）。
+     */
+    private ArticleListRule applyDynChips(ArticleListRule rule, ArticleListRule base,
+                                          HashMap<String, String> extend, String params, boolean replayClick) {
+        if (rule == null || extend == null || extend.isEmpty()) return rule;
+        java.util.Map<String, String> lazy = new java.util.LinkedHashMap<>();
+        java.util.Map<String, String> pages = new java.util.LinkedHashMap<>();
+        for (java.util.Map.Entry<String, String> entry : extend.entrySet()) {
+            String key = entry.getKey();
+            if (key == null || !key.startsWith(FILTER_KEY)) continue;
+            String chip = entry.getValue() == null ? "" : entry.getValue().trim();
+            if (TextUtils.isEmpty(chip)) continue;
+            if (chip.contains("@lazyRule=")) lazy.put(key, chip);
+            else if (chip.contains("@rule=")) pages.put(key, chip);
+            // 既不是本页 chip 也不是换页脚本（TVBox 味的 json:{type,value} 那种）：
+            // 它们本来就到不了页面，这里只留一条证据，不硬塞。
+            else SpiderDebug.log(TAG, "filter key=%s 没有可执行的脚本，未执行 chip=%s", key, briefUrl(chip));
+        }
+        ArticleListRule out = rule;
+        for (java.util.Map.Entry<String, String> entry : lazy.entrySet()) {
+            if (!replayClick) {
+                // 翻页：本页重算的那一类只在第 1 页执行过，状态留在引擎里，这里不能再点一次。
+                SpiderDebug.log(TAG, "filter key=%s 翻页不重放本页 chip value=%s", entry.getKey(), briefUrl(entry.getValue()));
+                continue;
+            }
+            clickRule(entry.getValue(), out);
+            // 传进来的到底是哪一项：只打组名看不出「点年份=2025 却按全部去取」这种错位，
+            // 宿主筛这一条链路上唯一能自证的就是这份脚本载荷。
+            SpiderDebug.log(TAG, "filter key=%s value=%s（本页重算）", entry.getKey(), briefUrl(entry.getValue()));
+        }
+        for (java.util.Map.Entry<String, String> entry : pages.entrySet()) {
+            ArticleListRule sub = com.fongmi.hiker.engine.HikerEngine.ruleFromItem(base == null ? out : base, entry.getValue(), params == null ? "" : params);
+            if (sub == null) {
+                SpiderDebug.log(TAG, "filter key=%s 认不出 @rule 脚本，按本页重算 chip=%s", entry.getKey(), briefUrl(entry.getValue()));
+                continue;
+            }
+            out = sub;
+            SpiderDebug.log(TAG, "filter key=%s 换到脚本渲染的那一页 page=%s", entry.getKey(), briefUrl(sub.getUrl()));
+        }
+        return out;
+    }
+
+    /** 目录页的筛选执行：本页 chip 相对目录页那一层规则，换页 chip 相对它上一层规则。 */
+    private ArticleListRule applyDirFilter(ArticleListRule parent, ArticleListRule next,
+                                           HashMap<String, String> extend, String params, boolean replayClick) {
+        if (extend == null || extend.isEmpty()) return next;
+        return applyDynChips(next, parent, extend, params, replayClick);
+    }
+
+    private String dirContent(ArticleListRule parent, String payload, int page, HashMap<String, String> extend) throws Exception {
         JSONObject data = decode(payload);
         if (data == null) return "";
         String url = data.optString("u");
@@ -4690,10 +5077,18 @@ public class HikerSpider extends Spider {
             SpiderDebug.log(TAG, "dirContent no-page url=%s", url);
             return "";
         }
+        // 宿主带着筛选条上的选择回到这一页时，先按海阔语义把这一下「点」执行掉：
+        // @lazyRule 的 chip 是写变量后重算本页，@rule 的 chip 是开一层由它自己渲染的新页
+        // （听书的 分类/热门/评书/榜单/我的 就是后者）。
+        // 第 2 页起只重放 @rule：翻页要接着选中那份页面往下取，退回原目录项地址就成了另一份列表；
+        // @lazyRule 的不重放（脚本头常把状态重置成首页）。
+        ArticleListRule filtered = applyDirFilter(parent, next, extend, params, page <= 1);
+        if (filtered != null) next = filtered;
+        // 「有没有下一页」要按换过之后的最终地址判：@rule chip 那份页面通常带 fypage，
+        // 原目录项地址未必带，先按旧地址判会把选中项之后的翻页直接挡死。
+        // 对齐 hiker onLoadMore：最终地址里没有 fypage 就没有下一页（期刊目录这类页面服务端只有一页）。
         if (page > 1 && !canPage(next.getUrl())) {
-            // 对齐 hiker onLoadMore：地址里没有 fypage 就没有下一页。期刊目录这类页面
-            // 服务端只有一页，硬翻只会把第一页内容再拿一遍（用户看到的就是「翻页全是第一页」）。
-            SpiderDebug.log(TAG, "dirContent 规则地址里没有 fypage，没有下一页 url=%s page=%d", url, page);
+            SpiderDebug.log(TAG, "dirContent 最终地址里没有 fypage，没有下一页 url=%s page=%d", url, page);
             return "";
         }
         // hiker 的 FilmListActivity 是先出第一页、往下滚再取下一页：这里把宿主要的那一页
@@ -4709,6 +5104,7 @@ public class HikerSpider extends Spider {
         // 直接返回一条可点的阅读条目，点开由详情给「阅读」线路、播放时取正文。
         String article = isReadRule(next) ? articleText(items) : "";
         JSONArray list;
+        JSONObject dirFilters = new JSONObject();
         if (!TextUtils.isEmpty(article)) {
             String title = articleTitle(items);
             if (TextUtils.isEmpty(title)) title = data.optString("n");
@@ -4729,12 +5125,15 @@ public class HikerSpider extends Spider {
             // 宿主会把那张卡当「这一页的第 2 条」追加到同一个列表里。
             String asDetail = isReadRule(next) || page > 1 ? "" : detailShapeOf(next, usable, pageUrl, data);
             if (!TextUtils.isEmpty(asDetail)) return asDetail;
-            list = toVodList(next, usable, false);
             // 这一页自己的子类图标行（分类/热门/评书/榜单/我的）做成「分类」筛选组，
-            // 记到这个目录分类的 tid 名下：目录页的响应里带 filters 宿主没有消费方
-            // （SiteApi 只在进站点时按首页 Result 装配类型筛选），所以只能走
-            // FILTER_WARM_CACHE ——首页再次装配时并进来，这个分类进去就有筛选条。
-            cacheDirSubFilters(data.optString("n"), url, params, items);
+            // 随本页响应一起交给宿主（TypeFragment 会把它挂成筛选条），同时记进缓存供首页再装配一次；
+            // 做成筛选后就不能再当海报排进列表，否则就是几张没有封面、点了没反应的空卡。
+            dirFilters = isReadRule(next) ? new JSONObject() : dirSubFilters(data.optString("n"), url, params, items);
+            // 列表只排内容条目：这一页的子类图标行（分类/热门/评书/榜单/我的）、分区标题行
+            // （「▐ 必听推荐」这种 text_1）、搜索输入框、按钮控件都不是海报，跟首页/分类页同一套过滤。
+            // 以前目录页把原始条目整份当海报排出去，页面上就先是几张「图标当海报」的空卡，
+            // 后面才轮到正片。
+            list = toVodList(next, isReadRule(next) ? usable : contents(usable), false);
         }
         SpiderDebug.log(TAG, "dirContent id=%s url=%s items=%d cost=%dms", siteId, url, list.length(), System.currentTimeMillis() - start);
         if (list.length() > 0 && page > 1 && sameAsLastPage(siteId + "|dir|" + url + "|" + params, list)) {
@@ -4758,6 +5157,7 @@ public class HikerSpider extends Spider {
         root.put("limit", list.length());
         root.put("total", list.length());
         root.put("list", list);
+        if (dirFilters.length() > 0) root.put("filters", dirFilters);
         return root.toString();
     }
 
@@ -4894,31 +5294,35 @@ public class HikerSpider extends Spider {
     private static final java.util.Map<String, Long> LAST_FETCH_AT = new java.util.concurrent.ConcurrentHashMap<>();
 
     /**
-     * 目录页的子类图标行 → 「分类」筛选组，按该目录分类的 tid 记进筛选缓存。
+     * 目录页的子类图标行（分类/热门/评书/榜单/我的…）→ 「分类」筛选组，按该目录分类的 tid 记名。
      *
-     * <p>为什么不在本次响应里直接给：宿主 {@code Result.filters} 是「分类 id → 筛选组」，
-     * 由 {@code SiteApi.setTypes} 在**首页**装配进每个 Class；分类页（categoryContent）的响应里
-     * 即使带 filters 也没有消费方（全仓没有第二处读它）。所以目录页只能把筛选组写进
-     * {@code FILTER_WARM_CACHE}，等这个站点的首页再装配一次时并进去。
+     * <p>两件事一起做：<b>本次响应里就带上</b>（宿主 {@code TypeFragment.applyFiltersFromResult}
+     * 会读 {@code categoryContent} 响应里的 {@code filters[当前tid]}，进分类页第一页回来时把筛选条刷出来），
+     * 同时写进 {@code FILTER_WARM_CACHE}，供这个站点的首页再装配一次时并进类型筛选。
+     *
+     * <p>以前只写缓存不随响应返回，表现就是「进这个分类永远没有筛选条」——首页那一次装配发生在这条
+     * 筛选组被算出来之前，下次进站才会并进去，等于第一次和之后每一次都不生效。
      */
-    private void cacheDirSubFilters(String name, String url, String params, List<ArticleList> items) {
+    private JSONObject dirSubFilters(String name, String url, String params, List<ArticleList> items) {
+        JSONObject filters = new JSONObject();
         try {
-            JSONArray chips = iconRowValues(items);
-            if (chips.length() == 0) return;
+            JSONArray chips = subChipValues(items);
+            if (chips.length() == 0) return filters;
             JSONObject group = new JSONObject();
             group.put("key", FILTER_KEY + "分类");
             group.put("name", "分类");
             group.put("value", chips);
-            JSONObject filters = new JSONObject();
             // tid 必须和 dirClasses 给目录条目算的完全一致（encode(DIR_ID, 名, 地址, extra)），
-            // 差一个字段宿主点开时就是另一个分类，缓存永远对不上。
+            // 差一个字段宿主点开时就是另一个分类，筛选条永远对不上这一页。
             String tid = encode(DIR_ID, name, url, params, null, null);
-            if (TextUtils.isEmpty(tid)) return;
+            if (TextUtils.isEmpty(tid)) return filters;
             filters.put(tid, new JSONArray().put(group));
             cacheFilters(filters);
-            SpiderDebug.log(TAG, "dirContent 子类图标行 → 筛选组 选项=%d tid=%s（下次进站生效）", chips.length(), briefUrl(tid));
+            SpiderDebug.log(TAG, "dirContent 子类图标行 → 筛选组 选项=%d tid=%s（随本页响应附带）", chips.length(), briefUrl(tid));
+            return filters;
         } catch (Throwable e) {
-            SpiderDebug.log(TAG, "dirContent 子类筛选缓存失败 err=%s", e.toString());
+            SpiderDebug.log(TAG, "dirContent 子类筛选失败 err=%s", e.toString());
+            return filters;
         }
     }
 
@@ -5016,21 +5420,12 @@ public class HikerSpider extends Spider {
         // 翻页时重新点一次分类会把变量清回 …/vod/show/id/1.html，抓回的必然是第 1 页，
         // 接着被判「与上一页相同」到底，表现就是「翻不动」和「翻页内容重复」。
         // 海阔本体翻页同样不重放点击，只按当前状态把页面脚本再跑一遍。
-        if (page <= 1) {
-            if (!homeClick) clickRule(clickUrl, rule);
-            if (extend != null) {
-                for (java.util.Map.Entry<String, String> entry : extend.entrySet()) {
-                    String key = entry.getKey();
-                    if (key == null || !key.startsWith(FILTER_KEY)) continue;
-                    clickRule(entry.getValue(), rule);
-                    // 传进来的到底是哪一项：只打组名看不出「点年份=2025 却按全部去取」这种错位，
-                    // 宿主筛这一条链路上唯一能自证的就是这份脚本载荷。
-                    SpiderDebug.log(TAG, "dynContent filter key=%s value=%s", key, briefUrl(entry.getValue()));
-                }
-            }
-        } else {
-            SpiderDebug.log(TAG, "dynContent 翻页不重放分类/筛选点击 key=%s|%s page=%d", siteId, clickName, page);
-        }
+        if (!homeClick && page <= 1) clickRule(clickUrl, rule);
+        if (page > 1) SpiderDebug.log(TAG, "dynContent 翻页不重放分类点击 key=%s|%s page=%d", siteId, clickName, page);
+        // 筛选的执行只有一份实现（applyDynChips），四类页面共用，别在这里再写一遍。
+        // 第 2 页起仍要重放 @rule 那一类：它代表「选中项换过去的那份页面」，不重放就退回本分类地址，
+        // 翻出来的是另一份列表；@lazyRule 的仍在第 1 页执行过、状态留在引擎里，翻页不再点。
+        rule = applyDynChips(rule, rule, extend, "", page <= 1);
         String nextKey = siteId + "|" + clickName;
         if (page <= 1) {
             // 重新进这个分类等于从头再来：上一次判「到底」的结论和上一版的页签名都要清掉，
@@ -5085,7 +5480,10 @@ public class HikerSpider extends Spider {
         // 点了它（脚本置位后 refreshPage）才把类型/地区/年份/排序几行 push 出来。
         // 海阔本体里这一步是用户手点的，宿主原生列表没有地方放这个按钮，
         // 于是在「这一页没有筛选组」时替用户点一次，把筛选行取回来。
-        if (groups.length() == 0) {
+        // 谓词写「没有真筛选」而不是「一组都没有」：新一轮把「子类状态 chip 行」也挂成「分类」组之后，
+        // 这类页面一进来就有 1 组，若还按「0 组」判，就永远不会替用户点那一下展开，
+        // 类型/地区/年份/排序这些藏在「展开」后面的组也永远取不回来（河豚那类站点的老问题）。
+        if (!hasRealFilterGroup(groups)) {
             List<ArticleList> expanded = expandFilterArea(rule, url, items);
             if (expanded != null) {
                 items = expanded;

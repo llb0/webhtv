@@ -67,8 +67,27 @@ public final class HikerEnv {
         traceLog = value;
     }
 
+    /**
+     * 静默段：宿主自己重跑规则脚本时（如播放前重放「音质/画质」线路的 chip 脚本还原档位变量），
+     * 脚本里的 toast 只是给用户看的状态提示，不应跟着每集再弹一次。用计数支持嵌套。
+     */
+    private static final ThreadLocal<int[]> QUIET = ThreadLocal.withInitial(() -> new int[1]);
+
+    public static void muteToast(boolean mute) {
+        int[] depth = QUIET.get();
+        depth[0] = mute ? depth[0] + 1 : Math.max(0, depth[0] - 1);
+    }
+
+    public static boolean isToastMuted() {
+        return QUIET.get()[0] > 0;
+    }
+
     public static void toast(String msg) {
         if (TextUtils.isEmpty(msg) || app == null) return;
+        if (isToastMuted()) {
+            HikerLog.d("toast 静默（非用户触发的脚本重跑）：%s", msg);
+            return;
+        }
         MAIN.post(() -> Toast.makeText(app, msg, Toast.LENGTH_SHORT).show());
     }
 

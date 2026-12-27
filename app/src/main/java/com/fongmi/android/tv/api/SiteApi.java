@@ -223,9 +223,21 @@ public class SiteApi {
 
     @NonNull
     public static Result homeContent(@NonNull Site site) throws Exception {
+        return homeContentWithFilter(site, null);
+    }
+
+    /**
+     * 首页取数 + 二级筛选状态（海阔源的「分类/热门/评书/榜单/我的」这类子类 chip）。
+     *
+     * <p>宿主原本的 {@link #homeContent(Site)} 没有 extend 入口，海阔首页的选中项因此永远回放不到
+     * 首页脚本上（选项挂得出来、点了一点反应没有）。这里只多一条能带 extend 的入口，
+     * 其余站点原样——非海阔源根本不看这份 extend。
+     */
+    @NonNull
+    public static Result homeContentWithFilter(@NonNull Site site, HashMap<String, String> extend) throws Exception {
         long start = System.currentTimeMillis();
         try {
-            Result result = homeContentRaw(site);
+            Result result = homeContentRaw(site, extend);
             SiteHealthStore.recordHome(site, true, result.getList().size(), System.currentTimeMillis() - start, "");
             return result;
         } catch (Exception e) {
@@ -235,12 +247,16 @@ public class SiteApi {
     }
 
     @NonNull
-    private static Result homeContentRaw(@NonNull Site site) throws Exception {
+    private static Result homeContentRaw(@NonNull Site site, HashMap<String, String> extend) throws Exception {
         SiteContext.markBrowse(site);
         if (isSpider(site)) {
             Spider spider = site.recent().spider();
             boolean crash = Prefers.getBoolean("crash");
-            String home = crash ? "" : spider.homeContent(true);
+            String home;
+            if (crash) home = "";
+            else if (spider instanceof com.fongmi.android.tv.plugin.hiker.HikerSpider)
+                home = ((com.fongmi.android.tv.plugin.hiker.HikerSpider) spider).homeContent(true, extend);
+            else home = spider.homeContent(true);
             String video = crash ? "" : spider.homeVideoContent();
             Prefers.put("crash", false);
             SpiderDebug.log("home", home);
