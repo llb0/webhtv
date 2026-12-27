@@ -36,6 +36,8 @@ public final class HikerEnv {
     private static SharedPreferences prefs;
     private static UiBridge ui;
     private static boolean traceLog;
+    /** 规则脚本的 toast 是否被宿主的内部重跑静音（见 {@link #muteToast(boolean)}）。 */
+    private static volatile boolean toastMuted;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private HikerEnv() {
@@ -59,6 +61,14 @@ public final class HikerEnv {
         return prefs;
     }
 
+    /**
+     * 静音规则脚本自带的 toast。宿主内部为了还原状态而重跑脚本时（例如播放前重新点一次档位 chip）
+     * 会打开它，避免用户每换一集就看到一次脚本自己的提示；用户主动点 chip 的那一次不静音。
+     */
+    public static void muteToast(boolean value) {
+        toastMuted = value;
+    }
+
     public static boolean isTraceLog() {
         return traceLog;
     }
@@ -69,6 +79,7 @@ public final class HikerEnv {
 
     public static void toast(String msg) {
         if (TextUtils.isEmpty(msg) || app == null) return;
+        if (toastMuted) return;
         MAIN.post(() -> Toast.makeText(app, msg, Toast.LENGTH_SHORT).show());
     }
 
