@@ -95,6 +95,25 @@ public class HikerQualityLineSourceTest {
         assertTrue(queue.indexOf("firstStateChipRow") < queue.indexOf("HikerSpider.lineNameAt(page.raw, index)"));
     }
 
+    @Test
+    public void directoryDetailShapeUsesSameLineSourceAsDetailPage() throws Exception {
+        String source = readSource(SPIDER);
+        String shared = methodBody(source, "private List<PlayListParser.Line> linesOfDetailPage(ArticleListRule rule, String pageUrl, List<ArticleList> items,");
+        // 一条链路一个来源：档位组 → 分组标题 → 逐条枚举，三段顺序固定
+        int chip = shared.indexOf("firstStateChipRow(items)");
+        int grouped = shared.indexOf("groupedLines(content)");
+        int each = shared.indexOf("return detailLines(");
+        assertTrue(chip > 0 && grouped > chip && each > grouped);
+        assertTrue(shared.contains("stateChipLines(chipRow, content)"));
+        // 目录层详情形态（dirContent）与详情页（detailContent）都必须走这一个来源，
+        // 否则同一页在两处各算一遍，档位线路在一处是 4 条、在另一处被去重成 1 条
+        String shape = methodBody(source, "private String detailShapeOf(ArticleListRule rule, List<ArticleList> items, String pageUrl, JSONObject data)");
+        assertTrue(shape.contains("linesOfDetailPage(rule, pageUrl, items"));
+        assertFalse("目录层不许自己再走一遍 detailLines", shape.contains("detailLines(rule, pageUrl, items)"));
+        String detail = methodBody(source, "public String detailContent(List<String> ids)");
+        assertTrue(detail.contains("linesOfDetailPage(next, pageUrl, items"));
+    }
+
     private static String readSource(String relative) throws Exception {
         Path moduleRelative = Path.of("src", "main", "java").resolve(relative);
         Path path = Files.exists(moduleRelative) ? moduleRelative : Path.of("app").resolve(moduleRelative);

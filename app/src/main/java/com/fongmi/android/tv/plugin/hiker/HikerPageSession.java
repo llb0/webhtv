@@ -56,6 +56,14 @@ public class HikerPageSession {
         boolean canPage;
         /** 下一页连续装载失败的次数：网络抖一下就永久翻不动是 bug，攒够上限才真的关掉翻页。 */
         int pageFails;
+        /**
+         * 上一次装载是不是「出错」（请求挂了 / 脚本抛异常）。
+         *
+         * <p>与「这一页本来就空」必须分开：规则里 {@code if(MY_PAGE>1){return []}} 是常见写法，
+         * 第 2 页返回空数组是**到底**，不是失败。两者以前都走 {@code load} 返回 false，
+         * 于是「只要一页没铺满就续下一页」的前端在收尾页收到 retry，弹「下一页没加载出来，稍后再试」。
+         */
+        boolean loadError;
         /** 这一层是搜索结果页：取数走 search 通道（MY_TYPE=search、关键词进 MY_KEYWORD）。 */
         boolean search;
         /** 这一层「这一部片」在宿主里的 vod_id：进详情时按原生列表同一算法算好，播放/历史都用它。 */
@@ -270,11 +278,21 @@ public class HikerPageSession {
         next.page = pageNo;
         inheritHeaders(page, next);
         if (!load(next, false)) {
-            // 装载失败（请求挂了、脚本报错）跟「已经到底」是两件事：以前这里直接回 canPage=false，
-            // 前端把翻页一关就再也翻不动，用户只能退出重进。这里保留翻页，把这次失败记次数，
-            // 连续 MAX_NEXT_FAILS 次才真的关。规则对象的页取值要回滚，别让失败的下一页留在规则上。
+            // 规则对象的页取值先回滚，别让这一页的取值留在规则上。
             page.rule.setPage(page.page);
             applyHeaders(page, page.rule);
+            if (!next.loadError) {
+                // 脚本正常跑完、只是这一页什么都没有（规则里 `MY_PAGE>1 return []` 就是这种收尾页）：
+                // 这是「到底」，不是失败 —— 关掉翻页、安静收尾，不给用户弹重试提示。
+                page.pageFails = 0;
+                page.canPage = false;
+                SpiderDebug.log(TAG, "hikerView more 本页无内容（规则到底），停止翻页 site=%s page=%d url=%s",
+                        siteId, pageNo, brief(url));
+                return json("canPage", false);
+            }
+            // 装载失败（请求挂了、脚本报错）跟「已经到底」是两件事：以前这里直接回 canPage=false，
+            // 前端把翻页一关就再也翻不动，用户只能退出重进。这里保留翻页，把这次失败记次数，
+            // 连续 MAX_NEXT_FAILS 次才真的关。
             page.pageFails++;
             if (page.pageFails >= MAX_NEXT_FAILS) {
                 page.canPage = false;
@@ -438,7 +456,8 @@ public class HikerPageSession {
             String js = url;
             if (js.startsWith("js:")) js = js.substring("js:".length());
             String resolved = HikerEngine.lazyRule(js, value == null ? "" : value, page.rule);
-            result = route(resolved, page, item, 1, index);
+            // 输入框的脚本返回的地址同样是「脚本解析出来的」，直链判定要带着这个事实走。
+            result = route(resolved, page, item, 1, index, true);
         } else if (!TextUtils.isEmpty(value)) {
             // 富文本里点的是某个 <a>：海阔本体拿 href 当地址处理，条目自己的 url 只是 javascript:;。
             // 页面的「展开简介」正是这种写法，只认 item.url 就永远展开不了。
@@ -517,6 +536,16 @@ public class HikerPageSession {
     }
 
     private JSONObject route(String url, Page page, ArticleList item, int depth, int index) {
+        return route(url, page, item, depth, index, false);
+    }
+
+    /**
+     * @param fromScript 这条地址是规则脚本（{@code @lazyRule}）解析出来的。
+     *                   海阔本体把「脚本给的 http(s)」当最终取流地址直接播，不再按扩展名判嗅探；
+     *                   视图这边已经替规则跑完脚本，同样的事实必须一路带到播放那一步，
+     *                   否则 {@code /stream/xxx?ts=&sign=} 这种没有后缀的音频流会被判成网页去嗅探。
+     */
+    private JSONObject route(String url, Page page, ArticleList item, int depth, int index, boolean fromScript) {
         if (depth > MAX_REDIRECTS) {
             SpiderDebug.log(TAG, "hikerView 跳转层数过多，停止 url=%s", brief(url));
             return error("规则跳转层数过多");
@@ -542,7 +571,7 @@ public class HikerPageSession {
                 // 脚本什么都没给（常见于「点了只为了写变量」），照 hiker 的做法把本页重算一次。
                 return refresh();
             }
-            return route(resolved, page, item, depth + 1, index);
+            return route(resolved, page, item, depth + 1, index, true);
         }
         if (url.contains("@rule=") && HikerEngine.isDirUrl(url)) {
             ArticleListRule next = HikerEngine.ruleFromItem(page.rule, url, item.getExtra());
@@ -570,24 +599,24 @@ public class HikerPageSession {
         // 表现就是「点了没反应」（汽水音乐点歌、点播列表里带播包源的剧集）。
         if (looksLikePlayData(url)) {
             SpiderDebug.log(TAG, "hikerView 点击返回播放包，直接交给播放器 len=%d", url.length());
-            return play(url, HikerSpider.stripHtml(item.getTitle()), index);
+            return play(url, HikerSpider.stripHtml(item.getTitle()), index, fromScript);
         }
         // 详情页上的每一条就是这一集：地址本身已经是末层（@lazyRule 已在上文跑过，播放列表文本、
         // `url;header` 这种写法都由 playerContent 统一处理），直接交给播放器。
-        if ("detail".equals(page.kind)) return play(url, HikerSpider.stripHtml(item.getTitle()), index);
+        if ("detail".equals(page.kind)) return play(url, HikerSpider.stripHtml(item.getTitle()), index, fromScript);
         // 列表页反过来永远不是「播这一条」：海阔的列表点击只会进下一层（目录 / 详情），
         // 只有图集 pics://、磁力 magnet: 和本身就是视频直链的条目才当场打开。
         // 之前这里用「地址里同时有 $ 和 http 就当播放列表」的粗判据，把
         // `hiker://empty?vod_id=…&p=https%3A%2F%2F…@rule=js:$.require(…).detail()` 这种海报卡
         // （p= 带 http、脚本里带 $）判成了播放，表现就是「大部分海报点不进详情、只弹一句没有可播地址」。
-        if (isDirectMedia(url)) return play(url, HikerSpider.stripHtml(item.getTitle()), index);
+        if (isDirectMedia(url)) return play(url, HikerSpider.stripHtml(item.getTitle()), index, fromScript);
         // 自带详情脚本 / 规则配了详情层 / 普通网页地址：进详情。
         if (url.contains("@rule=") || !TextUtils.isEmpty(page.rule.getDetail_find_rule()) || url.startsWith("http")) {
-            return openDetail(url, item.getTitle(), item.getExtra(), item);
+            return openDetail(url, item.getTitle(), item.getExtra(), item, fromScript);
         }
         // 没有详情层可用、地址又是播放列表文本（`第1集$http…`）：这份列表本身就是这一页的内容，
         // 只能当场交给播放器。
-        if (url.contains("$") && url.contains("http")) return play(url, HikerSpider.stripHtml(item.getTitle()), index);
+        if (url.contains("$") && url.contains("http")) return play(url, HikerSpider.stripHtml(item.getTitle()), index, fromScript);
         return error("这条地址无法识别");
     }
 
@@ -684,6 +713,18 @@ public class HikerPageSession {
         return state();
     }
 
+    /**
+     * 这一条在当前页条目里的下标（按对象同一性找）。
+     *
+     * <p>视图的点击是先跑 {@code @lazyRule} 再把结果当地址播，所以走到播放时手里只有地址与条目对象；
+     * 播放队列要用下标认出「点的是哪一集」，找不到就退化成只推这一集。
+     */
+    private static int indexOfItem(List<ArticleList> items, ArticleList item) {
+        if (items == null || item == null) return -1;
+        for (int i = 0; i < items.size(); i++) if (items.get(i) == item) return i;
+        return -1;
+    }
+
     /** 取地址里 {@code ?a=1&b=2} 的某个参数（已 URL 解码），顺手忽略 # 片段。 */
     private static String queryParam(String url, String name) {
         if (TextUtils.isEmpty(url)) return "";
@@ -705,6 +746,10 @@ public class HikerPageSession {
     }
 
     private JSONObject openDetail(String url, String title, String extra, ArticleList item) {
+        return openDetail(url, title, extra, item, false);
+    }
+
+    private JSONObject openDetail(String url, String title, String extra, ArticleList item, boolean fromScript) {
         Page page = stack.peek();
         ArticleListRule current = page == null ? rule() : page.rule;
         // 地址自带的 @rule= 是这一条的详情脚本，优先用它（规则级 detail_find_rule 是兜底）。
@@ -716,7 +761,9 @@ public class HikerPageSession {
         }
         if (detail == null) {
             SpiderDebug.log(TAG, "hikerView 没有可用的详情规则，按末层播放处理 url=%s", brief(url));
-            return play(url, title, -1);
+            // 下标必须交下去：queueRequest 靠它认「点的是这一页的哪一集」，传 -1 就认不出来，
+            // 整页剧集与线路全部作废、退化成只推这一集（播放页于是没有选集、没有线路）。
+            return play(url, title, indexOfItem(page == null ? null : page.raw, item), fromScript);
         }
         Page next = new Page();
         next.kind = "detail";
@@ -752,6 +799,7 @@ public class HikerPageSession {
 
     private boolean load(Page page, boolean detail) {
         page.raw.clear();
+        page.loadError = false;
         // 规则对象在会话里是共用的，翻页 / 刷新 / 换分类都会复用它：装载前按这一页自己的
         // 「当前取值」写一遍，fyclass / fyAll 才是这一页要的那个地址。
         if (!detail) applyHeaders(page, page.rule);
@@ -775,6 +823,8 @@ public class HikerPageSession {
             }
             if (items != null) page.raw.addAll(items);
         } catch (Throwable e) {
+            // 出错与「这一页本来就没内容」是两件事，交给调用方区分（翻页是否该提示重试就看这个）。
+            page.loadError = true;
             SpiderDebug.log(TAG, "hikerView 页面装载失败 site=%s kind=%s url=%s err=%s", siteId, page.kind, brief(page.url), describe(e));
         }
         if (page.raw.isEmpty()) {
@@ -992,11 +1042,28 @@ public class HikerPageSession {
      * 这一层留在页面里渲染。
      */
     private JSONObject play(String url, String name, int index) {
+        return play(url, name, index, false);
+    }
+
+    /**
+     * @param fromScript 这条地址来自规则脚本（已由视图代跑 {@code @lazyRule}）：按手册语义
+     *                   附上 {@code #isVideo=true#}，明确「这是取流直链，不要嗅探」，
+     *                   playerContent 按它直接交给播放器。
+     */
+    private JSONObject play(String url, String name, int index, boolean fromScript) {
         try {
             // 播放解析整条复用 HikerSpider.playerContent：@lazyRule、播放列表拆分、$ / # 标记、
             // 请求头、直链/嗅探判定、取流代理回退都在那边，海阔视图没有理由再写一份。
             HikerSpider spider = new HikerSpider(siteKey, "hiker://site/" + siteId);
-            String content = spider.playerContent(name == null ? "线路1" : name, url, null);
+            String target = url == null ? "" : url.trim();
+            // 脚本解析出来的取流地址：带上手册里的直链标记。只对「看着就是取流地址」的 http(s)
+            // 生效（播放包 / 播放列表文本 / 网页地址各有自己的分支，不能一律标直链）。
+            if (fromScript && target.startsWith("http") && !target.startsWith("{")
+                    && !target.toLowerCase().contains(".html") && !target.toLowerCase().contains(".htm")) {
+                target = target + "#isVideo=true#";
+                SpiderDebug.log(TAG, "hikerView 播放地址来自脚本，按直链交付 len=%d", target.length());
+            }
+            String content = spider.playerContent(name == null ? "线路1" : name, target, null);
             if (TextUtils.isEmpty(content)) return error("这一集没有解析出可播放的地址");
             JSONObject root = new JSONObject(content);
             String playUrl = root.optString("url");
@@ -1144,6 +1211,16 @@ public class HikerPageSession {
         // 线路名取这一集上面最近的分组标题（「▶ 云播资源 [共 10 集]」→「云播资源」）。
         // 拿不到才退回老的单线路路径：播放页那边的线路名会显示成默认的「线路1」。
         String lineName = HikerSpider.lineNameAt(page.raw, index);
+        if (TextUtils.isEmpty(lineName)) {
+            // 长篇听书/评书把整本切成「1-50 / 51-100…」若干段，每段就是一条线路：
+            // 点的那一集属于哪一段，播放页的线路名就该是那一段（否则只会显示「线路1」，
+            // 与页面上的分段对不上）。其余段不在这里枚举——每段都要重跑一次整页脚本，
+            // 用户在海阔视图里直接点那排分段 chip 就能切过去。
+            lineName = HikerSpider.rangeSegmentName(page.raw);
+            if (!TextUtils.isEmpty(lineName)) {
+                SpiderDebug.log(TAG, "hikerView 详情报文按区间段定线路名 name=%s 集数=%d", lineName, episodeList.size());
+            }
+        }
         if (!TextUtils.isEmpty(lineName)) {
             SpiderDebug.log(TAG, "hikerView 详情报文按分组标题定线路名 name=%s 集数=%d", lineName, episodeList.size());
             java.util.List<com.fongmi.hiker.engine.PlayListParser.Line> oneLine = new java.util.ArrayList<>();

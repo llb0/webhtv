@@ -10,24 +10,6 @@
         android:layout_height="match_parent"
         android:orientation="vertical">
 
-        <!--
-            筛选条：上下两层，中间一条横线分隔。
-            上层 = 一级筛选（站点/平台、类型/地区/年份等组），下层 = 二级筛选（本页子类/榜档）。
-            为什么上下而不左右：一级那一层最左往往就是组名/「全部」这类标题，横向并在一起时
-            两级连成一条，看不出谁在谁下面，也分不清哪一段是站点、哪一段是子类。
-            内容由 TypeFragment 按响应里的筛选组填（每层一个横向滚动行），没有组时整块隐藏。
-        -->
-        <LinearLayout
-            android:id="@+id/filterStrip"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:paddingStart="8dp"
-            android:paddingTop="4dp"
-            android:paddingEnd="8dp"
-            android:paddingBottom="2dp"
-            android:visibility="gone" />
-
         <com.fongmi.android.tv.ui.custom.ProgressLayout
             android:id="@+id/progressLayout"
             android:layout_width="match_parent"

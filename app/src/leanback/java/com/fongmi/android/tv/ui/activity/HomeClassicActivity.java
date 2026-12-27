@@ -616,8 +616,6 @@ public class HomeClassicActivity extends BaseActivity implements CustomTitleView
             mBinding.hikerOverlay.addView(mHiker, new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         }
-        // 壁纸层这时收起来：海阔视图整块自己画内容（按 App 主题深浅），壁纸留在下面只会从回弹缝里露出来。
-        setWallVisible(false);
         mBinding.hikerOverlay.setVisibility(View.VISIBLE);
         if (mWeb != null) mWeb.hide();
         hideWebOverlay();
@@ -629,14 +627,12 @@ public class HomeClassicActivity extends BaseActivity implements CustomTitleView
 
     private void hideHikerPage() {
         if (mHiker == null) return;
-        setWallVisible(true);
         mBinding.hikerOverlay.setVisibility(View.GONE);
         // 面板收掉后把 chrome 交回常态，后面的 WebHome / 原生列表都按 NORMAL 摆位。
         applyTvChrome(TV_NORMAL);
     }
 
     private void destroyHikerPage(boolean releaseSession) {
-        setWallVisible(true);
         if (mHiker != null) {
             mBinding.hikerOverlay.removeAllViews();
             mHiker.destroy(releaseSession);

@@ -42,8 +42,6 @@ public abstract class BaseActivity extends AppCompatActivity {
     private static WeakReference<BaseActivity> lastBrowser = new WeakReference<>(null);
     private AudioMiniPlayer audioMiniPlayer;
     private VideoAudioMiniPlayer videoAudioMiniPlayer;
-    /** 壁纸层（CustomWallView）：海阔视图期间要收起来，退出再放回。没有壁纸时为 null。 */
-    private View wallView;
 
     protected abstract ViewBinding getBinding();
 
@@ -79,19 +77,7 @@ public abstract class BaseActivity extends AppCompatActivity {
     }
 
     private void addCustomWall() {
-        wallView = new CustomWallView(this, null).setMotionEnabled(customWallMotion());
-        ((ViewGroup) findViewById(android.R.id.content)).addView(wallView, 0, new ViewGroup.LayoutParams(MATCH_PARENT, MATCH_PARENT));
-    }
-
-    /**
-     * 临时收起/放回壁纸层。
-     *
-     * <p>海阔视图整块自己画内容（页面底色跟着主题深浅），壁纸留在下面只会从回弹缝里露出来，
-     * 与内容不是一套配色。退出海阔视图时按原样放回 —— 没有壁纸（{@link #wallView} 为空）时什么也不做。
-     */
-    public void setWallVisible(boolean visible) {
-        if (wallView == null) return;
-        wallView.setVisibility(visible ? View.VISIBLE : View.GONE);
+        ((ViewGroup) findViewById(android.R.id.content)).addView(new CustomWallView(this, null).setMotionEnabled(customWallMotion()), 0, new ViewGroup.LayoutParams(MATCH_PARENT, MATCH_PARENT));
     }
 
     protected FragmentActivity getActivity() {

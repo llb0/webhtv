@@ -20,14 +20,34 @@ public class FilterDialog extends BaseBottomSheetDialog {
     private DialogFilterBinding binding;
     private FilterListener listener;
     private List<Filter> filter;
+    /** 二级筛选组名：它前面画一条横线（一级筛选在上、二级在下）。 */
+    private String dividerName;
 
     public static FilterDialog create() {
         return new FilterDialog();
     }
 
     public FilterDialog filter(List<Filter> filter) {
+        return filter(filter, null);
+    }
+
+    public FilterDialog filter(List<Filter> filter, String dividerName) {
         this.filter = filter;
+        this.dividerName = dividerName;
         return this;
+    }
+
+    /**
+     * 分类页重算了筛选组（切换一级筛选后本页回来了新的「分类」组）：弹窗开着就按新组重建。
+     *
+     * <p>重建走的是同一个 {@link #initView()} 路径，不另开一条渲染链路；原来那条
+     * 「顶部条 + 弹窗」两条链路的写法已经撤掉了。
+     */
+    public void refresh(List<Filter> filter, String dividerName) {
+        this.filter = filter;
+        this.dividerName = dividerName;
+        if (binding == null) return;
+        binding.recycler.setAdapter(new FilterAdapter(listener, filter, dividerName));
     }
 
     public void show(Fragment fragment) {
@@ -44,7 +64,7 @@ public class FilterDialog extends BaseBottomSheetDialog {
     @Override
     protected void initView() {
         binding.recycler.setHasFixedSize(true);
-        binding.recycler.setAdapter(new FilterAdapter(listener, filter));
+        binding.recycler.setAdapter(new FilterAdapter(listener, filter, dividerName));
     }
 
     @Override

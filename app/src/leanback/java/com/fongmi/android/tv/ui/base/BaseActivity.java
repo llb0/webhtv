@@ -108,21 +108,8 @@ public abstract class BaseActivity extends AppCompatActivity {
         TouchOptimizationHelper.sync(getWindow().getDecorView());
     }
 
-    /** 壁纸层（CustomWallView）：海阔视图期间要收起来，退出再放回。没有壁纸时为 null。 */
-    private View wallView;
-
     private void addCustomWall() {
-        wallView = new CustomWallView(this, null).setMotionEnabled(customWallMotion());
-        ((ViewGroup) findViewById(android.R.id.content)).addView(wallView, 0, new ViewGroup.LayoutParams(MATCH_PARENT, MATCH_PARENT));
-    }
-
-    /**
-     * 临时收起/放回壁纸层：海阔视图整块自己画内容（按 App 主题深浅），壁纸留在下面只会从回弹缝里
-     * 露出来，和内容不是一套配色。没有壁纸时什么也不做。
-     */
-    public void setWallVisible(boolean visible) {
-        if (wallView == null) return;
-        wallView.setVisibility(visible ? View.VISIBLE : View.GONE);
+        ((ViewGroup) findViewById(android.R.id.content)).addView(new CustomWallView(this, null).setMotionEnabled(customWallMotion()), 0, new ViewGroup.LayoutParams(MATCH_PARENT, MATCH_PARENT));
     }
 
     protected FragmentActivity getActivity() {

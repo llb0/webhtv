@@ -326,9 +326,22 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     }
 
     private void onFilter(View view) {
-        if (mAdapter.getItemCount() > 0) {
-            FolderFragment fragment = getFragment();
-            if (fragment != null) FilterDialog.create().filter(fragment.getFilters()).show(this);
+        if (mAdapter.getItemCount() == 0) return;
+        FolderFragment fragment = getFragment();
+        // 两级都在同一个弹窗里：一级（站点/类型/…）在上，「分类」（本页子类/榜档）在下，中间一条横线。
+        if (fragment != null) FilterDialog.create().filter(fragment.getFilters(), fragment.getFilterDividerName()).show(this);
+    }
+
+    /**
+     * 分类页的筛选组变了（换了一级筛选项，本页重算后带回新的「分类」组）：
+     * 重算漏斗按钮的显隐，并让正开着的筛选弹窗跟着换内容 —— 这就是二级筛选的动态刷新。
+     */
+    public void onFilterGroupsChanged() {
+        refreshFilterButton();
+        FolderFragment fragment = getFragment();
+        if (fragment == null) return;
+        for (Fragment child : getChildFragmentManager().getFragments()) {
+            if (child instanceof FilterDialog dialog) dialog.refresh(fragment.getFilters(), fragment.getFilterDividerName());
         }
     }
 
@@ -589,7 +602,6 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     /** 收起海阔视图但不丢会话：切回同一个源时页面还停在原处（页面栈与滚动位置都在会话里）。 */
     private void hideHikerPage() {
         if (mHiker == null) return;
-        setHostWallVisible(true);
         mBinding.hikerView.setVisibility(View.GONE);
         mHikerExitPassthrough = false;
         // chrome 交给接下来的加载路径决定：WebHome 按站点自己的模式摆位（可能是 edge），
@@ -599,7 +611,6 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
 
     /** 彻底拆掉面板；换源或离开页面时用，{@code releaseSession} 决定要不要连页面栈一起丢。 */
     private void destroyHikerPage(boolean releaseSession) {
-        setHostWallVisible(true);
         if (mHiker != null) {
             mBinding.hikerView.removeAllViews();
             mHiker.destroy(releaseSession);
@@ -621,8 +632,8 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
      */
     private void applyHikerChrome() {
         requestNormalChrome();
-        // 海阔视图用 App 主题的深浅（视图内容与外壳同一套），壁纸层在这里收起来。
-        setHostWallVisible(false);
+        // 外壳（顶栏、底部导航、系统栏）保持 App 原样：壁纸、配色都不动。
+        // 海阔页面自己是不透明的一整块，列表区域的壁纸本来就被它盖住，不需要额外收壁纸。
         mBinding.appBar.setExpanded(true, false);
         mBinding.appBar.setVisibility(View.VISIBLE);
         ViewGroup.LayoutParams params = mBinding.hikerView.getLayoutParams();
@@ -631,11 +642,6 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
             mBinding.hikerView.setLayoutParams(margins);
         }
         updateToolbarMenu();
-    }
-
-    /** 海阔视图期间收起壁纸层，退出放回：壁纸和「内容自己画的底色」不是一套配色。 */
-    private void setHostWallVisible(boolean visible) {
-        if (requireActivity() instanceof com.fongmi.android.tv.ui.base.BaseActivity base) base.setWallVisible(visible);
     }
 
     /**

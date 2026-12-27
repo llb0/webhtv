@@ -153,6 +153,17 @@ public class HikerSpiderModuleClassSourceTest {
         assertTrue(siteRow.contains("hasSwitcher(row)"));
         assertTrue(siteRow.contains("rowVarKey(row)"));
         assertTrue(source.contains("CHIP_VAR = java.util.regex.Pattern.compile("));
+        // 平台切换器（⇄）本身不是站点取值：它只是「摊开/收起平台列表」的开关，
+        // 当成取值点下去，原生列表会拿到一张只有平台文字行的页面（空页）。
+        String chipValues = methodBody(source, "private JSONArray chipsGroupValues(List<ArticleList> chips)");
+        assertTrue("切换器不能进任何一级/二级筛选的取值列表", chipValues.contains("if (isSwitcherChip(item)) continue;"));
+        // 站点层只有切换器时，宿主代点一次把平台枚举读成站点值，再还原变量（收起态）
+        String expand = methodBody(source, "private List<ArticleList> expandSiteSwitcher(ArticleListRule rule, String url, List<ArticleList> items)");
+        assertTrue(expand.contains("isSiteLayerRow(row)"));
+        assertTrue(expand.contains("isSwitcherChip(only)"));
+        assertTrue(expand.contains("clickRule(swUrl, rule)"));
+        assertTrue(expand.contains("run(rule, url)"));
+        assertTrue("代点必须还原变量，否则页面停在被摊开的平台枚举态", expand.contains("engine.restoreVars(snapshot)"));
         // 真筛选组的判据里，站点组和分类组都不算「真维度」（仍要去点展开取类型/地区/年份）
         String real = methodBody(source, "private static boolean hasRealFilterGroup(JSONArray groups)");
         assertTrue(real.contains("SITE_LAYER_GROUP"));
