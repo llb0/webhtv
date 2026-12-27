@@ -291,19 +291,26 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
         if (result == null || result.getFilters() == null || result.getFilters().isEmpty()) return;
         List<Filter> groups = result.getFilters().get(getTypeId());
         if (groups == null || groups.isEmpty()) return;
-        // 筛选弹窗是打开着的：点一个值会重拉这一页，选项整排换新（音乐：首页/分类/榜单 →
-        // 抖音/经典/情歌…）。以前弹窗拿的是打开那一刻的快照，只能关掉重开才看到新选项，
-        // 这里把新选项就地换进弹窗，用户连着点两层不用退出。
-        FilterDialog.refreshIfShown(groups);
         FolderFragment parent = getParent();
         Result home = parent == null ? null : parent.getResult();
-        if (home == null || home.getTypes() == null) return;
-        for (com.fongmi.android.tv.bean.Class type : home.getTypes()) {
-            if (!getTypeId().equals(type.getTypeId())) continue;
-            if (sameFilterContent(type.getFilters(), groups)) return;
-            type.setFilters(groups);
-            parent.onFilterGroupsChanged();
-            return;
+        boolean changed = false;
+        if (home != null && home.getTypes() != null) {
+            for (com.fongmi.android.tv.bean.Class type : home.getTypes()) {
+                if (!getTypeId().equals(type.getTypeId())) continue;
+                if (!sameFilterContent(type.getFilters(), groups)) {
+                    type.setFilters(groups);
+                    changed = true;
+                }
+                break;
+            }
+        }
+        if (changed) parent.onFilterGroupsChanged();
+        // 顺序：列表（addVideo 在这之前就排完了）→ 写回分类栏的新筛选 → 按当前生效值打选中态 →
+        // 最后才推给开着的弹窗。反过来的话（先推弹窗、后写回）弹窗拿到的是没选中态的新选项：
+        // 一刷新「选中态就没了」，再点同一个值反而变成取消，看着就是「筛选无效」。
+        if (parent != null) {
+            List<Filter> marked = getFilters();
+            if (!marked.isEmpty()) FilterDialog.refreshIfShown(marked);
         }
     }
 
@@ -366,8 +373,7 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
 
     private Filter copyFilter(Filter filter) {
         Filter copy = filter.copy();
-        Value selected = mExtends.containsKey(filter.getKey()) ? Value.create(mExtends.get(filter.getKey())) : null;
-        for (Value value : copy.getValue()) value.setSelected(value.equals(selected));
+        copy.markSelected(mExtends.get(filter.getKey()));
         return copy;
     }
 

@@ -190,11 +190,8 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
     }
 
     private void setFilters() {
-        for (Filter filter : mFilters) {
-            if (mExtends.containsKey(filter.getKey())) {
-                filter.setSelected(mExtends.get(filter.getKey()));
-            }
-        }
+        // 有当前生效值就按它标；没有（刚拿到新选项）就按规则自己标的底色标，别整组空着。
+        for (Filter filter : mFilters) filter.markSelected(mExtends.get(filter.getKey()));
     }
 
     private void setClick(ArrayObjectAdapter adapter, String key, Value item) {

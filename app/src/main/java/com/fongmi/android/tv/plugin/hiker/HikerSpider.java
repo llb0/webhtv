@@ -3323,6 +3323,12 @@ public class HikerSpider extends Spider {
             // 标题是一个「？」或图标符时认不出来，就成了列表首张点不开的绿卡。
             // 地址也认一次：海阔的搜索入口协议是 hiker://search?rule=…&s=（日志实证）。
             String rawUrl = item.getUrl() == null ? "" : item.getUrl().trim();
+            // 「你已经在当前页」的占位卡（地址是 toast://已在当前页）：它是当前子类，不是影片。
+            // 音乐首页/分类页那张绿色「分类」卡就是它，留在列表里点它只会弹一句 toast。
+            if (rawUrl.contains("toast://")) {
+                skipped++;
+                continue;
+            }
             if (rawUrl.startsWith("hiker://search")
                     || (col.startsWith("icon") && col.contains("search"))) {
                 skipped++;
@@ -3810,6 +3816,8 @@ public class HikerSpider extends Spider {
             JSONObject value = new JSONObject();
             value.put("n", title);
             value.put("v", url);
+            // 规则自己标了底色的那一项（海阔的 chip 常共用同一基址，光按 v 比会给整排都标上选中）。
+            value.put("sel", isChipSelected(item));
             values.put(value);
         }
         return values;
@@ -4574,6 +4582,7 @@ public class HikerSpider extends Spider {
                     JSONObject value = new JSONObject();
                     value.put("n", title);
                     value.put("v", url);
+                    value.put("sel", isChipSelected(item));
                     values.put(value);
                 }
                 if (values.length() > 0) groups.put("分类", values);
@@ -5562,6 +5571,19 @@ public class HikerSpider extends Spider {
      */
     private ArticleListRule applyDynChips(ArticleListRule rule, ArticleListRule base,
                                           HashMap<String, String> extend, String params, boolean replayClick) {
+        return applyDynChips(rule, base, extend, params, replayClick, true);
+    }
+
+    /**
+     * @param allowPageChips 换页型筛选（{@code @rule}）要不要重放。点海报推出来的目录层必须传 false：
+     *                       那一层的页址是「这张海报自己的脚本」，把换页 chip 重放上去会把用户点的目标页
+     *                       整个替换掉（日志实证：点歌单海报，结果取的是 chip 的页 hiker://empty#noHistory#，
+     *                       回来的还是那一排子类 + 歌单墙，于是「点海报进不去详情、顶部又冒出一排标签」）。
+     *                       海阔本体点海报就是新开一页，变量状态留在引擎里由页面脚本自己读，不重放 chip。
+     */
+    private ArticleListRule applyDynChips(ArticleListRule rule, ArticleListRule base,
+                                          HashMap<String, String> extend, String params, boolean replayClick,
+                                          boolean allowPageChips) {
         if (rule == null || extend == null || extend.isEmpty()) return rule;
         java.util.Map<String, String> lazy = new java.util.LinkedHashMap<>();
         java.util.Map<String, String> pages = new java.util.LinkedHashMap<>();
@@ -5575,6 +5597,29 @@ public class HikerSpider extends Spider {
             // 既不是本页 chip 也不是换页脚本（TVBox 味的 json:{type,value} 那种）：
             // 它们本来就到不了页面，这里只留一条证据，不硬塞。
             else SpiderDebug.log(TAG, "filter key=%s 没有可执行的脚本，未执行 chip=%s", key, briefUrl(chip));
+        }
+        // 同一页上多次点筛选时，只重放「这次真改了值」的那一个维度。
+        //
+        // 规则里每个维度写的是**整条路径**（点「类型=古装」= putMyVar('sd_path','/show/juji---古装…')，
+        // 点「地区=香港」= putMyVar('sd_path','/show/juji-中国香港--古装…')）。宿主 extends 里这些维度
+        // 是一直累积的，全量重放的话后一个会把前一个的路径覆盖掉 —— 日志实证：地区从韩国改成中国香港、
+        // 两次回来的列表完全一样（都还是那 80 条），也就是「筛选无效」。海阔本体只执行玩家刚点的那一项，
+        // 其余维度由页面自己按新路径重画，这里按同一语义办。
+        if (replayClick && !lazy.isEmpty()) {
+            String memKey = siteId + "|" + (rule.getUrl() == null ? "" : rule.getUrl()) + "|" + (params == null ? "" : params);
+            java.util.Map<String, String> prev = LAST_DYN_CHIPS.get(memKey);
+            java.util.Map<String, String> snap = new java.util.LinkedHashMap<>(lazy);
+            LAST_DYN_CHIPS.put(memKey, snap);
+            if (prev != null) {
+                java.util.Map<String, String> keep = new java.util.LinkedHashMap<>();
+                for (java.util.Map.Entry<String, String> entry : lazy.entrySet()) {
+                    if (!entry.getValue().equals(prev.get(entry.getKey()))) keep.put(entry.getKey(), entry.getValue());
+                }
+                if (keep.size() < lazy.size() || lazy.size() == 1) {
+                    SpiderDebug.log(TAG, "filter 只重放本次改动的维度 %d/%d %s", keep.size(), lazy.size(), keep.keySet());
+                }
+                lazy = keep;
+            }
         }
         ArticleListRule out = rule;
         for (java.util.Map.Entry<String, String> entry : lazy.entrySet()) {
@@ -5598,6 +5643,18 @@ public class HikerSpider extends Spider {
             SpiderDebug.log(TAG, "filter key=%s value=%s（本页重算）", entry.getKey(), briefUrl(entry.getValue()));
         }
         for (java.util.Map.Entry<String, String> entry : pages.entrySet()) {
+            if (!allowPageChips) {
+                // 目录层只重放「属于这一层」的换页 chip（chip 页址与本页同基，说明点它就是换这一页的
+                // 子类，正是筛选该有的作用）；别的层的 chip 一律不碰 —— 那会把用户点海报要去的
+                // 那一页整个替换成上一层的样子（点歌单海报 → 回来还是那排子类 + 歌单墙，进不去详情）。
+                String chipBase = chipBaseOf(entry.getValue() == null ? "" : entry.getValue().trim());
+                String pageBase = chipBaseOf(out.getUrl() == null ? "" : out.getUrl().trim());
+                if (TextUtils.isEmpty(chipBase) || !chipBase.equals(pageBase)) {
+                    SpiderDebug.log(TAG, "filter key=%s 跳过换页 chip（不属于本层，会替换掉点进来的这一页）chip=%s page=%s",
+                            entry.getKey(), chipBase, pageBase);
+                    continue;
+                }
+            }
             ArticleListRule sub = com.fongmi.hiker.engine.HikerEngine.ruleFromItem(base == null ? out : base, entry.getValue(), params == null ? "" : params);
             if (sub == null) {
                 SpiderDebug.log(TAG, "filter key=%s 认不出 @rule 脚本，按本页重算 chip=%s", entry.getKey(), briefUrl(entry.getValue()));
@@ -5609,11 +5666,14 @@ public class HikerSpider extends Spider {
         return out;
     }
 
+    /** 各页「上一次执行过的筛选维度」，用来只重放本次改动的那个维度（同页 key=站点|页址|参数）。 */
+    private static final java.util.Map<String, java.util.Map<String, String>> LAST_DYN_CHIPS = new java.util.concurrent.ConcurrentHashMap<>();
+
     /** 目录页的筛选执行：本页 chip 相对目录页那一层规则，换页 chip 相对它上一层规则。 */
     private ArticleListRule applyDirFilter(ArticleListRule parent, ArticleListRule next,
                                            HashMap<String, String> extend, String params, boolean replayClick) {
         if (extend == null || extend.isEmpty()) return next;
-        return applyDynChips(next, parent, extend, params, replayClick);
+        return applyDynChips(next, parent, extend, params, replayClick, false);
     }
 
     private String dirContent(ArticleListRule parent, String payload, int page, HashMap<String, String> extend) throws Exception {
@@ -5702,6 +5762,15 @@ public class HikerSpider extends Spider {
             // 层层嵌套、逐层返回）；它不再同时进「分类」筛选组 —— 同一条行既当标签又当筛选项，
             // 用户点哪边都别扭。first page（首页/分类页）由 chipFilterGroups 收进原生筛选。
             JSONArray subDirs = isReadRule(next) || page > 1 ? new JSONArray() : subDirsOf(items);
+            // 这一层能出的筛选组（宿主在同一页上算的那一套）已经把这条行收进去了 ——
+            // 典型：音乐/听书的 18 个「抖音/经典/情歌…」既是站点组的一部分，又被当成顶部标签，
+            // 用户点标签只是把同一页再推一层，等于没反应。这种情况只留筛选，不挂标签。
+            JSONArray layerGroups = isReadRule(next) || page > 1 ? new JSONArray() : chipFilterGroups(items, null);
+            if (subDirs.length() > 0 && rowAlreadyFiltered(layerGroups, subDirs)) {
+                SpiderDebug.log(TAG, "dirContent 子类行已在筛选组里可切换，不重复挂顶部标签 url=%s 项=%d 组=%d",
+                        url, subDirs.length(), layerGroups.length());
+                subDirs = new JSONArray();
+            }
             // 这一层排完只剩 0 张海报（典型：点错了进到一张只有 chip 的页），顶部标签就是唯一出口：
             // 那样用户必须先点标签才能看到内容，等于把「点海报」变成了「先点标签」。
             // 这种层不出标签，把这一排 chip 交回筛选条，用户直接用漏斗换值。
@@ -5711,8 +5780,18 @@ public class HikerSpider extends Spider {
                 subDirs = new JSONArray();
             }
             if (subDirs.length() == 0) {
-                // 没标签（或上面判定这一层只有 chip）时，这一排 chip 走筛选组，别让用户只能点标签。
-                dirFilters = isReadRule(next) ? new JSONObject() : dirSubFilters(data.optString("n"), url, params, items);
+                // 没标签时这一排 chip 走筛选组：优先交「宿主在同一页上会算出的那套组」，
+                // 只换 tid 把它挂到这一层上；算不出来才退回单一的「分类」组。
+                String tid = encode(DIR_ID, data.optString("n"), url, params, null, null);
+                if (layerGroups.length() > 0 && !TextUtils.isEmpty(tid)) {
+                    JSONObject filters = new JSONObject();
+                    filters.put(tid, layerGroups);
+                    cacheFilters(filters);
+                    dirFilters = filters;
+                    SpiderDebug.log(TAG, "dirContent 子类行走筛选组 组=%d tid=%s", layerGroups.length(), briefUrl(tid));
+                } else {
+                    dirFilters = isReadRule(next) ? new JSONObject() : dirSubFilters(data.optString("n"), url, params, items);
+                }
             } else {
                 // tid 与 dirClasses 给这一层算的必须完全一致：宿主按当前的 type_id 取这条标签行。
                 String tid = encode(DIR_ID, data.optString("n"), url, params, null, null);
@@ -5924,6 +6003,33 @@ public class HikerSpider extends Spider {
             dirs.put(dir);
         }
         return dirs;
+    }
+
+    /**
+     * 这一层的子类行是不是已经被筛选组完整覆盖（同一条行既在筛选里可切换、又当顶部标签挂着，
+     * 两处都显得没作用：点标签等于把同一页再推一层）。覆盖就只留筛选，别重复挂标签。
+     */
+    private boolean rowAlreadyFiltered(JSONArray groups, JSONArray row) {
+        if (groups == null || row == null || row.length() == 0) return false;
+        java.util.List<String> names = new java.util.ArrayList<>();
+        for (int i = 0; i < row.length(); i++) {
+            JSONObject item = row.optJSONObject(i);
+            String name = item == null ? "" : item.optString("type_name");
+            if (!TextUtils.isEmpty(name)) names.add(name);
+        }
+        if (names.isEmpty()) return false;
+        for (int g = 0; g < groups.length(); g++) {
+            JSONObject group = groups.optJSONObject(g);
+            JSONArray values = group == null ? null : group.optJSONArray("value");
+            if (values == null) continue;
+            java.util.Set<String> groupNames = new java.util.HashSet<>();
+            for (int i = 0; i < values.length(); i++) {
+                JSONObject value = values.optJSONObject(i);
+                if (value != null) groupNames.add(value.optString("n"));
+            }
+            if (groupNames.containsAll(names)) return true;
+        }
+        return false;
     }
 
     private JSONObject dirSubFilters(String name, String url, String params, List<ArticleList> items) {
