@@ -135,10 +135,18 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
         return ((FolderFragment) getParentFragment());
     }
 
+    /** 这一层是「点海报才推出来的目录页」：详情形态的判定只在这种层上做，首页/分类页不动。 */
+    private boolean isPushedLayer() {
+        return getArguments() != null && getArguments().getBoolean("pushed", false);
+    }
+
     @Override
     protected ViewBinding getBinding(@NonNull LayoutInflater inflater, @Nullable ViewGroup container) {
         return mBinding = FragmentTypeBinding.inflate(inflater, container, false);
     }
+
+    /** 这一层是「目录」还是「详情形态」已经判过了：只有点海报推出来的那一层才需要判。 */
+    private boolean mShapeDecided;
 
     @Override
     protected void initView() {
@@ -213,7 +221,19 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
         boolean first = mScroller.first();
         boolean flag = mExtends.isEmpty();
         int size = result.getList().size();
-        mBinding.progressLayout.showContent(first & flag, size);
+        // 推出来的这一层先判形态（open_detail 是消耗式的，先取出来再交给 openDetailIfAsked）：
+        // 是详情形态就一直不画那张「共 N 集」的卡，接着开详情并撤层；是普通目录才把列表放出来。
+        String openDetail = result == null ? null : result.getOpenDetail();
+        boolean detailShape = openDetail != null && !openDetail.isEmpty();
+        boolean deciding = isPushedLayer() && !mShapeDecided;
+        if (deciding) mShapeDecided = true;
+        if (deciding && detailShape) {
+            // 目录层直接就是详情形态（歌单/专辑/听书/短剧）：保持中间转圈，不画那张「共 N 集」的卡，
+            // 紧接着 openDetailIfAsked 会开详情并撤掉这一层，用户看到的是「点海报 → 详情」。
+            mBinding.progressLayout.showProgress();
+        } else {
+            mBinding.progressLayout.showContent(first & flag, size);
+        }
         mBinding.swipeLayout.setRefreshing(false);
         mScroller.endLoading(result);
         applyFiltersFromResult(result);
@@ -226,6 +246,31 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
             HomeActivity.sPendingVideo = null;
             mBinding.recycler.post(() -> onItemClick(pending));
         }
+        openDetailIfAsked(result, openDetail);
+    }
+
+    /**
+     * 规则这一页其实已经是详情（目录层直接给出了剧集/线路）时，响应里带 {@code open_detail}：
+     * 收到就直接按这条卡进详情，不把一张「共 N 集」的卡留在列表里等用户点。
+     * {@code Result.getOpenDetail()} 读一次即清空，重复观察不会反复弹详情。
+     */
+    private void openDetailIfAsked(Result result, String openDetail) {
+        // open_detail 是消耗式的（读一次即清），所以判形态那次读到的值原样带过来；
+        // 这里不再读一次——再读就是空串，详情永远开不起来。
+        if (openDetail == null || openDetail.isEmpty()) return;
+        if (result.getList().isEmpty()) return;
+        Vod vod = result.getList().get(0);
+        com.github.catvod.crawler.SpiderDebug.log("hiker", "原生列表收到详情形态，直接进详情 name=%s id=%s",
+                vod.getName(), openDetail.length() > 64 ? openDetail.substring(0, 64) : openDetail);
+        FolderFragment parent = getParent();
+        // 这一层是「点海报才推出来的目录页」时，规则已经直接在目录层给出剧集/线路，宿主接着开详情，
+        // 于是这层只会剩一张「共 N 集」的卡。开着它就等于多垫了一层：从详情返回落在这张卡上，
+        // 还要再按一次返回才回列表。开详情的同时把这层撤掉，返回直接回列表。
+        boolean dropLayer = isPushedLayer() && parent != null;
+        mBinding.recycler.post(() -> {
+            onItemClick(vod);
+            if (dropLayer) parent.dropPushedLayer();
+        });
     }
 
     private void addVideo(Result result) {

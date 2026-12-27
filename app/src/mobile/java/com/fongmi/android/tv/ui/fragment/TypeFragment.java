@@ -117,6 +117,14 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
         return (FolderFragment) getParentFragment();
     }
 
+    /** 这一层是「点海报才推出来的目录页」：详情形态的判定只在这种层上做，首页/分类页不动。 */
+    private boolean isPushedLayer() {
+        return getArguments() != null && getArguments().getBoolean("pushed", false);
+    }
+
+    /** 这一层是「目录」还是「详情形态」已经判过了：只有点海报推出来的那一层才需要判。 */
+    private boolean mShapeDecided;
+
     @Override
     protected ViewBinding getBinding(@NonNull LayoutInflater inflater, @Nullable ViewGroup container) {
         return mBinding = FragmentTypeBinding.inflate(inflater, container, false);
@@ -174,11 +182,52 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
     private void setAdapter(Result result) {
         boolean first = mScroller.first();
         int size = result.getList().size();
-        mBinding.progressLayout.showContent(first, size);
+        // 推出来的这一层先判形态（open_detail 是消耗式的，先取出来再交给 openDetailIfAsked）：
+        // 是详情形态就一直不画那张「共 N 集」的卡，只留中间转圈，接着开详情并撤层；
+        // 是普通目录才把列表放出来。首页/分类页本来就没藏过，这里直接可见。
+        String openDetail = result == null ? null : result.getOpenDetail();
+        boolean detailShape = openDetail != null && !openDetail.isEmpty();
+        boolean deciding = isPushedLayer() && !mShapeDecided;
+        if (deciding) mShapeDecided = true;
+        if (deciding && detailShape) {
+            // 目录层直接就是详情形态（歌单/专辑/听书/短剧）：保持中间转圈，不画那张「共 N 集」的卡，
+            // 紧接着 openDetailIfAsked 会开详情并撤掉这一层，用户看到的是「点海报 → 详情」。
+            mBinding.progressLayout.showProgress();
+        } else {
+            mBinding.progressLayout.showContent(first, size);
+        }
         mBinding.swipeLayout.setRefreshing(false);
         mScroller.endLoading(result);
         if (size > 0) addVideo(result);
         applyFiltersFromResult(result);
+        openDetailIfAsked(result, openDetail);
+    }
+
+    /**
+     * 规则这一页其实已经是详情（目录层直接给出了剧集/线路）时，响应里带 {@code open_detail}。
+     * 宿主收到就按这条卡进详情，而不是把一张「共 N 集」的卡留在列表里等用户点——
+     * 那种卡点开是直接起播，播放页返回时也没有详情页可回。
+     *
+     * <p>{@code Result.getOpenDetail()} 是消耗式的（读一次就清空），所以同一个 Result 被重复观察
+     * （返回本页、配置变更）不会反复弹详情。
+     */
+    private void openDetailIfAsked(Result result, String openDetail) {
+        // open_detail 是消耗式的（读一次即清），所以判形态那次读到的值原样带过来；
+        // 这里不再读一次——再读就是空串，详情永远开不起来。
+        if (openDetail == null || openDetail.isEmpty()) return;
+        if (result.getList().isEmpty()) return;
+        Vod vod = result.getList().get(0);
+        com.github.catvod.crawler.SpiderDebug.log("hiker", "原生列表收到详情形态，直接进详情 name=%s id=%s",
+                vod.getName(), openDetail.length() > 64 ? openDetail.substring(0, 64) : openDetail);
+        FolderFragment parent = getParent();
+        // 这一层是「点海报才推出来的目录页」时，规则已经直接在目录层给出剧集/线路，宿主接着开详情，
+        // 于是这层只会剩一张「共 N 集」的卡。开着它就等于多垫了一层：从详情返回落在这张卡上，
+        // 还要再按一次返回才回列表。开详情的同时把这层撤掉，返回直接回列表。
+        boolean dropLayer = isPushedLayer() && parent != null;
+        mBinding.recycler.post(() -> {
+            onItemClick(vod);
+            if (dropLayer) parent.dropPushedLayer();
+        });
     }
 
     /**
@@ -197,17 +246,40 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
         if (home == null || home.getTypes() == null) return;
         for (com.fongmi.android.tv.bean.Class type : home.getTypes()) {
             if (!getTypeId().equals(type.getTypeId())) continue;
-            if (sameFilterKeys(type.getFilters(), groups)) return;
+            if (sameFilterContent(type.getFilters(), groups)) return;
             type.setFilters(groups);
             parent.onFilterGroupsChanged();
             return;
         }
     }
 
-    /** 只比分组键：翻页时每页都会带回同一份分组，没必要每页都刷界面。 */
-    private boolean sameFilterKeys(List<Filter> a, List<Filter> b) {
+    /**
+     * 比的是**分组内容**，不只是分组键。
+     *
+     * <p>翻页时每页都会带回同一份分组，那种情况没必要刷界面；但切换一级筛选后，本页的「分类」
+     * 组键往往没变、里面的选项整排换了（河马短剧的子类 ≠ 七猫短剧的子类）。只比键的话这一页
+     * 就判成「没变」，弹窗与二级筛选永远停在旧站点下的选项 —— 那正是动态刷新失效的根因。
+     */
+    private boolean sameFilterContent(List<Filter> a, List<Filter> b) {
         if (a == null || b == null || a.size() != b.size()) return false;
-        for (int i = 0; i < a.size(); i++) if (!a.get(i).getKey().equals(b.get(i).getKey())) return false;
+        for (int i = 0; i < a.size(); i++) {
+            Filter x = a.get(i);
+            Filter y = b.get(i);
+            if (x == null || y == null) return false;
+            if (!TextUtils.equals(x.getKey(), y.getKey())) return false;
+            if (!TextUtils.equals(x.getName(), y.getName())) return false;
+            if (!TextUtils.equals(x.getInit(), y.getInit())) return false;
+            List<Value> vx = x.getValue() == null ? Collections.<Value>emptyList() : x.getValue();
+            List<Value> vy = y.getValue() == null ? Collections.<Value>emptyList() : y.getValue();
+            if (vx.size() != vy.size()) return false;
+            for (int j = 0; j < vx.size(); j++) {
+                Value px = vx.get(j);
+                Value py = vy.get(j);
+                if (px == null || py == null) return false;
+                if (!TextUtils.equals(px.getN(), py.getN())) return false;
+                if (!TextUtils.equals(px.getV(), py.getV())) return false;
+            }
+        }
         return true;
     }
 
@@ -235,6 +307,8 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
         for (Filter filter : parent.getType().getFilters()) filters.add(copyFilter(filter));
         return filters;
     }
+
+    /** 弹窗里在那一条（本页子类/榜档组）之前画横线；没有这一组时不画。 */
 
     private Filter copyFilter(Filter filter) {
         Filter copy = filter.copy();

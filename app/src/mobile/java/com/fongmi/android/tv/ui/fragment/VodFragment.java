@@ -326,10 +326,14 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     }
 
     private void onFilter(View view) {
-        if (mAdapter.getItemCount() > 0) {
-            FolderFragment fragment = getFragment();
-            if (fragment != null) FilterDialog.create().filter(fragment.getFilters()).show(this);
-        }
+        if (mAdapter.getItemCount() == 0) return;
+        FolderFragment fragment = getFragment();
+        if (fragment != null) FilterDialog.create().filter(fragment.getFilters()).show(this);
+    }
+
+    /** 分类页刚拿到自己的筛选：重算漏斗按钮的显隐（首页那份可能本来就没有）。 */
+    public void onFilterGroupsChanged() {
+        refreshFilterButton();
     }
 
     /** 分类页刚拿到自己的筛选：重算当前页该显示「筛选」还是「链接」。 */

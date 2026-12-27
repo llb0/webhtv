@@ -136,9 +136,36 @@ public class HikerViewHeaderSourceTest {
         assertTrue(more.contains("if (page.pageFails >= MAX_NEXT_FAILS)"));
         assertTrue(more.contains("put(retry, \"retry\", true)"));
         assertTrue("失败的下一页不能把规则停在错误页码上", more.contains("page.rule.setPage(page.page);"));
+        // 但「脚本跑完、这一页本来就空」（规则常写 `if(MY_PAGE>1){return []}`）是到底，不是失败：
+        // 混在一起时收尾页会走 retry，前端弹「下一页没加载出来，稍后再试」，用户点站内切换器就吃一记误报。
+        assertTrue("空页要按到底收尾", more.contains("if (!next.loadError)"));
+        assertTrue("出错标记由 load 维护", source.contains("page.loadError = true;"));
+        assertTrue("空页收尾要清零失败计数并关翻页", more.contains("page.canPage = false;\n                SpiderDebug.log(TAG, \"hikerView more 本页无内容"));
         String js = readAsset("app.js");
         assertTrue(js.contains("result.retry"));
         assertFalse("catch 里不许再把 canPage 打死", methodBody(js, "function more()").contains("state.canPage = false"));
+    }
+
+    @Test
+    public void scriptResolvedAddressIsDirectAndKeepsEpisodeIndex() throws Exception {
+        String source = readSession();
+        // ① 视图已经替规则跑完 @lazyRule，拿到的就是取流地址：这个事实要一路带到播放，
+        //    否则 /stream/xxx?ts=&sign= 这种没有后缀的音频流会被判成网页（parse=1）去嗅探。
+        String play = methodBody(source, "private JSONObject play(String url, String name, int index, boolean fromScript)");
+        assertTrue("脚本解析出的 http 地址要按手册语义标直链", play.contains("#isVideo=true#"));
+        assertTrue(play.contains("fromScript"));
+        String spider = readSource(Path.of("com", "fongmi", "android", "tv", "plugin", "hiker", "HikerSpider.java"));
+        String content = methodBody(spider, "public String playerContent(String flag, String id, List<String> vipFlags)");
+        assertTrue("isVideo=true 剥之前要先读出来", content.contains("boolean taggedDirect = url.contains(\"#isVideo=true#\");"));
+        assertTrue("直链判定要纳入这个标记", content.contains("|| taggedDirect"));
+        // ② 没有详情规则时不能把下标写成 -1：queueRequest 靠它认「点的是这一页的哪一集」，
+        //    丢了整页剧集与线路就一起丢，播放页只剩一集。
+        String detail = methodBody(source, "private JSONObject openDetail(String url, String title, String extra, ArticleList item, boolean fromScript)");
+        assertTrue("末层播放必须带上真实下标", detail.contains("indexOfItem(page == null ? null : page.raw, item)"));
+        assertFalse("不许再传 -1", detail.contains("return play(url, title, -1);"));
+        // ③ 区间行（1-50/51-100…）的当前段名要当线路名
+        assertTrue(source.contains("HikerSpider.rangeSegmentName(page.raw)"));
+        assertTrue(spider.contains("public static String rangeSegmentName(List<ArticleList> items)"));
     }
 
     private static String readSession() throws Exception {
