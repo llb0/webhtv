@@ -95,14 +95,31 @@ public class HikerSpider extends Spider {
                     return size() > MAX_PENDING;
                 }
             });
-    /** 当前这一集已经解析好的报文：播放页起播时直接复用，别把同一集解析两遍。 */
-    private static final java.util.Map<String, String> PENDING_PLAY =
-            java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<String, String>(8, 0.75f, true) {
+    /**
+     * 当前这一集已经解析好的报文：播放页起播时直接复用，别把同一集解析两遍。
+     *
+     * <p>存进来的必须是 {@link #playerContent} 的**完整报文**（{@code {"parse":…,"url":…,"header":…}}），
+     * 不是那个裸直链：{@code playerContent} 命中暂存时是把它整个当返回值交给宿主的，裸地址交回去，
+     * 宿主解析报文失败就是「url 为空」，界面上直接报「播放地址加载失败」。
+     */
+    private static final java.util.Map<String, PendingPlay> PENDING_PLAY =
+            java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<String, PendingPlay>(8, 0.75f, true) {
                 @Override
-                protected boolean removeEldestEntry(java.util.Map.Entry<String, String> eldest) {
+                protected boolean removeEldestEntry(java.util.Map.Entry<String, PendingPlay> eldest) {
                     return size() > MAX_PENDING;
                 }
             });
+
+    /** 一次播放暂存：写入时刻 + 报文正文。时刻用来过期，和暂存剧集同一道闸门。 */
+    private static final class PendingPlay {
+        final long at;
+        final String content;
+
+        PendingPlay(long at, String content) {
+            this.at = at;
+            this.content = content;
+        }
+    }
     private static final int MAX_PENDING = 8;
     /**
      * 暂存剧集的有效期。点播后播放页取详情是立刻发生的，几秒内就消费掉了；超过这个时长还留在表里的
@@ -950,10 +967,21 @@ public class HikerSpider extends Spider {
         }
     }
 
-    /** 这一集刚才已经解析过（海阔视图点击时），播放页起播直接复用。 */
+    /**
+     * 这一集刚才已经解析过（海阔视图点击时），播放页起播直接复用。
+     *
+     * <p>{@code content} 必须是 {@code playerContent} 的完整报文；只传直链一律不存，
+     * 否则播放页拿到的是一个解析不了的「报文」，结果就是空地址 + 播放地址加载失败。
+     */
     public static void putPendingPlay(String url, String content) {
         if (TextUtils.isEmpty(url) || TextUtils.isEmpty(content)) return;
-        PENDING_PLAY.put(url.trim(), content);
+        String body = content.trim();
+        if (!body.startsWith("{")) {
+            SpiderDebug.log(TAG, "暂存播放报文不是报文，忽略 len=%d 前缀=%s",
+                    body.length(), body.length() > 40 ? body.substring(0, 40) : body);
+            return;
+        }
+        PENDING_PLAY.put(url.trim(), new PendingPlay(System.currentTimeMillis(), body));
     }
 
     /**
@@ -991,8 +1019,21 @@ public class HikerSpider extends Spider {
         return at != null && System.currentTimeMillis() - at <= PENDING_ONLY_TTL_MS;
     }
 
+    /**
+     * 取走暂存报文（一次性消费）。过期的直接丢掉、返回 null，让调用方照常规解析再跑一遍：
+     * 宁可多跑一次脚本，也不能拿二十秒前解析出来的地址去起播（地址可能已经失效）。
+     */
     private static String takePendingPlay(String url) {
-        return TextUtils.isEmpty(url) ? null : PENDING_PLAY.remove(url.trim());
+        if (TextUtils.isEmpty(url)) return null;
+        PendingPlay pending = PENDING_PLAY.remove(url.trim());
+        if (pending == null) return null;
+        long age = System.currentTimeMillis() - pending.at;
+        if (pending.at <= 0 || age > PENDING_TTL_MS) {
+            SpiderDebug.log(TAG, "暂存报文已过期 age=%dms 上限=%dms，弃用改走常规解析", age, PENDING_TTL_MS);
+            return null;
+        }
+        SpiderDebug.log(TAG, "取用暂存报文 age=%dms len=%d", age, pending.content.length());
+        return pending.content;
     }
 
     /**
@@ -2251,6 +2292,9 @@ public class HikerSpider extends Spider {
                 SpiderDebug.log(TAG, "player 阅读条目没取到正文 id=%s", url.substring(0, Math.min(64, url.length())));
                 return "";
             }
+            // 地址是不是规则脚本解析出来的（@lazyRule 返回的结果）。对齐本体：
+            // 脚本给的 http(s) 就是最终取流地址，直接播，不再按扩展名判「要不要嗅探」。
+            boolean fromRule = false;
             if (url.contains("@lazyRule=")) {
                 // 用 indexOf 切，不用 split：脚本正文里也可能出现 "@lazyRule="（拼二次解析地址），
                 // split 会把它拆断，只有第一段是地址、其余全部是脚本。
@@ -2297,6 +2341,7 @@ public class HikerSpider extends Spider {
                     url = base;
                 } else {
                     url = stripMarks(resolved);
+                    fromRule = true;
                     SpiderDebug.log(TAG, "player lazyRule 解析出地址 url=%s", url);
                 }
                 // x5Play:// 是「播放包」前缀（本体 clearTag 先剥它，再由 getPlayData 解析 {urls:[…]}）。
@@ -2435,9 +2480,14 @@ public class HikerSpider extends Spider {
             // 音频文件也是「直链」：Host 的 SNIFFER 正则只列了 m3u8/mp4/mp3/m4a/aac 那几种，
             // flac/wav/ogg/opus/ape 一律不算视频，于是 .flac 被判成 parse=1 丢给 WebView 嗅探，
             // 30 秒后什么也拿不到。音乐模块的取流地址正是这类文件（解析：kuwo 的 .flac）。
+            // 脚本解析出来的 http(s) 地址就是这一集的取流地址：本体拿到它直接播，
+            // 不看扩展名。按扩展名判会把「/stream/xxx?ts=&sign=」这种没有后缀的音频/视频流
+            // 判成网页丢去嗅探，30 秒后什么也拿不到（听书、部分短剧都是这种地址）。
             boolean direct = !sniffUrl.startsWith("hiker://")
                     && (com.fongmi.android.tv.utils.Sniffer.isVideoFormat(sniffUrl)
-                    || com.fongmi.android.tv.utils.AudioUtil.isAudioUrl(sniffUrl));
+                    || com.fongmi.android.tv.utils.AudioUtil.isAudioUrl(sniffUrl)
+                    || fromRule
+                    || taggedDirect);
             JSONObject header = playHeader();
             // JSON 播放数据自带的请求头（{"headers":{…}} / {"headers":[{…}]}）优先级最高：
             // 这是规则针对这一集专门算出来的头，缺了站点直接拒。
