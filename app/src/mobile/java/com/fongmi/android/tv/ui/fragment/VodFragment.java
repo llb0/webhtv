@@ -10,6 +10,7 @@ import android.view.View;
 import android.view.ViewGroup;
 
 import androidx.annotation.NonNull;
+import androidx.core.graphics.ColorUtils;
 import androidx.annotation.Nullable;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
@@ -652,12 +653,39 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
      */
     private void applyHikerBackdrop(boolean on) {
         int color = on ? hikerPageBackground() : android.graphics.Color.TRANSPARENT;
-        if (mBinding != null) mBinding.appBar.setBackgroundColor(color);
+        if (mBinding != null) {
+            mBinding.appBar.setBackgroundColor(color);
+            applyHikerBarInk(color);
+        }
         // 没铺过就别去清系统栏：WebHome 的站点可以自己带 scrim，那是它的事，不是这里的。
         if (!on && !mHikerBackdropApplied) return;
         mHikerBackdropApplied = on;
         HomeActivity activity = homeActivity();
         if (activity != null) activity.setHikerBackdrop(on, color);
+    }
+
+    /**
+     * 工具条前景跟着底色明暗走。
+     *
+     * <p>菜单图标在 {@code menu_vod.xml} 里写死 {@code app:iconTint="@color/white"}、标题也是白字，
+     * 而海阔视图浅色页面的底色是纯白（{@code style.css --bg #ffffff}）—— 白底白字就什么都看不见。
+     * 这里按底色实际的相对亮度决定墨色，不按深浅色开关猜：底色可被规则/用户改写，只有算出来的亮度
+     * 才能保证对比；收起（透明）时回到白色，也就是 menu_vod 本来的样子。
+     */
+    private void applyHikerBarInk(int background) {
+        if (mBinding == null || mBinding.toolbar == null) return;
+        boolean lightSurface = android.graphics.Color.alpha(background) != 0 && ColorUtils.calculateLuminance(background) > 0.5;
+        int ink = lightSurface ? 0xDE000000 : 0xFFFFFFFF;
+        mBinding.title.setTextColor(ink);
+        Menu menu = mBinding.toolbar.getMenu();
+        for (int i = 0; i < menu.size(); i++) {
+            MenuItem item = menu.getItem(i);
+            android.graphics.drawable.Drawable icon = item.getIcon();
+            if (icon == null) continue;
+            icon = icon.mutate();
+            icon.setTint(ink);
+            item.setIcon(icon);
+        }
     }
 
     /** 规则模板的页面底色（与页面自身同一份 --bg）。 */

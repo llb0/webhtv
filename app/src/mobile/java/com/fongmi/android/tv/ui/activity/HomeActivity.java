@@ -3,6 +3,7 @@ package com.fongmi.android.tv.ui.activity;
 import android.app.PendingIntent;
 import android.app.SearchManager;
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.os.Bundle;
@@ -15,6 +16,7 @@ import android.widget.RelativeLayout;
 import androidx.annotation.NonNull;
 import androidx.core.content.pm.ShortcutInfoCompat;
 import androidx.core.content.pm.ShortcutManagerCompat;
+import androidx.core.graphics.ColorUtils;
 import androidx.core.graphics.drawable.IconCompat;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.viewbinding.ViewBinding;
@@ -86,6 +88,9 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
     private WebHomeChromeController mChrome;
     /** 海阔视图铺过的底色是否还在；只在「铺过」时才复位，免得洗掉 WebHome 站点自己的 scrim。 */
     private boolean hikerBackdropPainted;
+    /** 底栏原来的着色（selector_nav：未选中写死白色），铺底色时换成深墨，收起时按原样还回去。 */
+    private ColorStateList navIconTint;
+    private ColorStateList navTextTint;
     private Config mStartupConfig;
     private boolean mStartupActionDone;
     private boolean wideWindow;
@@ -95,7 +100,10 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
 
     @Override
     protected ViewBinding getBinding() {
-        return mBinding = ActivityHomeBinding.inflate(getLayoutInflater());
+        mBinding = ActivityHomeBinding.inflate(getLayoutInflater());
+        navIconTint = mBinding.navigation.getItemIconTintList();
+        navTextTint = mBinding.navigation.getItemTextColor();
+        return mBinding;
     }
 
     @Override
@@ -484,7 +492,26 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
         else if (!hikerBackdropPainted) return;
         else hikerBackdropPainted = false;
         mBinding.navigation.setBackgroundColor(paint ? color : Color.TRANSPARENT);
+        // 底栏的前景也得跟着底色走：selector_nav 把未选中项写死成白色，浅色页面底色（纯白）上等于看不见。
+        // 只在底色确实浅的时候换，深色底色沿用原着色，收起时一律还原，不动别处的主题。
+        boolean lightSurface = paint && Color.alpha(color) != 0 && ColorUtils.calculateLuminance(color) > 0.5;
+        ColorStateList tint = lightSurface ? navLightInk() : navIconTint;
+        mBinding.navigation.setItemIconTintList(tint);
+        mBinding.navigation.setItemTextColor(lightSurface ? tint : navTextTint);
         if (mChrome != null) mChrome.setBarScrim(paint ? color : Color.TRANSPARENT);
+    }
+
+    /**
+     * 浅色底上的底栏着色：选中色取主题的 {@code colorPrimary}（不写死），未选中换成深墨。
+     *
+     * <p>只改未选中那一项：{@code selector_nav} 里它是 {@code @color/white}，浅色底上不可见。
+     */
+    private ColorStateList navLightInk() {
+        int accent = com.google.android.material.color.MaterialColors.getColor(mBinding.navigation,
+                com.google.android.material.R.attr.colorPrimary);
+        return new ColorStateList(
+                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
+                new int[]{accent, 0x8A000000});
     }
 
     /** 让点播页按当前状态重铺一次（回到点播、深浅色变化），不是海阔视图就复位。 */

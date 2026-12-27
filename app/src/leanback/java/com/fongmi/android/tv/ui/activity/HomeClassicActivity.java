@@ -664,7 +664,15 @@ public class HomeClassicActivity extends BaseActivity implements CustomTitleView
      * 浅 {@code #ffffff}），与面板的 isNight() 同一来源。换源、切视图、回原生列表就恢复透明。
      */
     private void applyHikerBackdrop(boolean on) {
-        mBinding.toolbar.setBackgroundColor(on ? hikerPageBackground() : android.graphics.Color.TRANSPARENT);
+        int color = on ? hikerPageBackground() : android.graphics.Color.TRANSPARENT;
+        mBinding.toolbar.setBackgroundColor(color);
+        // 顶栏的字（站点名、时钟）写死白色：浅色页面的底色是纯白，白底白字就看不见了。
+        // 按底色算出来的亮度决定墨色，不按深浅色开关猜（底色可被规则改写）；透明时回到白色。
+        boolean lightSurface = android.graphics.Color.alpha(color) != 0
+                && androidx.core.graphics.ColorUtils.calculateLuminance(color) > 0.5;
+        int ink = lightSurface ? 0xDE000000 : 0xFFFFFFFF;
+        mBinding.title.setTextColor(ink);
+        mBinding.clock.setTextColor(ink);
     }
 
     private int hikerPageBackground() {

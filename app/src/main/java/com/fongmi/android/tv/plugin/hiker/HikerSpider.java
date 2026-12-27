@@ -3050,7 +3050,11 @@ public class HikerSpider extends Spider {
                 }
                 continue;
             }
-            if (TextUtils.isEmpty(item.getUrl())) continue;
+            // 空地址的 chip 不能一律丢：筛选组的名字（UI.tag）与当前取值（UI.chip 选中态）
+            // 都是空地址，有的源写 hiker://empty，有的源直接写空串。把空串也丢掉，这一行就没有组名了，
+            // 于是类型/地区/年份/排序四行一起被当成站点层（日志 `筛选 组=2 站点:21`，两排选项混在一个组、
+            // 同一组里出现两个「全部」）。只丢既没地址又没标题的真空项。
+            if (TextUtils.isEmpty(item.getUrl()) && TextUtils.isEmpty(cleanTitle(item.getTitle()))) continue;
             row.add(item);
         }
         if (!row.isEmpty()) rows.add(row);
@@ -3214,11 +3218,13 @@ public class HikerSpider extends Spider {
         String title = item.getTitle();
         String url = item.getUrl() == null ? "" : item.getUrl().trim();
         if (isFoldClick(url) || isFilterClick(url) || isDeadAction(title)) return false;
-        // 选中项（UI.chip 的当前取值）也是「不可点的空地址」，而且紧跟着同排选项 —— 光看结构
-        // 和组名完全一样。规则不用底色、只用标题引号标当前值时（影视类的 类型/地区/年份 三组都是
-        // 这么标的），选中项就被判成组名从取值里剔掉：筛选里少了一项，宿主 mExtends 里的值也再没有
-        // 能对上的选项，选中态只能落到第一项「全部」。标记即选中，选中态就不是组名。
-        if (isChipSelected(item, false)) return false;
+        // 选中项（UI.chip 的当前取值）也是「不可点的空地址」，结构上和组名一模一样，只能看标记：
+        // ①选中底色（extra 里有 backgroundColor 这个键）；②手写 layout 规则才有的标题前缀引号/✓。
+        // 不看色值也不看字形颜色：选中底色是各规则自己配的（白字、彩字、五彩底色都有），
+        // 按某个具体颜色写死，换个源就翻车——聚合大全V2 那种 W = ““”” 给每个 chip 都套引号，
+        // 组名与选项同前缀，一按前缀判就把组名全判成选中项（类型/地区/年份/排序四行丢掉组名，
+        // 整行并进站点组，筛选里只剩一个混杂组，选中的分类也跟着消失）。
+        if (hasSelectionBg(item) || hasPlainSelectionMark(item)) return false;
         String extra = item.getExtra();
         if (TextUtils.isEmpty(extra)) {
             // 规则自己手写的行标签（「站点：」「分类：」）：它们就是 UI.tag 推的组名，
@@ -3236,6 +3242,27 @@ public class HikerSpider extends Spider {
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    /**
+     * 同一组里同名选项只留一项：规则自己就会造出重复。
+     *
+     * <p>4K影视 的年份组是 {@code ['全部'].concat(f.years)}，服务端 {@code f.years} 本身也带「全部」，
+     * 于是这一组天生是两个「全部」。宿主照原样铺出来就是重复项，点下去还分不清点的是哪一个，
+     * 只能按名字去重；带 {@code sel} 的那一项优先保留。
+     */
+    private static void putValueOnce(JSONArray values, JSONObject value) {
+        if (values == null || value == null) return;
+        String name = value.optString("n");
+        for (int i = 0; i < values.length(); i++) {
+            JSONObject old = values.optJSONObject(i);
+            if (old == null || !name.equals(old.optString("n"))) continue;
+            boolean oldSel = old.optBoolean("sel");
+            boolean newSel = value.optBoolean("sel");
+            if (newSel && !oldSel) values.put(i, value);
+            return;
+        }
+        values.put(value);
     }
 
     /** 筛选组的选项：不是组名，且要么可点、要么是选中态 chip。 */
@@ -3859,9 +3886,34 @@ public class HikerSpider extends Spider {
     private static boolean isRowSelectedChip(ArticleList item, boolean trustBg) {
         if (item == null) return false;
         String url = item.getUrl() == null ? "" : item.getUrl().trim();
-        // 组名也是空地址，但组名不带点击脚本、后面还跟着选项：调用方先排掉组名。
+        // 组名与当前值都是空地址，区分交给「同一行」的组名判据（isFilterTag/isGroupNameAt）：
+        // 调用方在取值前已经按行把组名排掉了，剩下的空地址项就是这一组当前的取值。
+        // 不在这里再按颜色/字形猜一次：猜错就整组标不上选中，选中态又落回第一个。
         if (isBlankChipUrl(url)) return true;
         return isChipSelected(item, trustBg);
+    }
+
+    /**
+     * 手写 layout 规则的「当前项」表态：标题前缀引号/✓（Av大聚合、岛那种写法）。
+     *
+     * <p>只看没有颜色标记的标题：{@code UI.chip}/{@code UI.tag} 推出来的标题一律带 {@code <font color>}，
+     * 而它们的公共前缀（聚合大全V2 是 {@code W = ““””}）组名和选项都有，前缀在那里没有区分意义，
+     * 只能交给底色的有无来判断。手写规则没有这层包装，前缀才是真表态。
+     */
+    private static boolean hasPlainSelectionMark(ArticleList item) {
+        if (item == null) return false;
+        String title = item.getTitle();
+        if (TextUtils.isEmpty(title)) return false;
+        if (title.contains("<font") || title.contains("<b>")) return false;
+        String t = title.trim();
+        return t.startsWith("“") || t.startsWith("‘") || t.startsWith("✓");
+    }
+
+    /** 选中项自带底色：{@code UI.chip} 的 on 分支写的 {@code backgroundColor}，组名（UI.tag）没有。 */
+    private static boolean hasSelectionBg(ArticleList item) {
+        if (item == null) return false;
+        String extra = item.getExtra();
+        return extra != null && extra.contains("backgroundColor");
     }
 
     /** 这一行里带底色的项多不多：多了是规则给整排上的配色，不是选中态。 */
@@ -4663,7 +4715,7 @@ public class HikerSpider extends Spider {
                 value.put("n", title);
                 value.put("v", chipScriptFor(label, title, url));
                 value.put("sel", isRowSelectedChip(item, trustBg));
-                values.put(value);
+                putValueOnce(values, value);
             }
         }
         // ③ 动态分类封装（yi/dynamicClass 这类）：先一组「大类」chip，然后每个大类各跟一组子类 chip，
