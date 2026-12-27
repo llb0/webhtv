@@ -3784,4 +3784,5 @@
 <string name="hiker_clipboard_message">“%1$s” found in the clipboard. Import it now?</string>
     <string name="hiker_clipboard_cloud_message">A hiker mini-program code is in the clipboard. Import it now?</string>
 <string name="hiker_clipboard_import">Import</string>
+<string name="player_audio_flag">Lines</string>
 </resources>

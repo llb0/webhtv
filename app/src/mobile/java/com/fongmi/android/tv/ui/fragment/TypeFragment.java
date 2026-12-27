@@ -6,6 +6,8 @@ import android.view.Gravity;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.text.TextUtils;
+import android.view.View;
+import com.fongmi.android.tv.R;
 import android.view.LayoutInflater;
 import android.view.ViewGroup;
 
