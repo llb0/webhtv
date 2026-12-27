@@ -507,8 +507,11 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
      * <p>只改未选中那一项：{@code selector_nav} 里它是 {@code @color/white}，浅色底上不可见。
      */
     private ColorStateList navLightInk() {
-        int accent = com.google.android.material.color.MaterialColors.getColor(mBinding.navigation,
-                com.google.android.material.R.attr.colorPrimary);
+        // 选中色不去引任何 attr 常量，直接沿用原始 selector_nav 里已经解析好的选中色
+        // （它就是 ?attr/colorPrimary）；实在取不到才回落到主题快照的 PRIMARY 槽。
+        int accent = 0;
+        if (navIconTint != null) accent = navIconTint.getColorForState(new int[]{android.R.attr.state_checked}, 0);
+        if (accent == 0) accent = com.fongmi.android.tv.theme.ThemeController.current().colorPrimary();
         return new ColorStateList(
                 new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
                 new int[]{accent, 0x8A000000});

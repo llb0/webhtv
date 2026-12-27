@@ -3253,16 +3253,20 @@ public class HikerSpider extends Spider {
      */
     private static void putValueOnce(JSONArray values, JSONObject value) {
         if (values == null || value == null) return;
-        String name = value.optString("n");
-        for (int i = 0; i < values.length(); i++) {
-            JSONObject old = values.optJSONObject(i);
-            if (old == null || !name.equals(old.optString("n"))) continue;
-            boolean oldSel = old.optBoolean("sel");
-            boolean newSel = value.optBoolean("sel");
-            if (newSel && !oldSel) values.put(i, value);
-            return;
+        // org.json 的 put 会抛 JSONException，而这个方法不在调用方的 try 里，自己兜住。
+        try {
+            String name = value.optString("n");
+            for (int i = 0; i < values.length(); i++) {
+                JSONObject old = values.optJSONObject(i);
+                if (old == null || !name.equals(old.optString("n"))) continue;
+                boolean oldSel = old.optBoolean("sel");
+                boolean newSel = value.optBoolean("sel");
+                if (newSel && !oldSel) values.put(i, value);
+                return;
+            }
+            values.put(value);
+        } catch (Throwable ignored) {
         }
-        values.put(value);
     }
 
     /** 筛选组的选项：不是组名，且要么可点、要么是选中态 chip。 */
