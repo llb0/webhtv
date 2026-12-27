@@ -102,6 +102,8 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     private Result mResult;
     private String mChromeMode = WebHomeChrome.NORMAL;
     private int mHomeWebTopMargin;
+    /** 海阔视图的铺底色是否已生效；只在「铺过」时才去复位，免得把 WebHome 站点自己的 scrim 洗掉。 */
+    private boolean mHikerBackdropApplied;
     private Device pendingApkDevice;
     /** 海阔视图这一次进页面已经拉起过没有：避免 loadHome 被反复触发时叠出多个页面。 */
     /** 海阔视图内嵌面板：海阔源直接在列表区域渲染，不套宿主的顶栏与工具条。 */
@@ -595,6 +597,8 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         if (mHiker == null) return;
         mBinding.hikerView.setVisibility(View.GONE);
         mHikerExitPassthrough = false;
+        // 退出海阔视图就恢复：工具条带与系统栏回到透明，壁纸照旧。
+        applyHikerBackdrop(false);
         // chrome 交给接下来的加载路径决定：WebHome 按站点自己的模式摆位（可能是 edge），
         // 原生列表走 showNativeContent()/homeContent() 里的 requestNormalChrome()。
         // 这里顺手改一次，会把 WebHome 记住的全屏模式洗成常态。
@@ -602,6 +606,7 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
 
     /** 彻底拆掉面板；换源或离开页面时用，{@code releaseSession} 决定要不要连页面栈一起丢。 */
     private void destroyHikerPage(boolean releaseSession) {
+        applyHikerBackdrop(false);
         if (mHiker != null) {
             mBinding.hikerView.removeAllViews();
             mHiker.destroy(releaseSession);
@@ -631,6 +636,45 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
             mBinding.hikerView.setLayoutParams(margins);
         }
         updateToolbarMenu();
+        applyHikerBackdrop(true);
+    }
+
+    /**
+     * 海阔视图铺底色：把页面底色延伸到工具条那一条与状态栏、底部导航条上，不动 WebView 的尺寸。
+     *
+     * <p>页面底色是规则模板里写死的 {@code --bg}（{@code assets/hiker-view/style.css}：
+     * 深色 {@code #121212} / 浅色 {@code #ffffff}），与面板的 isNight() 同一个来源，
+     * 所以这里不需要取样、也不会有渐变对不上的问题。
+     *
+     * <p>只铺「这一块内容区周围那一圈空档」：工具条带（appBar 背景）、状态栏与系统导航条
+     * （由 {@code WebHomeChromeController} 的系统栏底色接管）。它不是外壳主题：切到原生列表、
+     * 换源、切视图一律由 {@link #applyHikerBackdrop(boolean)} 的 false 一侧恢复透明。
+     */
+    private void applyHikerBackdrop(boolean on) {
+        int color = on ? hikerPageBackground() : android.graphics.Color.TRANSPARENT;
+        if (mBinding != null) mBinding.appBar.setBackgroundColor(color);
+        // 没铺过就别去清系统栏：WebHome 的站点可以自己带 scrim，那是它的事，不是这里的。
+        if (!on && !mHikerBackdropApplied) return;
+        mHikerBackdropApplied = on;
+        HomeActivity activity = homeActivity();
+        if (activity != null) activity.setHikerBackdrop(on, color);
+    }
+
+    /** 规则模板的页面底色（与页面自身同一份 --bg）。 */
+    private int hikerPageBackground() {
+        return mHikerListener.isNight() ? 0xFF121212 : 0xFFFFFFFF;
+    }
+
+    /**
+     * 回到点播、或深浅色变了以后重铺一次；当前不是海阔视图（原生列表/WebHome）就复位。
+     *
+     * <p>宿主底栏是全局导航，只有「点播选中 + 海阔视图可见」才该铺；其余位置由
+     * {@code HomeActivity.setHikerBackdrop} 的 active 判据挡掉。
+     */
+    public void syncHikerBackdrop() {
+        if (mBinding == null) return;
+        boolean on = mHiker != null && mBinding.hikerView.getVisibility() == View.VISIBLE;
+        applyHikerBackdrop(on);
     }
 
     /**

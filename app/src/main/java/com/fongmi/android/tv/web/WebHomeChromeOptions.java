@@ -76,4 +76,12 @@ public final class WebHomeChromeOptions {
         String value = TextUtils.isEmpty(style) ? STYLE_AUTO : style.trim().toLowerCase(Locale.ROOT);
         return STYLE_LIGHT.equals(value) || STYLE_DARK.equals(value) ? value : STYLE_AUTO;
     }
+
+    /**
+     * 只换系统栏底色，其余（模式、图标深浅、恢复入口）原样：海阔视图要把状态栏与系统导航条
+     * 刷成内容区底色，这样做不必动 WebView 的尺寸，也不会把站点自己的 chrome 模式洗掉。
+     */
+    public WebHomeChromeOptions withScrim(int top, int bottom) {
+        return new WebHomeChromeOptions(mode, statusBarStyle, navigationBarStyle, restoreAffordance, top, bottom);
+    }
 }

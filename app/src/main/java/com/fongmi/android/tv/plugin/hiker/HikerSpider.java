@@ -3214,6 +3214,11 @@ public class HikerSpider extends Spider {
         String title = item.getTitle();
         String url = item.getUrl() == null ? "" : item.getUrl().trim();
         if (isFoldClick(url) || isFilterClick(url) || isDeadAction(title)) return false;
+        // 选中项（UI.chip 的当前取值）也是「不可点的空地址」，而且紧跟着同排选项 —— 光看结构
+        // 和组名完全一样。规则不用底色、只用标题引号标当前值时（影视类的 类型/地区/年份 三组都是
+        // 这么标的），选中项就被判成组名从取值里剔掉：筛选里少了一项，宿主 mExtends 里的值也再没有
+        // 能对上的选项，选中态只能落到第一项「全部」。标记即选中，选中态就不是组名。
+        if (isChipSelected(item, false)) return false;
         String extra = item.getExtra();
         if (TextUtils.isEmpty(extra)) {
             // 规则自己手写的行标签（「站点：」「分类：」）：它们就是 UI.tag 推的组名，
@@ -3814,15 +3819,8 @@ public class HikerSpider extends Spider {
         // 这一行里带底色的多了，就说明这批颜色是配色不是选中态（聚合大全V2 影视的
         // ➦/精选推荐/电影/剧集/综艺/动漫 六项全都带底色）—— 全当选中，筛选条上就是「全都选中」，
         // 点哪一项都像是点已选中项，看着就是「筛选无效」。同 detail 的判法：一两个才算选中。
-        int withBg = 0;
-        for (ArticleList chip : chips) {
-            String extra = chip == null ? null : chip.getExtra();
-            if (extra != null && extra.contains("backgroundColor")) withBg++;
-        }
-        boolean trustBg = withBg <= 2;
-        if (!trustBg) {
-            SpiderDebug.log(TAG, "子类 chips 行有 %d 项带底色，按配色处理，不用底色判选中", withBg);
-        }
+        boolean trustBg = rowTrustBg(chips);
+        String label = isGroupNameAt(chips, 0) ? cleanTitle(chips.get(0).getTitle()) : "";
         for (int i = 0; i < chips.size(); i++) {
             ArticleList item = chips.get(i);
             if (isGroupNameAt(chips, i)) continue;
@@ -3835,22 +3833,63 @@ public class HikerSpider extends Spider {
             if (isDeadAction(item.getTitle())) continue;
             String title = chipName(item.getTitle());
             if (TextUtils.isEmpty(title)) continue;
-            String url = raw;
-            if (isBlankChipUrl(url)) {
-                // 当前选中那一项的地址被规则置空（UI.chip 选中态）：同名缓存里有真实脚本就补回来。
-                // 补不到也照样留在这一组里 —— 它代表「就停在这一页」，宿主点它等于重抓当前页，
-                // 把这一项丢掉会让筛选条少一个选项（首屏第一次进来时缓存还是空的，最容易踩到）。
-                String cached = CATE_URL_CACHE.get(siteId + "|" + title);
-                if (!TextUtils.isEmpty(cached)) url = cached;
-            }
+            // 当前选中那一项的地址被规则置空（UI.chip 选中态）：这一项必须留在组里并标成选中 ——
+            // 它代表「就停在这一页」，丢掉它筛选里就少了一个选项，宿主也再没有能对上 mExtends 的值。
+            // 真实脚本按「组名|标题」从缓存补回来（补不到就留空，点它等于重抓当前页）。
+            String url = chipScriptFor(label, title, raw);
             JSONObject value = new JSONObject();
             value.put("n", title);
             value.put("v", url);
             // 规则自己标了底色的那一项（海阔的 chip 常共用同一基址，光按 v 比会给整排都标上选中）。
-            value.put("sel", isChipSelected(item, trustBg));
+            value.put("sel", isRowSelectedChip(item, trustBg));
             values.put(value);
         }
         return values;
+    }
+
+    /**
+     * 一行筛选/子类 chip 里「哪一项是当前值」—— 全链路只留这一处判据。
+     *
+     * <p>海阔的 {@code UI.chip} 把当前取值渲染成三种样子：①地址被置空（{@code hiker://empty}，
+     * 点它等于重抓本页，规则里最常见）；②标题带引号/✓ 标记；③带唯一的 {@code backgroundColor}。
+     * 第①种以前两头都栽：按「空地址 = 组名」被判成组名从取值里剔掉（选中项在筛选里消失）；
+     * 留下的空地址又与宿主 mExtends 里记的脚本对不上，{@code Filter.markSelected} 只能落到第一项 ——
+     * 选中态闪一下回到「全部」。空地址在这一行里只能解释成「当前值」。
+     */
+    private static boolean isRowSelectedChip(ArticleList item, boolean trustBg) {
+        if (item == null) return false;
+        String url = item.getUrl() == null ? "" : item.getUrl().trim();
+        // 组名也是空地址，但组名不带点击脚本、后面还跟着选项：调用方先排掉组名。
+        if (isBlankChipUrl(url)) return true;
+        return isChipSelected(item, trustBg);
+    }
+
+    /** 这一行里带底色的项多不多：多了是规则给整排上的配色，不是选中态。 */
+    private static boolean rowTrustBg(List<ArticleList> row) {
+        if (row == null) return false;
+        int withBg = 0;
+        for (ArticleList chip : row) {
+            if (chip == null) continue;
+            String extra = chip.getExtra();
+            if (extra != null && extra.contains("backgroundColor")) withBg++;
+        }
+        if (withBg > 2) SpiderDebug.log(TAG, "子类 chips 行有 %d 项带底色，按配色处理，不用底色判选中", withBg);
+        return withBg <= 2;
+    }
+
+    /** 空地址（规则把选中项置空）按「组名|标题」取回真实点击脚本；拿到脚本的一并记下来。 */
+    private String chipScriptFor(String label, String title, String raw) {
+        boolean blank = isBlankChipUrl(raw);
+        if (!blank && !TextUtils.isEmpty(raw)) {
+            CATE_URL_CACHE.put(chipScriptKey(label, title), raw);
+            return raw;
+        }
+        String cached = CATE_URL_CACHE.get(chipScriptKey(label, title));
+        return TextUtils.isEmpty(cached) ? raw : cached;
+    }
+
+    private String chipScriptKey(String label, String title) {
+        return siteId + "|" + (label == null ? "" : label) + "|" + (title == null ? "" : title);
     }
 
     /**
@@ -4273,7 +4312,7 @@ public class HikerSpider extends Spider {
     private JSONArray chipLayerValues(List<ArticleList> items, List<ArticleList> classRow, boolean site) throws Exception {
         JSONArray values = new JSONArray();
         Set<String> seen = new HashSet<>();
-        List<List<ArticleList>> rows = subChipRows(items, classRow);
+        List<List<ArticleList>> rows = site ? siteLayerRows(items, classRow) : subChipRows(items, classRow);
         // 站点行排在最前（上层在上），其余按规则渲染顺序 —— 顺序不靠条目碰巧的先后。
         List<List<ArticleList>> ordered = new ArrayList<>();
         for (List<ArticleList> row : rows) if (isSiteLayerRow(row)) ordered.add(row);
@@ -4290,6 +4329,40 @@ public class HikerSpider extends Spider {
             }
         }
         return values;
+    }
+
+    /**
+     * 「站点/平台」那一层的 chip 行：带自己组名的行（类型/地区/年份/排序…）是**它自己的维度组**，不是站点层。
+     *
+     * <p>{@link #subChipRows} 会先把组名剔除 —— 组名是不可点的空地址 chip，不算 chip 段的一员，于是
+     * 「类型」「地区」「年份」这三行在段里都变成「没有组名、每项都写同一个字面量键（sd_path）」的行，
+     * 一模一样地符合 {@link #isSiteLayerRow} 的第二条判据：三行全被并进一级筛选的「站点」组
+     * （日志里 站点:63 = 类型28 + 地区16 + 年份18 + …），同一排选项既在「类型」组又出现在「站点」组，
+     * 而一个组里同时出现好几个「当前值」（每行一个空地址），宿主只认「唯一 sel」的那一套就整排失效，
+     * 选中态只能落回第一个。判据要回到 {@link #controlRows}（组名还在行里）上看：行里有组名 → 跳过。
+     *
+     * <p>「站点：」「来源：」这种行标签本身是站点层的名字，仍然算站点层（不跳过）。
+     */
+    private List<List<ArticleList>> siteLayerRows(List<ArticleList> items, List<ArticleList> classRow) {
+        List<List<ArticleList>> out = new ArrayList<>();
+        if (items == null) return out;
+        // 维度组的成员（含组名）按对象同一性记下来：它们由 ②（分组名）或分类栏各自挂着，不能再算站点层。
+        java.util.Set<ArticleList> inDimGroup =
+                java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<ArticleList, Boolean>());
+        for (List<ArticleList> row : controlRows(items)) {
+            int tagAt = filterTagIndex(row);
+            if (tagAt < 0) continue;
+            if (isSiteLayerLabel(rowLabel(row))) continue;
+            for (int i = 0; i < row.size(); i++) inDimGroup.add(row.get(i));
+        }
+        for (List<ArticleList> seg : subChipRows(items, classRow)) {
+            // subChipRows 已经按基址分过层，这里只把维度组的成员剔出去，不做二次切段。
+            boolean mine = false;
+            for (ArticleList item : seg) mine |= !inDimGroup.contains(item);
+            if (!mine) continue;
+            if (isSiteLayerRow(seg)) out.add(seg);
+        }
+        return out;
     }
 
     /**
@@ -4565,6 +4638,7 @@ public class HikerSpider extends Spider {
             if (isSameRow(row, classRow)) continue;
             String label = cleanTitle(row.get(tagAt).getTitle());
             if (TextUtils.isEmpty(label)) continue;
+            boolean trustBg = rowTrustBg(row);
             for (int i = tagAt + 1; i < row.size(); i++) {
                 ArticleList item = row.get(i);
                 String url = item.getUrl() == null ? "" : item.getUrl().trim();
@@ -4581,9 +4655,14 @@ public class HikerSpider extends Spider {
                 }
                 // 选中项（url 是 hiker://empty）也要留下来：宿主筛选条靠它显示当前值，
                 // 少了这一项，进页面时每个分组都是空的，看着像「筛选没了」。
+                // 而且这一项必须带 sel：光靠 v 比不出来 —— 规则把选中项的地址置空以后，
+                // 它的 v 是 hiker://empty，宿主 mExtends 里记的是整段点击脚本，永远对不上，
+                // Filter.markSelected 只能落到第一项（选中态闪一下回到「全部」）。
+                // 真实脚本按「组名|标题」从缓存补回来，补到了 v 也就对得上了。
                 JSONObject value = new JSONObject();
                 value.put("n", title);
-                value.put("v", url);
+                value.put("v", chipScriptFor(label, title, url));
+                value.put("sel", isRowSelectedChip(item, trustBg));
                 values.put(value);
             }
         }
@@ -4604,6 +4683,7 @@ public class HikerSpider extends Spider {
             int target = 1 + Math.max(0, active);
             if (target < noLabelRows.size() && !groups.containsKey("分类")) {
                 JSONArray values = new JSONArray();
+                boolean trustBg = rowTrustBg(noLabelRows.get(target));
                 for (ArticleList item : noLabelRows.get(target)) {
                     String url = item.getUrl() == null ? "" : item.getUrl().trim();
                     if (isFoldClick(url)) continue;
@@ -4611,8 +4691,8 @@ public class HikerSpider extends Spider {
                     if (TextUtils.isEmpty(title)) continue;
                     JSONObject value = new JSONObject();
                     value.put("n", title);
-                    value.put("v", url);
-                    value.put("sel", isChipSelected(item));
+                    value.put("v", chipScriptFor("", title, url));
+                    value.put("sel", isRowSelectedChip(item, trustBg));
                     values.put(value);
                 }
                 if (values.length() > 0) groups.put("分类", values);

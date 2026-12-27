@@ -628,11 +628,14 @@ public class HomeClassicActivity extends BaseActivity implements CustomTitleView
     private void hideHikerPage() {
         if (mHiker == null) return;
         mBinding.hikerOverlay.setVisibility(View.GONE);
+        // 退出海阔视图就恢复：顶栏那条带回到透明，壁纸照旧。
+        applyHikerBackdrop(false);
         // 面板收掉后把 chrome 交回常态，后面的 WebHome / 原生列表都按 NORMAL 摆位。
         applyTvChrome(TV_NORMAL);
     }
 
     private void destroyHikerPage(boolean releaseSession) {
+        applyHikerBackdrop(false);
         if (mHiker != null) {
             mBinding.hikerOverlay.removeAllViews();
             mHiker.destroy(releaseSession);
@@ -649,7 +652,26 @@ public class HomeClassicActivity extends BaseActivity implements CustomTitleView
     private void applyHikerChrome() {
         applyTvChrome(TV_NORMAL);
         syncHikerOverlayLayout();
+        applyHikerBackdrop(true);
         if (mHiker != null && mHiker.webView() != null) mHiker.webView().requestFocus();
+    }
+
+    /**
+     * 海阔视图铺底色：电视没有状态栏也没有底部导航，会露出壁纸的只有顶栏那一条空档，
+     * 所以只把工具条那条带的背景刷成页面底色，WebView 的尺寸一点不动。
+     *
+     * <p>底色取自规则模板里写死的 {@code --bg}（{@code assets/hiker-view/style.css}：深 {@code #121212} /
+     * 浅 {@code #ffffff}），与面板的 isNight() 同一来源。换源、切视图、回原生列表就恢复透明。
+     */
+    private void applyHikerBackdrop(boolean on) {
+        mBinding.toolbar.setBackgroundColor(on ? hikerPageBackground() : android.graphics.Color.TRANSPARENT);
+    }
+
+    private int hikerPageBackground() {
+        boolean night = (getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        return night ? 0xFF121212 : 0xFFFFFFFF;
     }
 
     private void syncHikerOverlayLayout() {

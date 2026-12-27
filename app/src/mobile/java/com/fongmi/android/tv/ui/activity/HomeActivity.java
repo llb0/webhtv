@@ -4,6 +4,7 @@ import android.app.PendingIntent;
 import android.app.SearchManager;
 import android.content.Intent;
 import android.content.res.Configuration;
+import android.graphics.Color;
 import android.os.Bundle;
 import android.os.Process;
 import android.text.TextUtils;
@@ -135,6 +136,8 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
     @Override
     protected void onResume() {
         super.onResume();
+        // 从直播/书架/SMB 回到首页时重新铺一次：别的导航上不铺，这里补回来。
+        syncHikerBackdrop();
         if (mBinding.navigation.getMenu().findItem(R.id.smb).isVisible() != Setting.isSmbEntryEnabled()
                 || mBinding.navigation.getMenu().findItem(R.id.reader).isVisible() != Setting.isReaderEntryEnabled()) setNavigation();
     }
@@ -366,14 +369,23 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
         returnVodFromEnhance = false;
         setNavigationVisible(true);
         if (item.getItemId() == R.id.setting) return changeFragment(1);
-        if (item.getItemId() == R.id.vod) return changeFragment(0);
-        if (item.getItemId() == R.id.live) return openLive();
+        if (item.getItemId() == R.id.vod) {
+            boolean changed = changeFragment(0);
+            syncHikerBackdrop();
+            return changed;
+        }
+        if (item.getItemId() == R.id.live) {
+            setHikerBackdrop(false, Color.TRANSPARENT);
+            return openLive();
+        }
         if (item.getItemId() == R.id.reader) {
+            setHikerBackdrop(false, Color.TRANSPARENT);
             startActivity(new Intent(this, ReaderShelfActivity.class));
             syncNavigationSelection();
             return false;
         }
         if (item.getItemId() == R.id.smb) {
+            setHikerBackdrop(false, Color.TRANSPARENT);
             SmbBrowserActivity.start(this);
             syncNavigationSelection();
             return false;
@@ -399,6 +411,8 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
         boolean changed = mManager.change(position);
         if (changed) currentPosition = position;
         refreshWebHomeChromeLayout();
+        // 只要不是点播页，铺的底色就该收回去（设置页、以及从设置页回到点播都由 syncHikerBackdrop 收口）。
+        if (position != 0) setHikerBackdrop(false, Color.TRANSPARENT);
         return changed;
     }
 
@@ -453,6 +467,28 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
             return;
         }
         if (mChrome != null) mChrome.setLegacyToolbar(visible);
+    }
+
+    /**
+     * 海阔视图铺底色：把这一块内容区的底色刷到状态栏与底部导航条上，不动 WebView 的尺寸。
+     *
+     * <p>只有「点播选中 + 当前源是海阔视图」时才铺（{@link #isWebHomeChromeActive()}）。切到直播/书架/设置、
+     * 换源、切回原生列表时一律按 {@code on=false} 恢复：底色是内容区的延伸，不是外壳主题。
+     */
+    public void setHikerBackdrop(boolean on, int color) {
+        boolean paint = on && isWebHomeChromeActive();
+        // 只在「自己铺过」时才去清：WebHome 站点可以自带 scrim，那不是这里该洗的。
+        if (paint) hikerBackdropPainted = true;
+        else if (!hikerBackdropPainted) return;
+        else hikerBackdropPainted = false;
+        mBinding.navigation.setBackgroundColor(paint ? color : Color.TRANSPARENT);
+        if (mChrome != null) mChrome.setBarScrim(paint ? color : Color.TRANSPARENT);
+    }
+
+    /** 让点播页按当前状态重铺一次（回到点播、深浅色变化），不是海阔视图就复位。 */
+    private void syncHikerBackdrop() {
+        if (mManager == null) return;
+        if (mManager.getFragment(0) instanceof VodFragment fragment) fragment.syncHikerBackdrop();
     }
 
     public void refreshWebHomeChromeState() {

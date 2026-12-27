@@ -100,6 +100,21 @@ final class WebHomeChromeController {
         apply(WebHomeChromeOptions.from(payload, mode));
     }
 
+    /**
+     * 只把状态栏与系统导航条刷成给定底色，模式与其它 chrome 选项都不动。
+     *
+     * <p>海阔视图里整块内容区的底色是规则页面自己的 {@code --bg}，与宿主壁纸差得远时会在
+     * 状态栏、导航条那两条空档上露出一条很突兀的边。让 WebView 伸进状态栏要改 topMargin、
+     * WebView padding 与绘制顺序，等于重排一次尺寸；这里改成「把系统栏刷成同一个色」，
+     * WebView 的尺寸一点不动，视觉上是同一块底色连着走。
+     */
+    void setBarScrim(int color) {
+        if (options == null) return;
+        if (options.topScrim == color && options.bottomScrim == color) return;
+        options = options.withScrim(color, color);
+        refreshLayout();
+    }
+
     void setLegacyToolbar(boolean visible) {
         apply(visible ? WebHomeChromeOptions.normal() : WebHomeChromeOptions.legacyImmersive());
     }
