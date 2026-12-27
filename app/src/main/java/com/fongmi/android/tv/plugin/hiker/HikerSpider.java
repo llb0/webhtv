@@ -433,10 +433,23 @@ public class HikerSpider extends Spider {
                         SpiderDebug.log(TAG, "homeContent id=%s url=%s mode=dir-classes classes=%d filters=%d items=%d cost=%dms",
                                 siteId, url, classes.length(), filters.length(), items.size(), System.currentTimeMillis() - start);
                     } else {
-                        classes = singleClass(rule);
-                        list = toVodList(rule, contents, true);
-                        SpiderDebug.log(TAG, "homeContent id=%s url=%s mode=list classes=%d items=%d cost=%dms",
-                                siteId, url, classes.length(), list.length(), System.currentTimeMillis() - start);
+                        // 整页一条正片都没有、全是「可点但形似控件」的条目（顺丰首页就是这种：
+                        // 34 条全是二级目录入口）。它们不是被混进来的零散按钮，而是这一屏的分类本身，
+                        // 所以交付成分类栏，点一条就是进它自己的二级目录；塞进海报墙就成了一墙
+                        // 点开是空页的卡，干脆不排（页面上会只剩「这里什么都没有」那句）。
+                        JSONArray entryClasses = contents.isEmpty() ? entryClassesOf(items) : null;
+                        if (entryClasses != null) {
+                            classes = entryClasses;
+                            filters = new JSONObject();
+                            mergeCachedFilters(filters);
+                            SpiderDebug.log(TAG, "homeContent id=%s url=%s mode=entry-classes classes=%d（整页都是可点目录条目，按分类栏交付） cost=%dms",
+                                    siteId, url, classes.length(), System.currentTimeMillis() - start);
+                        } else {
+                            classes = singleClass(rule);
+                            list = toVodList(rule, contents, true);
+                            SpiderDebug.log(TAG, "homeContent id=%s url=%s mode=list classes=%d items=%d cost=%dms",
+                                    siteId, url, classes.length(), list.length(), System.currentTimeMillis() - start);
+                        }
                     }
                 }
             } else {
@@ -3393,6 +3406,11 @@ public class HikerSpider extends Spider {
             SpiderDebug.log(TAG, "contents 略过横幅位 %d 条 col=%s title=%s extra=%s", banners.size(),
                     banners.get(0).getType(), cleanTitle(banners.get(0).getTitle()), banners.get(0).getExtra());
         }
+        if (out.isEmpty() && banners.isEmpty() && skipped > 0 && !items.isEmpty()) {
+            // 整页被过滤为空：把原始条目的形态打出来，省得再靠猜（顺丰首页 34 条全被当控件就是这样）。
+            // 这类页不是「没内容」，而是内容本身就是目录入口——由 homeContent 的 entryClassesOf 兜住。
+            SpiderDebug.log(TAG, "contents 整页被过滤为空 原始=%s", lenientSample(items));
+        }
         if (skipped > 0) SpiderDebug.log(TAG, "contents 过滤控件/占位/纯文本 %d 条，保留 %d 条", skipped, out.size());
         return out;
     }
@@ -3793,6 +3811,18 @@ public class HikerSpider extends Spider {
     private JSONArray chipsGroupValues(List<ArticleList> chips) throws Exception {
         JSONArray values = new JSONArray();
         if (chips == null) return values;
+        // 这一行里带底色的多了，就说明这批颜色是配色不是选中态（聚合大全V2 影视的
+        // ➦/精选推荐/电影/剧集/综艺/动漫 六项全都带底色）—— 全当选中，筛选条上就是「全都选中」，
+        // 点哪一项都像是点已选中项，看着就是「筛选无效」。同 detail 的判法：一两个才算选中。
+        int withBg = 0;
+        for (ArticleList chip : chips) {
+            String extra = chip == null ? null : chip.getExtra();
+            if (extra != null && extra.contains("backgroundColor")) withBg++;
+        }
+        boolean trustBg = withBg <= 2;
+        if (!trustBg) {
+            SpiderDebug.log(TAG, "子类 chips 行有 %d 项带底色，按配色处理，不用底色判选中", withBg);
+        }
         for (int i = 0; i < chips.size(); i++) {
             ArticleList item = chips.get(i);
             if (isGroupNameAt(chips, i)) continue;
@@ -3817,7 +3847,7 @@ public class HikerSpider extends Spider {
             value.put("n", title);
             value.put("v", url);
             // 规则自己标了底色的那一项（海阔的 chip 常共用同一基址，光按 v 比会给整排都标上选中）。
-            value.put("sel", isChipSelected(item));
+            value.put("sel", isChipSelected(item, trustBg));
             values.put(value);
         }
         return values;
@@ -4596,8 +4626,15 @@ public class HikerSpider extends Spider {
         if (tabRow != null && !groups.containsKey("分类")) {
             JSONArray chips = chipsGroupValues(tabRow);
             if (chips.length() > 0) {
-                groups.put("分类", chips);
-                SpiderDebug.log(TAG, "筛选 分类栏是 tab 行 → 分类组 选项=%d", chips.length());
+                // 分类栏那一行常常与某一组筛选是同一排 chip（Av大聚合：分类栏 蕾丝/YTB/… 与
+                // 「站点：」组一模一样）。再挂一组「分类」就是同一排选项在筛选里出现两次，
+                // 用户看到「分类跑到筛选里、而且是两个重复的」。已被整排覆盖时不再挂。
+                if (chipsCoveredByGroups(chips, groups)) {
+                    SpiderDebug.log(TAG, "筛选 分类栏与已有组重复，不重复挂 选项=%d", chips.length());
+                } else {
+                    groups.put("分类", chips);
+                    SpiderDebug.log(TAG, "筛选 分类栏是 tab 行 → 分类组 选项=%d", chips.length());
+                }
             }
         }
         // ④ 没有组名的「状态 chip 行」（聚合听书：分类/热门/评书/榜单/我的、推荐榜/完结榜/真人榜）：
@@ -4606,7 +4643,7 @@ public class HikerSpider extends Spider {
         //    已有同名组（② 的组名或 ③ 的「分类」）时不重复挂。
         if (!groups.containsKey("分类")) {
             JSONArray chips = subChipValues(items, classRow);
-            if (chips.length() > 0) {
+            if (chips.length() > 0 && !chipsCoveredByGroups(chips, groups)) {
                 groups.put("分类", chips);
                 SpiderDebug.log(TAG, "筛选 状态 chip 行 → 分类组 选项=%d（本页子类/榜单档位）", chips.length());
             }
@@ -4652,12 +4689,55 @@ public class HikerSpider extends Spider {
         return filters;
     }
 
+    /** 这排 chip 的取值是否已经被某一组筛选整排覆盖（同一排选项挂两组，筛选里就是重复项）。 */
+    private static boolean chipsCoveredByGroups(JSONArray chips, java.util.Map<String, JSONArray> groups) throws Exception {
+        java.util.Set<String> mine = chipValueSet(chips);
+        if (mine.isEmpty()) return false;
+        for (JSONArray group : groups.values()) {
+            java.util.Set<String> theirs = chipValueSet(group);
+            if (!theirs.isEmpty() && theirs.containsAll(mine)) return true;
+        }
+        return false;
+    }
+
+    private static java.util.Set<String> chipValueSet(JSONArray chips) {
+        java.util.Set<String> set = new java.util.HashSet<>();
+        if (chips == null) return set;
+        for (int i = 0; i < chips.length(); i++) {
+            JSONObject chip = chips.optJSONObject(i);
+            String v = chip == null ? "" : chip.optString("v").trim();
+            if (!TextUtils.isEmpty(v)) set.add(v);
+        }
+        return set;
+    }
+
     private static JSONObject chipGroup(String name, JSONArray values) throws Exception {
         JSONObject group = new JSONObject();
         group.put("key", FILTER_KEY + name);
         group.put("name", name);
         group.put("value", values);
         return group;
+    }
+
+    /** 这一条虽然长得像控件，但是不是「有真地址、有标题、点下去有去处」的条目（整页兜底时用它判）。 */
+    private boolean isClickableItem(ArticleList item) {
+        if (item == null) return false;
+        String url = item.getUrl() == null ? "" : item.getUrl().trim();
+        if (TextUtils.isEmpty(url)) return false;
+        if (url.contains("toast://") || url.startsWith("hiker://search")) return false;
+        if (isFoldClick(url)) return false;
+        return !TextUtils.isEmpty(cleanTitle(item.getTitle()));
+    }
+
+    private String lenientSample(List<ArticleList> items) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < items.size() && i < 4; i++) {
+            ArticleList item = items.get(i);
+            if (i > 0) sb.append(" | ");
+            sb.append(item.getType()).append("/").append(cleanTitle(item.getTitle()))
+                    .append("/").append(briefUrl(item.getUrl()));
+        }
+        return sb.toString();
     }
 
     /**
@@ -5037,6 +5117,39 @@ public class HikerSpider extends Spider {
             result.put(c);
         }
         return result;
+    }
+
+    /**
+     * 整页条目都是「可点、有标题、但没有封面/控件形态」时，把它们当分类栏交付。
+     *
+     * <p>这类页（顺丰首页）在规则里是「一屏入口」：每条点开就是它自己的二级目录，
+     * 规则并不会给它们 pin 海报位。{@link #dirClasses} 认它们需要「地址是 hiker://page /
+     * 带 @rule，或详情是海报墙」这些判据，认不出时会退回 singleClass + 空列表，
+     * 页面就只剩一句「这里什么都没有」。这里按可点条目兜底，语义仍是「分类」：点一条进它的下一层。
+     */
+    private JSONArray entryClassesOf(List<ArticleList> items) throws Exception {
+        if (items == null) return null;
+        List<ArticleList> entries = new ArrayList<>();
+        for (ArticleList item : items) {
+            if (!isClickableItem(item)) continue;
+            // 光秃秃的 hiker://empty 是分区标题/占位，不是目录入口：它进分类栏就是个点了没反应的死分类。
+            String url = item.getUrl() == null ? "" : item.getUrl().trim();
+            if (isListNoiseItem(item.getTitle(), url)) continue;
+            entries.add(item);
+        }
+        if (entries.size() < 2) return null;
+        JSONArray result = new JSONArray();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (ArticleList item : entries) {
+            String title = stripHtml(item.getTitle());
+            String url = item.getUrl().trim();
+            if (!seen.add(title + "|" + url)) continue;
+            JSONObject c = new JSONObject();
+            c.put("type_id", encode(DIR_ID, title, url, item.getExtra(), null, null));
+            c.put("type_name", title);
+            result.put(c);
+        }
+        return result.length() >= 2 ? result : null;
     }
 
     /**
@@ -5621,6 +5734,9 @@ public class HikerSpider extends Spider {
                 lazy = keep;
             }
         }
+        // 本层自己的 chip 登记按「进来的这一层」取，不能在循环里改用 out.getUrl()：
+        // 重放第一个换页 chip 后 out 已经变成别的页，第二个维度再按新页址查就查不到、会被误挡。
+        String layerChipKeyOfThisLayer = layerChipKey(siteId, rule.getUrl());
         ArticleListRule out = rule;
         for (java.util.Map.Entry<String, String> entry : lazy.entrySet()) {
             if (!replayClick) {
@@ -5644,14 +5760,15 @@ public class HikerSpider extends Spider {
         }
         for (java.util.Map.Entry<String, String> entry : pages.entrySet()) {
             if (!allowPageChips) {
-                // 目录层只重放「属于这一层」的换页 chip（chip 页址与本页同基，说明点它就是换这一页的
-                // 子类，正是筛选该有的作用）；别的层的 chip 一律不碰 —— 那会把用户点海报要去的
+                // 目录层只重放「属于这一层」的换页 chip：这一层交付筛选组时把那一排子类项登记在
+                // LAYER_OWN_CHIPS 里，只有登记过的一项才换这一页（正是筛选该有的作用）。
+                // 没登记的一律不碰 —— 那是上一层漏进来的 chip，重放会把用户点海报要去的
                 // 那一页整个替换成上一层的样子（点歌单海报 → 回来还是那排子类 + 歌单墙，进不去详情）。
-                String chipBase = chipBaseOf(entry.getValue() == null ? "" : entry.getValue().trim());
-                String pageBase = chipBaseOf(out.getUrl() == null ? "" : out.getUrl().trim());
-                if (TextUtils.isEmpty(chipBase) || !chipBase.equals(pageBase)) {
+                String chip = entry.getValue() == null ? "" : entry.getValue().trim();
+                java.util.Set<String> own = LAYER_OWN_CHIPS.get(layerChipKeyOfThisLayer);
+                if (own == null || !own.contains(chip)) {
                     SpiderDebug.log(TAG, "filter key=%s 跳过换页 chip（不属于本层，会替换掉点进来的这一页）chip=%s page=%s",
-                            entry.getKey(), chipBase, pageBase);
+                            entry.getKey(), chipBaseOf(chip), chipBaseOf(rule.getUrl() == null ? "" : rule.getUrl().trim()));
                     continue;
                 }
             }
@@ -5668,6 +5785,41 @@ public class HikerSpider extends Spider {
 
     /** 各页「上一次执行过的筛选维度」，用来只重放本次改动的那个维度（同页 key=站点|页址|参数）。 */
     private static final java.util.Map<String, java.util.Map<String, String>> LAST_DYN_CHIPS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * 各层「自己那一排子类 chip」的值集合，按站点 + 页址登记。
+     *
+     * <p>换页型 chip（{@code @rule}）重放时唯一要回答的问题是「这一项是不是这一层的子类项」：
+     * 是，就换这一页（正是筛选该有的作用）；不是，就是上一层的 chip 漏进来，重放会把用户点进来的目标页
+     * 整个替换掉。判据不能用「chip 页址与本页同基」——听书/音乐的换页 chip 页址是
+     * {@code hiker://empty#page=fypage#}，与本页 {@code hiker://page/e4_home} 不同基，
+     * 那样会把本层自己的筛选也一并挡掉（日志实证：聚合听书点分类筛选，每次回来的还是同样的 16 条）。
+     * 唯一可信依据是「这一项当初就是从本层这一排子类行里收出来的」，所以在交付筛选组时登记。
+     */
+    private static final java.util.Map<String, java.util.Set<String>> LAYER_OWN_CHIPS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static String layerChipKey(String site, String pageUrl) {
+        return (site == null ? "" : site) + "|" + (pageUrl == null ? "" : pageUrl.trim());
+    }
+
+    /** 把这一层交给宿主的筛选组里的所有选项值登记为「本层自己的 chip」。 */
+    private static void registerLayerChips(String key, JSONArray groups) {
+        if (key == null || groups == null || groups.length() == 0) return;
+        java.util.Set<String> own = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+        for (int i = 0; i < groups.length(); i++) {
+            JSONObject group = groups.optJSONObject(i);
+            if (group == null) continue;
+            JSONArray values = group.optJSONArray("value");
+            if (values == null) continue;
+            for (int j = 0; j < values.length(); j++) {
+                JSONObject value = values.optJSONObject(j);
+                String v = value == null ? "" : value.optString("v");
+                if (!TextUtils.isEmpty(v)) own.add(v.trim());
+            }
+        }
+        if (own.isEmpty()) return;
+        LAYER_OWN_CHIPS.put(key, own);
+    }
 
     /** 目录页的筛选执行：本页 chip 相对目录页那一层规则，换页 chip 相对它上一层规则。 */
     private ArticleListRule applyDirFilter(ArticleListRule parent, ArticleListRule next,
@@ -5786,6 +5938,8 @@ public class HikerSpider extends Spider {
                 if (layerGroups.length() > 0 && !TextUtils.isEmpty(tid)) {
                     JSONObject filters = new JSONObject();
                     filters.put(tid, layerGroups);
+                    // 这一排子类项是「本层自己的 chip」：之后在本层点筛选，换页型项的换页重放才被允许。
+                    registerLayerChips(layerChipKey(siteId, url), layerGroups);
                     cacheFilters(filters);
                     dirFilters = filters;
                     SpiderDebug.log(TAG, "dirContent 子类行走筛选组 组=%d tid=%s", layerGroups.length(), briefUrl(tid));

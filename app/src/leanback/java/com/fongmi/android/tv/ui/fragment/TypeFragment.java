@@ -363,6 +363,9 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
                 if (vx.get(j) == null || vy.get(j) == null) return false;
                 if (!TextUtils.equals(vx.get(j).getN(), vy.get(j).getN())) return false;
                 if (!TextUtils.equals(vx.get(j).getV(), vy.get(j).getV())) return false;
+                // 「哪一项是选中的」也算内容：那一排 chip 的地址可能完全一样，只有规则标的底色随点击变，
+                // 漏比这一位就会判成「没变」而不写回，筛选条停在上一页的选中项。
+                if (vx.get(j).isRuleSelected() != vy.get(j).isRuleSelected()) return false;
             }
         }
         return true;

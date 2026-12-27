@@ -80,8 +80,11 @@ public class Filter implements Parcelable {
     public void markSelected(String v) {
         // 规则标了底色就以规则为准：新一页回来时，规则记得「现在选的是哪一项」，
         // 而 extends 里可能还留着被规则重置掉的旧维度（点地区后类型被重置回全部）。
-        boolean hasRule = false;
-        for (Value item : getValue()) if (item.isRuleSelected()) hasRule = true;
+        // 规则标的选中项必须「只有一个」才算选中态：一项以上说明那是规则给整排上的配色
+        // （影视的 电影/剧集/综艺/动漫 全带底色），照着标就会整排都是选中。
+        int ruleOn = 0;
+        for (Value item : getValue()) if (item.isRuleSelected()) ruleOn++;
+        boolean hasRule = ruleOn == 1;
         boolean any = false;
         for (Value item : getValue()) {
             boolean on = hasRule ? item.isRuleSelected() : (!TextUtils.isEmpty(v) && item.equals(Value.create(v)));

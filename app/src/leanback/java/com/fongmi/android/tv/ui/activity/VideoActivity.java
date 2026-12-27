@@ -740,6 +740,10 @@ private boolean runtimeHasSourceBundle;
     private Result mAppliedPlayerResult;
     private boolean mPlaybackRequestActive;
     private boolean mPlaybackPlayerStarted;
+    /** 本轮取流是什么时候发起的，配合 {@code mPlaybackRequestActive} 判「同一目标是否还在解析」。 */
+    private long mPlayerContentStartedAt;
+    /** 同一目标复用的时间窗：超过就当作上一次已经死了，允许重新发起。 */
+    private static final long SAME_TARGET_REUSE_WINDOW_MS = 120_000L;
     private boolean playbackFirstFrameRendered;
     // 用户主动点集（手动播放模式）时临时置位：让本次起播不受「点播自动播放」关闭影响。
     private boolean mExplicitPlaybackRequest;
@@ -3068,7 +3072,7 @@ private boolean runtimeHasSourceBundle;
         SpiderDebug.log("video-flow", "fast tmdb playback start cost=%dms key=%s flag=%s episode=%s url=%s", System.currentTimeMillis() - start, getKey(), flag.getFlag(), episode.getName(), episode.getUrl());
         // 快播路径不经过 getPlayer：不在这里补发，插件第一次点击就会读到上一集的上下文。
         publishPluginEpisodeContext(episode);
-        beginPlayerContentRequest(getKey(), flag.getFlag(), episode.getUrl());
+        if (!beginPlayerContentRequest(getKey(), flag.getFlag(), episode.getUrl())) return;
         mPlaybackFlagKey = playbackFlagKey(flag);
         mViewModel.playerContent(getKey(), flag.getFlag(), episode.getUrl(), applyHistoryPlayerKernel(episode.getUrl()));
         mBinding.getRoot().post(() -> hydrateFastTmdbPlaybackDetail(item));
@@ -4601,7 +4605,7 @@ private boolean runtimeHasSourceBundle;
         // 集地址本身就是图片：直接进看图预览，不再请求 playerContent
         if (applyPictureEpisode(flag, episode)) return;
         SpiderDebug.log("video-flow", "player start key=%s flag=%s episode=%s url=%s", getKey(), playFlag, episode.getName(), episode.getUrl());
-        beginPlayerContentRequest(getKey(), playFlag, episode.getUrl());
+        if (!beginPlayerContentRequest(getKey(), playFlag, episode.getUrl())) return;
         mPlaybackFlagKey = playbackFlagKey(flag);
         if (isOriginSession()) {
             if (!mOrigin.requestPlay(flag, episode)) {
@@ -4665,6 +4669,8 @@ private boolean runtimeHasSourceBundle;
     }
 
     private void setPlayer(Result result) {
+        // 结果到了，这一轮取流就算收工；后面的复用判据不能还认为请求在途。
+        mPlayerContentStartedAt = 0;
         boolean prepared = result != null && (mVodEpisodeQueue.isApplying(result) || result == mApplyingOffsetPreloadResult);
         if (prepared && (service() == null || !player().isCurrentVodResult(result))) return;
         invalidateAutoDanmaku();
@@ -5021,7 +5027,23 @@ private boolean runtimeHasSourceBundle;
         return mFastPlaybackFlag != null && mFastPlaybackEpisode != null && mHistory != null;
     }
 
-    private void beginPlayerContentRequest(String key, String flag, String episode) {
+    /**
+     * 发起一次取流请求。
+     *
+     * <p>同目标（key + 线路 + 集地址）已在解析中且还在时间窗内时直接复用，不再取消重发：规则脚本慢，
+     * 一次解析要十几二十秒，任何一次「再来一遍」都会把在途请求作废，结果永远落不到播放器。
+     * 返回 false 表示这次没有发起新请求，调用方必须就地收手。
+     */
+    private boolean beginPlayerContentRequest(String key, String flag, String episode) {
+        if (mPlaybackRequestActive && !mPlaybackPlayerStarted
+                && System.currentTimeMillis() - mPlayerContentStartedAt <= SAME_TARGET_REUSE_WINDOW_MS
+                && TextUtils.equals(key, playerContentKey)
+                && TextUtils.equals(flag, playerContentFlag)
+                && TextUtils.equals(episode, playerContentEpisode)) {
+            SpiderDebug.log("video-flow", "同一目标取流在途，复用不重发 key=%s flag=%s episode=%s caller=%s",
+                    key, flag, briefForLog(episode), callerOf("beginPlayerContentRequest"));
+            return false;
+        }
         if (mViewModel != null) mViewModel.cancelPlayerContent();
         mPlaybackRequestActive = true;
         mPlaybackPlayerStarted = false;
@@ -5030,6 +5052,25 @@ private boolean runtimeHasSourceBundle;
         playerContentKey = key;
         playerContentFlag = flag;
         playerContentEpisode = episode;
+        mPlayerContentStartedAt = System.currentTimeMillis();
+        return true;
+    }
+
+    /** 只给日志用：这是「谁触发了这个入口」，用来区分遥控/手指点的和内部回调自动跑的。 */
+    private static String callerOf(String self) {
+        for (StackTraceElement element : new Throwable().getStackTrace()) {
+            String method = element.getMethodName();
+            if (method.equals("callerOf") || method.equals(self)) continue;
+            String cls = element.getClassName();
+            int dot = cls.lastIndexOf('.');
+            return (dot < 0 ? cls : cls.substring(dot + 1)) + "#" + method + ":" + element.getLineNumber();
+        }
+        return "unknown";
+    }
+
+    private static String briefForLog(String text) {
+        if (text == null) return "";
+        return text.length() <= 96 ? text : text.substring(0, 96) + "…";
     }
 
     private boolean isShortDramaSource() {
@@ -5280,6 +5321,8 @@ private boolean runtimeHasSourceBundle;
         App.removeCallbacks(mShortDramaEndedFallback);
         mShortDramaEndedFallbackScheduled = false;
         if (mViewModel != null) mViewModel.cancelPlayerContentIsolated();
+        // 这里把在途取流主动作废了，复用判据必须跟着清，否则之后同目标会被误判成「还在解析」而卡住。
+        mPlayerContentStartedAt = 0;
         if (player() != null && player().isExo()) player().removePlaylistItemsAfterCurrent();
         mShortDramaQueue.invalidate();
         mShortDramaQueueSessionActive = false;
@@ -5314,6 +5357,7 @@ private boolean runtimeHasSourceBundle;
         playerContentGeneration++;
         playerContentRequestId++;
         playerKernelSwitchRequestId++;
+        mPlayerContentStartedAt = 0;
         playerContentKey = "";
         playerContentFlag = "";
         playerContentEpisode = "";
@@ -5329,6 +5373,25 @@ private boolean runtimeHasSourceBundle;
                 && TextUtils.equals(flag, currentFlag.getFlag())
                 && currentEpisode != null
                 && TextUtils.equals(episode, currentEpisode.getUrl());
+    }
+
+    /**
+     * 这一集是否已经在解析中（且还在复用窗内）。
+     *
+     * <p>判据只看「在途请求的目标」与「现在要起播的目标」是不是同一个：key + 线路 + 集地址三样全等。
+     * 只要有一条不等，就是真的换了目标，照旧取消重发。
+     */
+    private boolean sameTargetRequestInFlight(Episode target, String why) {
+        if (!mPlaybackRequestActive || mPlaybackPlayerStarted || target == null) return false;
+        if (System.currentTimeMillis() - mPlayerContentStartedAt > SAME_TARGET_REUSE_WINDOW_MS) return false;
+        Flag flag = getFlag();
+        if (flag == null) return false;
+        if (!TextUtils.equals(getKey(), playerContentKey)
+                || !TextUtils.equals(flag.getFlag(), playerContentFlag)
+                || !TextUtils.equals(target.getUrl(), playerContentEpisode)) return false;
+        SpiderDebug.log("video-flow", "同一目标取流在途，跳过重来 why=%s caller=%s name=%s",
+                why, callerOf("sameTargetRequestInFlight"), target.getName());
+        return true;
     }
 
     private String playbackFlagKey(Flag flag) {
@@ -5668,9 +5731,17 @@ private boolean runtimeHasSourceBundle;
     }
 
     private void selectEpisode(Episode item, boolean scrollToEpisode, boolean manualStart) {
+        if (SpiderDebug.isEnabled()) SpiderDebug.log("video-episode", "selectEpisode caller=%s manualStart=%b name=%s url=%s",
+                callerOf("selectEpisode"), manualStart, item == null ? null : item.getName(), item == null ? null : briefForLog(item.getUrl()));
         if (!getPlayId().isEmpty()) {
             mPendingExplicitEpisodeHistoryMatch = true;
             clearPlayId();
+        }
+        // 点的就是正在解析的这一集：在途请求已经代表了这个目标，再取消重发起只会把它作废。
+        // 但要记住「这次是用户手动要播」，结果落地时仍按手动起播处理。
+        if (sameTargetRequestInFlight(item, "selectEpisode")) {
+            if (manualStart && player() != null) player().requestManualEpisodeStart();
+            return;
         }
         int oldPosition = mEpisodeAdapter.getSelectedPosition();
         mFlagAdapter.toggle(item);
@@ -7138,6 +7209,11 @@ private boolean runtimeHasSourceBundle;
     }
 
     private void onRefresh(boolean savePrevious) {
+        if (SpiderDebug.isEnabled()) SpiderDebug.log("video-flow", "onRefresh caller=%s savePrevious=%b key=%s flag=%s episode=%s",
+                callerOf("onRefresh"), savePrevious, getKey(),
+                getFlag() == null ? null : getFlag().getFlag(),
+                getEpisode() == null ? null : briefForLog(getEpisode().getUrl()));
+        if (sameTargetRequestInFlight(getEpisode(), "onRefresh")) return;
         if (!getPlayId().isEmpty()) {
             mPendingExplicitEpisodeHistoryMatch = false;
             showMissingEpisodeError(R.string.error_episode_not_found);

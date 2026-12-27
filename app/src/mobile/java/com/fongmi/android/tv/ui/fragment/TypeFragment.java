@@ -339,6 +339,10 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
                 if (px == null || py == null) return false;
                 if (!TextUtils.equals(px.getN(), py.getN())) return false;
                 if (!TextUtils.equals(px.getV(), py.getV())) return false;
+                // 「哪一项是选中的」也算内容：音乐/短剧那一排 chip 的 v 完全一样，只有规则标的
+                // 底色随点击变。漏比这一位的话，点完筛选判成「没变」就不写回，弹窗刷新时
+                // 拿的还是上一页那份标记 —— 选中态先闪到新项再退回第一次点的位置。
+                if (px.isRuleSelected() != py.isRuleSelected()) return false;
             }
         }
         return true;
