@@ -4029,9 +4029,7 @@ public class HikerSpider extends Spider {
     private static final java.util.regex.Pattern SWITCH_KEY = java.util.regex.Pattern.compile(
             "getMyVar\\(\\s*['\"]([^'\"]+)['\"]");
 
-    /**
-     * chip 点击脚本里被写入的**字面量**变量键：{@code putMyVar('k', v)}
-
+    /** chip 点击脚本里被写入的**字面量**变量键：{@code putMyVar('k', v)} 或 {@code ('k', v)}。 */
     private static final java.util.regex.Pattern CHIP_VAR = java.util.regex.Pattern.compile(
             "(?:putMyVar\\(\\s*|\\()['\"]([A-Za-z0-9_$]+)['\"]\\s*,");
 
@@ -4153,6 +4151,20 @@ public class HikerSpider extends Spider {
         if (isSiteLayerLabel(rowLabel(row))) return "是站点层那一行";
         if (filterTagIndex(row) >= 0) return "行首有组名";
         return "";
+    }
+
+    private static boolean isPagingChip(ArticleList item) {
+        String title = chipName(item.getTitle());
+        if (TextUtils.isEmpty(title)) return false;
+        String name = title.replaceAll("[\\s›»>→]", "");
+        String lower = name.toLowerCase();
+        return name.startsWith("下一页") || name.startsWith("下页") || name.startsWith("下一頁")
+                || name.startsWith("上一页") || name.startsWith("上一頁")
+                || lower.startsWith("next") || lower.startsWith("prev")
+                || name.startsWith("加载更多") || name.startsWith("載入更多")
+                || name.startsWith("查看更多") || name.startsWith("上拉加载") || name.startsWith("点击加载")
+                || name.equals("更多") || name.equals("加载")
+                || lower.startsWith("loadmore") || lower.startsWith("load more");
     }
 
     private static boolean isSubChipItem(ArticleList item) {
