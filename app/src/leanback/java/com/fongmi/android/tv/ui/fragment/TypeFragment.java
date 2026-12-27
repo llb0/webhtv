@@ -341,7 +341,7 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
      */
     private void refreshFilterStrip(Result result) {
         // 首页不加二级筛选条（首页那层只有第一屏、没有页码通路）：子类组仍照旧下发，切换走「筛选」入口。
-        if (isHome()) {
+        if ("home".equals(getTypeId())) {
             mBinding.filterStrip.setVisibility(View.GONE);
             mBinding.filterStrip.setAdapter(null);
             return;
