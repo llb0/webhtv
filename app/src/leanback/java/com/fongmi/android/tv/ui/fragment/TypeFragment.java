@@ -339,7 +339,7 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
         if (result == null || result.getFilters() == null || result.getFilters().isEmpty()) return;
         List<Filter> groups = result.getFilters().get(getTypeId());
         if (groups == null || groups.isEmpty()) return;
-        if (sameFilterKeys(mFilters, groups)) return;
+        if (sameFilterContent(mFilters, groups)) return;
         Cache.put(getTypeId(), groups);
         if (filterVisible) hideFilter();
         mFilters = Cache.copy(getTypeId());
@@ -347,9 +347,27 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
         if (filterVisible && !mFilters.isEmpty()) showFilter();
     }
 
-    private boolean sameFilterKeys(List<Filter> a, List<Filter> b) {
+    /**
+     * 比的是整组内容，不只是分组键：切换子类后本页的「分类」组键常常没变、里面的选项整排换了，
+     * 只比键就会判成「没变」，筛选条永远停在上一页的选项（必须退出重进才刷新）。
+     */
+    private boolean sameFilterContent(List<Filter> a, List<Filter> b) {
         if (a == null || b == null || a.size() != b.size()) return false;
-        for (int i = 0; i < a.size(); i++) if (!a.get(i).getKey().equals(b.get(i).getKey())) return false;
+        for (int i = 0; i < a.size(); i++) {
+            Filter x = a.get(i);
+            Filter y = b.get(i);
+            if (x == null || y == null) return false;
+            if (!TextUtils.equals(x.getKey(), y.getKey())) return false;
+            if (!TextUtils.equals(x.getName(), y.getName())) return false;
+            List<Value> vx = x.getValue() == null ? java.util.Collections.<Value>emptyList() : x.getValue();
+            List<Value> vy = y.getValue() == null ? java.util.Collections.<Value>emptyList() : y.getValue();
+            if (vx.size() != vy.size()) return false;
+            for (int j = 0; j < vx.size(); j++) {
+                if (vx.get(j) == null || vy.get(j) == null) return false;
+                if (!TextUtils.equals(vx.get(j).getN(), vy.get(j).getN())) return false;
+                if (!TextUtils.equals(vx.get(j).getV(), vy.get(j).getV())) return false;
+            }
+        }
         return true;
     }
 

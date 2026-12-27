@@ -34,6 +34,7 @@ import com.fongmi.android.tv.ui.activity.HistoryResumeCoordinator;
 import com.fongmi.android.tv.ui.activity.SearchActivity;
 import com.fongmi.android.tv.ui.activity.VideoActivity;
 import com.fongmi.android.tv.ui.adapter.VodAdapter;
+import com.fongmi.android.tv.ui.dialog.FilterDialog;
 import com.fongmi.android.tv.ui.base.BaseFragment;
 import com.fongmi.android.tv.ui.custom.CustomScroller;
 import com.fongmi.android.tv.utils.ResUtil;
@@ -290,6 +291,10 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
         if (result == null || result.getFilters() == null || result.getFilters().isEmpty()) return;
         List<Filter> groups = result.getFilters().get(getTypeId());
         if (groups == null || groups.isEmpty()) return;
+        // 筛选弹窗是打开着的：点一个值会重拉这一页，选项整排换新（音乐：首页/分类/榜单 →
+        // 抖音/经典/情歌…）。以前弹窗拿的是打开那一刻的快照，只能关掉重开才看到新选项，
+        // 这里把新选项就地换进弹窗，用户连着点两层不用退出。
+        FilterDialog.refreshIfShown(groups);
         FolderFragment parent = getParent();
         Result home = parent == null ? null : parent.getResult();
         if (home == null || home.getTypes() == null) return;

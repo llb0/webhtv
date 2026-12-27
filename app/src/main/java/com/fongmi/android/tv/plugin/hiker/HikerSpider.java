@@ -3270,6 +3270,34 @@ public class HikerSpider extends Spider {
         return false;
     }
 
+    /**
+     * 「本页 tab 行」：一行同基址、每项都带点击脚本、点下去是重算本页（写变量后重跑这一页），
+     * 没有翻页、不是站点卡片那种各自一页的入口。
+     *
+     * <p>音乐的 首页/分类/榜单（{@code putMyVar('zy_tindex')} + home()）、听书的
+     * 热门榜/推荐榜/最新榜/连载榜/评书榜 都是这种形状。它们既不该留在海报列表里
+     * （没有封面、点开是一张只有 chip 的页），也不该只当分类栏 —— 它们是这一页的子类层。
+     */
+    private static List<ArticleList> tabChipRow(List<ArticleList> row) {
+        if (row == null || row.size() < 2) return null;
+        String base = null;
+        for (ArticleList item : row) {
+            if (item == null) return null;
+            String col = item.getType() == null ? "" : item.getType().trim().toLowerCase();
+            // 小节/榜档也可以是文字 chip（听书把榜档做成 UI.text），一并按 tab 行处理。
+            if (!col.startsWith("icon") && !col.startsWith("scroll") && !col.startsWith("flex")
+                    && !col.startsWith("text")) return null;
+            String url = item.getUrl() == null ? "" : item.getUrl().trim();
+            if (!url.contains("@rule=") && !url.contains("@lazyRule=")) return null;
+            if (url.contains("fypage")) return null;
+            String b = chipBaseOf(url);
+            if (TextUtils.isEmpty(b)) return null;
+            if (base == null) base = b;
+            else if (!base.equals(b)) return null;
+        }
+        return row;
+    }
+
     /** 内容条目：去掉控件和排版占位（分隔块/分隔线/加载中/分页提示/搜索框），剩下的才可能是正片或目录。 */
     private List<ArticleList> contents(List<ArticleList> items) {
         List<ArticleList> out = new ArrayList<>();
@@ -3278,10 +3306,15 @@ public class HikerSpider extends Spider {
         // 状态 chip 行（分类/热门/评书/榜单/我的、推荐榜/完结榜/真人榜）已经进了筛选条，
         // 不能再当海报排进列表：它们没有封面，排出去就是几张点不开的空卡。
         List<List<ArticleList>> navRows = subChipRows(items);
+        // 分类栏那一行也可能是「本页 tab 行」（音乐的 首页/分类/榜单、听书的 热门榜/推荐榜/最新榜…）：
+        // 它们同基址、点一下只是写变量再重算本页，属于子类入口而不是影片。以前它们既没进筛选条、
+        // 又被排成三张无封面卡（绿色的「分类」卡就是这样），点它就是进到一张只有 chip 的页，
+        // 海报一条都点不开。tab 行一律按导航处理：进筛选条，不出海报。
+        List<ArticleList> tabRow = tabChipRow(pickClassRow(items));
         int skipped = 0;
         for (ArticleList item : items) {
             if (item == null) continue;
-            if (inNavRow(navRows, item)) {
+            if (inNavRow(navRows, item) || containsSame(tabRow, item)) {
                 skipped++;
                 continue;
             }
@@ -4174,6 +4207,18 @@ public class HikerSpider extends Spider {
         return chipLayerValues(items, classRow, false);
     }
 
+    /** 筛选组的名字与选项数，一行日志看完（哪一组空/少项一眼就能对出来）。 */
+    private static String chipGroupSummary(JSONArray filters) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < filters.length(); i++) {
+            JSONObject g = filters.optJSONObject(i);
+            if (g == null) continue;
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(g.optString("name")).append(':').append(g.optJSONArray("value") == null ? 0 : g.optJSONArray("value").length());
+        }
+        return sb.toString();
+    }
+
     /** 站点/平台那一层（一级筛选）：行内每一项都写同一个字面量变量键，或这一行是平台切换器。 */
     private JSONArray subSiteValues(List<ArticleList> items, List<ArticleList> classRow) throws Exception {
         return chipLayerValues(items, classRow, true);
@@ -4534,6 +4579,18 @@ public class HikerSpider extends Spider {
                 if (values.length() > 0) groups.put("分类", values);
             }
         }
+        // ④-0 分类栏本身就是「本页 tab 行」（音乐的 首页/分类/榜单、听书的榜单行）：
+        // 这一行刚才被当分类栏排除了，subChipValues/subSiteValues 都收不到它，
+        // 结果它既不在列表里也不在筛选条里 —— 用户就没法切子类了（19:42 反馈「有个子类没进筛选」）。
+        // tab 行的每一项都是本页子类，直接作「分类」组交上去。
+        List<ArticleList> tabRow = tabChipRow(classRow);
+        if (tabRow != null && !groups.containsKey("分类")) {
+            JSONArray chips = chipsGroupValues(tabRow);
+            if (chips.length() > 0) {
+                groups.put("分类", chips);
+                SpiderDebug.log(TAG, "筛选 分类栏是 tab 行 → 分类组 选项=%d", chips.length());
+            }
+        }
         // ④ 没有组名的「状态 chip 行」（聚合听书：分类/热门/评书/榜单/我的、推荐榜/完结榜/真人榜）：
         //    它们没有组名可认，②③ 都收不到；但点哪一项都是「本页按新状态重算」，等价于筛选。
         //    不挂成筛选，这一页的子类在宿主原生列表里就既没了入口、又被当海报（老问题）。
@@ -4551,6 +4608,25 @@ public class HikerSpider extends Spider {
         //    也是条上第二段（二级筛选）。两级都挂在条上、中间一条分隔线，切换站点后下段随本页重算刷新。
         //    站点组排在最前（上层在上），「分类」组排最后（下层在下），维度组居中。
         JSONArray site = subSiteValues(items, classRow);
+        // 分类栏那一行本身就是站点层（短剧展开的 七猫/河马/星芽… 文字枚举、或只有 ⇄ 的行）时，
+        // subSiteValues 因为「是分类栏那一行」把它排掉了 —— 站点这一层就空了，筛选条上没有站点可切。
+        if (tabChipRow(classRow) == null && isSiteLayerRow(classRow)) {
+            JSONArray own = chipsGroupValues(classRow);
+            if (own.length() > 0) {
+                JSONArray merged = new JSONArray();
+                java.util.Set<String> seen = new java.util.HashSet<>();
+                for (int i = 0; i < own.length(); i++) {
+                    JSONObject chip = own.optJSONObject(i);
+                    if (chip != null && seen.add(chip.optString("n") + "|" + chip.optString("v"))) merged.put(chip);
+                }
+                for (int i = 0; i < site.length(); i++) {
+                    JSONObject chip = site.optJSONObject(i);
+                    if (chip != null && seen.add(chip.optString("n") + "|" + chip.optString("v"))) merged.put(chip);
+                }
+                site = merged;
+                SpiderDebug.log(TAG, "筛选 站点层取分类栏那一行 选项=%d", site.length());
+            }
+        }
         if (site.length() > 0) {
             SpiderDebug.log(TAG, "筛选 站点层 → 一级筛选组 选项=%d", site.length());
         }
@@ -4560,8 +4636,10 @@ public class HikerSpider extends Spider {
             if (entry.getValue().length() == 0 || "分类".equals(entry.getKey())) continue;
             filters.put(chipGroup(entry.getKey(), entry.getValue()));
         }
+        boolean hasSub = groups.get("分类") != null && groups.get("分类").length() > 0;
+        SpiderDebug.log(TAG, "筛选 组=%d%s %s", filters.length() + (hasSub ? 1 : 0), hasSub ? "(含分类)" : "", chipGroupSummary(filters));
         JSONArray sub = groups.get("分类");
-        if (sub != null && sub.length() > 0) filters.put(chipGroup("分类", sub));
+        if (hasSub) filters.put(chipGroup("分类", sub));
         return filters;
     }
 
@@ -5624,16 +5702,27 @@ public class HikerSpider extends Spider {
             // 层层嵌套、逐层返回）；它不再同时进「分类」筛选组 —— 同一条行既当标签又当筛选项，
             // 用户点哪边都别扭。first page（首页/分类页）由 chipFilterGroups 收进原生筛选。
             JSONArray subDirs = isReadRule(next) || page > 1 ? new JSONArray() : subDirsOf(items);
-            if (subDirs.length() > 0) {
+            // 这一层排完只剩 0 张海报（典型：点错了进到一张只有 chip 的页），顶部标签就是唯一出口：
+            // 那样用户必须先点标签才能看到内容，等于把「点海报」变成了「先点标签」。
+            // 这种层不出标签，把这一排 chip 交回筛选条，用户直接用漏斗换值。
+            List<ArticleList> contentList = isReadRule(next) ? usable : contents(usable);
+            if (subDirs.length() > 0 && toVodList(next, contentList, false).length() == 0) {
+                SpiderDebug.log(TAG, "dirContent 只有 chip 没有海报，改按筛选组交付（不挂顶部标签） url=%s", url);
+                subDirs = new JSONArray();
+            }
+            if (subDirs.length() == 0) {
+                // 没标签（或上面判定这一层只有 chip）时，这一排 chip 走筛选组，别让用户只能点标签。
+                dirFilters = isReadRule(next) ? new JSONObject() : dirSubFilters(data.optString("n"), url, params, items);
+            } else {
                 // tid 与 dirClasses 给这一层算的必须完全一致：宿主按当前的 type_id 取这条标签行。
                 String tid = encode(DIR_ID, data.optString("n"), url, params, null, null);
                 if (!TextUtils.isEmpty(tid)) {
                     subdirs.put(tid, subDirs);
                     dirFilters = new JSONObject();
                     SpiderDebug.log(TAG, "dirContent 子类行 → 顶部目录标签 tid=%s 项=%d", briefUrl(tid), subDirs.length());
+                } else {
+                    dirFilters = isReadRule(next) ? new JSONObject() : dirSubFilters(data.optString("n"), url, params, items);
                 }
-            } else {
-                dirFilters = isReadRule(next) ? new JSONObject() : dirSubFilters(data.optString("n"), url, params, items);
             }
             // 列表只排内容条目：这一页的子类图标行（分类/热门/评书/榜单/我的）、分区标题行
             // （「▐ 必听推荐」这种 text_1）、搜索输入框、按钮控件都不是海报，跟首页/分类页同一套过滤。
