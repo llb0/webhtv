@@ -43,10 +43,18 @@ public class HikerSpiderModuleClassSourceTest {
         // 大类分支要压在原 chips 分类分支之前（cateClasses 先跑只是为了顺手记下标 chip 的真实地址）
         assertTrue(home.indexOf("if (moduleClasses.length() > 0)") < home.indexOf("} else if (cateClasses.length() > 0)"));
         // 子类 chips 行在模块模式下变成「分类」筛选组，进分类页时也一样（否则进大类后筛选条是空的）
+        // 层级口径：分类栏（站点/大类）不进筛选条；站点那一层做「站点」组，类型/档位做「分类」组（二级）。
         String groups = methodBody(source, "private JSONArray moduleFilterGroups(List<ArticleList> items)");
-        assertTrue(groups.contains("chipFilterGroups(items)"));
-        assertTrue(groups.contains("chipsGroupValues(pickClassRow(items))"));
-        assertTrue(groups.contains("FILTER_KEY + \""));
+        assertTrue(groups.contains("moduleFilterGroups(items, null)"));
+        String groupsWithClass = methodBody(source, "private JSONArray moduleFilterGroups(List<ArticleList> items, List<ArticleList> classRow)");
+        assertTrue(groupsWithClass.contains("chipFilterGroups(items, classRow)"));
+        // 分层只在 chipFilterGroups 一处做：站点组 → 维度组 → 分类组（不在 moduleFilterGroups 里再补一份）
+        String chipGroups = methodBody(source, "private JSONArray chipFilterGroups(List<ArticleList> items, List<ArticleList> classRow)");
+        assertTrue(chipGroups.contains("subSiteValues(items, classRow)"));
+        assertTrue(chipGroups.contains("subChipValues(items, classRow)"));
+        assertTrue("站点组必须以站点组名下发", chipGroups.contains("chipGroup(SITE_LAYER_GROUP, site)"));
+        assertTrue(chipGroups.contains("chipGroup("));
+        assertTrue(source.contains("group.put(\"key\", FILTER_KEY + name)"));
         String dyn = methodBody(source, "private String dynContent(ArticleListRule rule, String payload, int page, HashMap<String, String> extend)");
         // 首页与分类页共用同一份筛选执行入口（applyDynChips），不再各写一份两趟逻辑
         assertTrue(home.contains("applyDynChips(rule, rule, extend,"));
@@ -97,6 +105,57 @@ public class HikerSpiderModuleClassSourceTest {
         String start = methodBody(activity, "public static boolean startIfAudio(Activity activity, String playbackKey, String siteKey, String flag, String vodName, String vodPic, List<Episode> episodes, int index, Result result, long timeout)");
         assertTrue(start.contains("AudioUtil.shouldRouteAudio(siteKey, result)"));
         assertFalse(start.contains("if (!AudioUtil.isAudioSiteEnabled(siteKey)) return false;"));
+    }
+
+    /**
+     * 层级口径（跟着规则自己的写法走，不按站点名）：
+     * 组名「站点/来源/平台」那一行是这一层的名字（分类栏），「类型/地区/年份/排序」才是它下面的子类；
+     * 站点层不能落进筛选条，否则层级整个倒过来（类型当大类、站点当子类）。
+     */
+    @Test
+    public void siteLayerIsClassBarAndDimensionRowsAreTheOnlyStripSource() throws Exception {
+        String source = readSource(SPIDER);
+        // 站点层行不进筛选条
+        String reject = methodBody(source, "private String stateChipRowReject(List<ArticleList> row, List<ArticleList> classRow)");
+        assertTrue(reject.contains("isSiteLayerLabel(rowLabel(row))"));
+        // 带组名的那一行（类型/地区…）不能当整页模块切换
+        String module = methodBody(source, "private List<ArticleList> moduleRow(List<ArticleList> items)");
+        assertTrue(module.contains("isGroupNameAt(items, i)"));
+        assertTrue("组名行必须先把已攒的段清掉", module.contains("labeled = true;\n                row.clear();"));
+        // 分类栏挑选：维度行排最后（有站点行就一定用站点行）
+        String pick = methodBody(source, "private List<ArticleList> pickClassRow(List<ArticleList> items)");
+        assertTrue(pick.contains("isFilterDimLabel(label)"));
+        assertTrue(pick.indexOf("isSiteLayerLabel(label)") < pick.indexOf("pick = dim;"));
+        // 一层 = 同一基址 + 同一控件族：站点那排 flex 与类型那排 scroll 不能并成一行
+        String rows = methodBody(source, "private List<List<ArticleList>> subChipRows(List<ArticleList> items, List<ArticleList> classRow)");
+        assertTrue(rows.contains("chipLayerKey(item)"));
+        assertTrue(rows.contains("isCurrentPagePlaceholder(item)"));
+        String key = methodBody(source, "private static String chipLayerKey(ArticleList item)");
+        assertTrue(key.contains("chipBaseOf(url)"));
+        assertTrue(key.contains("chipColFamily(item.getType())"));
+        // 站点（平台切换器）：脚本自读自写同一变量（getMyVar 读、putMyVar 写回翻转值）才算切换器
+        String switcher = methodBody(source, "private static boolean isSwitcherChip(ArticleList item)");
+        assertTrue(switcher.contains("isSwitcherUrl("));
+        assertTrue(source.contains("SWITCH_KEY = java.util.regex.Pattern.compile("));
+        // 单项行只有切换器一种合法身份 → 挂到「分类」组首项（站点在上、类型在下）
+        String add = methodBody(source, "private void addChipRow(List<List<ArticleList>> out, List<ArticleList> row, List<ArticleList> classRow)");
+        assertTrue(add.contains("row.size() == 1"));
+        assertTrue(add.contains("isSwitcherChip(row.get(0))"));
+        // 切换器只执行一次：否则筛选值每次刷新都把它翻一次，源会跟着来回跳
+        assertTrue(source.contains("SWITCH_ONCE.add("));
+        assertTrue(source.contains("if (isSwitcherUrl(entry.getValue()))"));
+        // 三级层级：站点（一级筛选）/ 子类（二级筛选）分开取值，判据只看规则写出来的字面量键
+        String siteValues = methodBody(source, "private JSONArray subSiteValues(List<ArticleList> items, List<ArticleList> classRow)");
+        assertTrue(siteValues.contains("chipLayerValues(items, classRow, true)"));
+        String layer = methodBody(source, "private JSONArray chipLayerValues(List<ArticleList> items, List<ArticleList> classRow, boolean site)");
+        assertTrue(layer.contains("isSiteLayerRow(row) != site"));
+        String siteRow = methodBody(source, "private static boolean isSiteLayerRow(List<ArticleList> row)");
+        assertTrue(siteRow.contains("hasSwitcher(row)"));
+        assertTrue(siteRow.contains("rowVarKey(row)"));
+        assertTrue(source.contains("CHIP_VAR = java.util.regex.Pattern.compile("));
+        // 真筛选组的判据里，站点组和分类组都不算「真维度」（仍要去点展开取类型/地区/年份）
+        String real = methodBody(source, "private static boolean hasRealFilterGroup(JSONArray groups)");
+        assertTrue(real.contains("SITE_LAYER_GROUP"));
     }
 
     private static String readSource(String relative) throws Exception {

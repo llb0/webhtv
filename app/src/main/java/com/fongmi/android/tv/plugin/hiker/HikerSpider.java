@@ -48,6 +48,14 @@ public class HikerSpider extends Spider {
     private static final java.util.regex.Pattern FOLD_VAR = java.util.regex.Pattern.compile(
             "['\"][A-Za-z0-9_$]*[Ff]old['\"]");
 
+    /**
+     * 已经执行过的「站点切换器」值（{@code site|组|值}）。
+     *
+     * <p>切换器脚本是自读自写的取反，跟着筛选值长期重放就会每次刷新翻一次源；
+     * 同一次进站里它只执行一次，之后按引擎里已留下的状态取页面。
+     */
+    private static final java.util.Set<String> SWITCH_ONCE = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+
     /** 目录条目（还有下一层列表）的 vod_id 前缀，解码后是 {n:标题,u:条目url,p:extra}。 */
     private static final String DIR_ID = "hiker://dir?";
     /** 末层条目（可播放/进详情）的 vod_id 前缀，解码后是 {n:标题,u:地址}。 */
@@ -3427,6 +3435,7 @@ public class HikerSpider extends Spider {
         List<ArticleList> pick = null;
         List<ArticleList> named = null;
         List<ArticleList> other = null;
+        List<ArticleList> dim = null;
         for (List<ArticleList> row : rows) {
             // 分类是一行并列的 chips；单独的「展开/筛选」按钮也长这样（展开态还带选中底色），
             // 被当成分类行就会把分类栏换成一个「筛选」。单元素行不算分类行。
@@ -3435,9 +3444,16 @@ public class HikerSpider extends Spider {
             for (ArticleList item : row) if (isChipSelected(item)) selected = true;
             if (!selected) continue;
             String label = rowLabel(row);
-            // 站点 > 分类 > 其它：一页里「站点：…」「分类：…」都带选中项时，分类栏放站点，
-            // 分类是这个站点下的子集，归筛选条。
-            if (label.contains("站点")) {
+            // 规则自己写的组名就是它的层级：
+            //   站点/来源/平台 → 这一层的名字（分类栏）
+            //   类型/地区/年份/排序 → 站点下面的子类（筛选条），不能反过来当分类栏
+            // 所以维度行排在最后：有站点行就一定是站点，只有页面里根本没有站点行时才退回维度行
+            // （否则「整站只有一个分类」这类站点的分类栏会整条消失）。
+            if (isFilterDimLabel(label)) {
+                if (dim == null) dim = row;
+                continue;
+            }
+            if (isSiteLayerLabel(label)) {
                 pick = row;
                 break;
             }
@@ -3449,6 +3465,7 @@ public class HikerSpider extends Spider {
         }
         if (pick == null) pick = named;
         if (pick == null) pick = other;
+        if (pick == null) pick = dim;
         if (pick == null) {
             // 整站只有一个分类的站点：分类栏是单元素行，不能只按「两项以上」判。
             // 这里排除「展开/收起/筛选」这类动作按钮（它们是 UI.chip 推出来的，长得一模一样）。
@@ -3461,6 +3478,30 @@ public class HikerSpider extends Spider {
             }
         }
         return pick;
+    }
+
+    /**
+     * 「这一层的名字」用词：海阔规则里站点/源这一层就写作「站点：」「平台：」。
+     *
+     * <p>这是规则自己的词汇，不是某个小程序的站点名 —— 站点名（蕾丝/YTB/七猫）从来不出现在判据里。
+     */
+    private static final String[] SITE_LAYER_WORDS = {"站点", "來源", "来源", "平台", "线路源"};
+
+    /** 站点下面那一层的用词（规则里筛选组的组名）：类型/地区/年份/排序… 与海阔自带的筛选维度同名。 */
+    private static final String[] FILTER_DIM_WORDS = {"类型", "分類", "分类", "地区", "區域", "区域", "年份", "年代",
+            "语言", "語言", "题材", "題材", "排序", "时间", "時間", "演员", "演員", "导演", "導演",
+            "字母", "评分", "評分", "频道", "欄目", "栏目", "状态", "狀態", "清晰度", "画质", "畫質"};
+
+    private static boolean isSiteLayerLabel(String label) {
+        if (TextUtils.isEmpty(label)) return false;
+        for (String word : SITE_LAYER_WORDS) if (label.contains(word)) return true;
+        return false;
+    }
+
+    private static boolean isFilterDimLabel(String label) {
+        if (TextUtils.isEmpty(label)) return false;
+        for (String word : FILTER_DIM_WORDS) if (label.contains(word)) return true;
+        return false;
     }
 
     /** 这一行是不是分类栏那一行（按行首元素认，两次 controlRows 出来的元素是同一批对象）。 */
@@ -3497,8 +3538,18 @@ public class HikerSpider extends Spider {
     private List<ArticleList> moduleRow(List<ArticleList> items) {
         if (items == null) return null;
         List<ArticleList> row = new ArrayList<>();
-        for (ArticleList item : items) {
+        boolean labeled = false;
+        for (int i = 0; i < items.size(); i++) {
+            ArticleList item = items.get(i);
             if (item == null) continue;
+            // 行首组名（「站点：」「类型：」）说明这一行是**某一层里的一个维度**，
+            // 它的 chip 就算长得跟大类卡一模一样，也不能当整页模块切换 ——
+            // 否则「类型」会被当成大类，站点反而落到下面去，层级正好倒过来。
+            if (isGroupNameAt(items, i)) {
+                labeled = true;
+                row.clear();
+                continue;
+            }
             if (isModuleSwitch(item)) {
                 row.add(item);
                 continue;
@@ -3506,10 +3557,11 @@ public class HikerSpider extends Spider {
             String col = item.getType() == null ? "" : item.getType().trim();
             // blank_block / line 是排版占位，夹在两张图标卡之间不该把这一行切断
             if ("blank_block".equals(col) || "line".equals(col)) continue;
-            if (row.size() >= 2) return row;
+            if (row.size() >= 2 && !labeled) return row;
             row.clear();
+            labeled = false;
         }
-        return row.size() >= 2 ? row : null;
+        return !labeled && row.size() >= 2 ? row : null;
     }
 
     /** 大类项的 type_id（与分类栏同一套编码，categoryContent 走 CATE_ID → dynContent 执行它的脚本）。 */
@@ -3646,19 +3698,37 @@ public class HikerSpider extends Spider {
      * 于是 filters 恒为 0（日志 filters=0），子类在宿主里就无处可放。
      */
     private JSONArray moduleFilterGroups(List<ArticleList> items) throws Exception {
-        JSONArray groups = chipFilterGroups(items);
-        JSONArray chips = chipsGroupValues(pickClassRow(items));
-        if (chips.length() == 0) chips = subChipValues(items);
-        if (chips.length() == 0) return groups;
-        for (int i = 0; i < groups.length(); i++) {
-            if ("分类".equals(groups.optJSONObject(i) == null ? "" : groups.optJSONObject(i).optString("name"))) return groups;
+        return moduleFilterGroups(items, null);
+    }
+
+    private JSONArray moduleFilterGroups(List<ArticleList> items, List<ArticleList> classRow) throws Exception {
+        dumpControlRows(items);
+        // 组的分层已经统一在 chipFilterGroups 里做（站点组 → 维度组 → 分类组）：
+        // 这里不再自己补一份。以前这里用 chipsGroupValues(classRow) 兜底，把分类栏那一行（站点）
+        // 搬进「分类」组，层级就倒了 —— 类型成了大类、站点成了子类。
+        return chipFilterGroups(items, classRow);
+    }
+
+    /**
+     * 大类模式的控件行结构，一行一条：项数 / 有没有行首组名 / 有没有选中项 / 每一项的「名字|col_type|基址(选中标记)」。
+     *
+     * <p>「站点行（七猫短剧 ⇄/河马短剧 ⇄）该当筛选」「类别行（强爽男频/女频虐恋…）该当二级筛选条」
+     * 这两行常常长得一模一样，只能按日志里的真实形状认，不靠猜。只在调试日志开着时打。
+     */
+    private void dumpControlRows(List<ArticleList> items) {
+        if (!SpiderDebug.isEnabled()) return;
+        for (List<ArticleList> row : controlRows(items)) {
+            StringBuilder sb = new StringBuilder();
+            boolean selected = false;
+            for (ArticleList item : row) {
+                String url = item.getUrl() == null ? "" : item.getUrl().trim();
+                boolean on = isChipSelected(item);
+                if (on) selected = true;
+                sb.append('[').append(chipName(item.getTitle())).append('|').append(item.getType())
+                        .append('|').append(chipBaseOf(url)).append(on ? "|on" : "").append(']');
+            }
+            SpiderDebug.log(TAG, "控件行 项=%d 有组名=%s 选中=%s %s", row.size(), filterTagIndex(row) >= 0, selected, sb.toString());
         }
-        JSONObject group = new JSONObject();
-        group.put("key", FILTER_KEY + "分类");
-        group.put("name", "分类");
-        group.put("value", chips);
-        groups.put(group);
-        return groups;
     }
 
     /** 这一项是不是某一行的成员（行里的元素就是同一批对象，按对象同一性比）。 */
@@ -3712,20 +3782,85 @@ public class HikerSpider extends Spider {
      * </ul>
      */
     private List<List<ArticleList>> subChipRows(List<ArticleList> items) {
+        return subChipRows(items, pickClassRow(items));
+    }
+
+    /**
+     * @param classRow 这一页的分类栏那一行（分类栏由调用方给：首页/动态分类页才有）。
+     *                 目录页/分类页根本没有分类栏，传 null —— 否则「本页唯一那行子类、选中项恰好是它自己」
+     *                 会被{@link #pickClassRow}认成分类栏再被{@link #isSameRow}排除掉，
+     *                 整行子类（聚合听书热门页的 推荐榜/完结榜/真人榜）既进不了筛选条、也不进列表。
+     */
+    private List<List<ArticleList>> subChipRows(List<ArticleList> items, List<ArticleList> classRow) {
         List<List<ArticleList>> out = new ArrayList<>();
         if (items == null) return out;
-        List<ArticleList> classRow = pickClassRow(items);
         int i = 0;
         while (i < items.size()) {
-            int j = i;
-            while (j < items.size() && isSubChipItem(items.get(j))) j++;
-            if (j - i >= 2) {
-                List<ArticleList> row = new ArrayList<>(items.subList(i, j));
-                if (isStateChipRow(row, classRow)) out.add(row);
+            if (!isSubChipItem(items.get(i)) || isCurrentPagePlaceholder(items.get(i))) {
+                i++;
+                continue;
             }
+            // 连续的一段 chip 里可能并着两层：规则常把「站点」和「类型」挨着 push 出来，中间没有分隔块。
+            // 「一层」的边界是**点它去哪一份页面**（{@code base@rule=}/{@code base@lazyRule=} 的 base）：
+            // 基址一换就是另一层了。以前整段一起比基址，两行一并就「基址不一致」整段作废，
+            // 站点行和类型行一起掉出筛选条（只剩被 pickClassRow 认成分类栏的那一行）。
+            List<ArticleList> seg = new ArrayList<>();
+            String base = null;
+            int j = i;
+            while (j < items.size() && isSubChipItem(items.get(j))) {
+                ArticleList item = items.get(j);
+                j++;
+                // 「已在当前页」这类占位不是一层里的选项，只是当前态：不参与分层，也不进取值。
+                if (isCurrentPagePlaceholder(item)) continue;
+                String b = chipLayerKey(item);
+                if (!seg.isEmpty() && !TextUtils.isEmpty(b) && !TextUtils.isEmpty(base) && !base.equals(b)) {
+                    addChipRow(out, seg, classRow);
+                    seg = new ArrayList<>();
+                    base = b;
+                }
+                if (seg.isEmpty()) base = b;
+                seg.add(item);
+            }
+            addChipRow(out, seg, classRow);
             i = Math.max(j, i + 1);
         }
         return out;
+    }
+
+    /** 一段同基址的 chip 行够不够成「一层」：够、且认得出，就进筛选条；认不出留下断在哪条判据上。 */
+    private void addChipRow(List<List<ArticleList>> out, List<ArticleList> row, List<ArticleList> classRow) {
+        if (row == null || row.isEmpty()) return;
+        if (row.size() == 1) {
+            // 单项行只有一种合法身份：**平台/源切换器**。
+            // 规则把它渲染成一个按钮（标题里带 ⇄，脚本先读同一个变量再写回它，例如
+            // {@code 'dj_showplat',getMyVar('dj_showplat','0')==='1'?'0':'1'}）。
+            // 它是「站点」这一层的入口：挂在筛选条最前，类型行排在它后面 —— 层级顺序按规则渲染顺序走。
+            if (isSwitcherChip(row.get(0))) {
+                out.add(row);
+                SpiderDebug.log(TAG, "筛选 站点切换器 → 分类组首项 name=%s", chipName(row.get(0).getTitle()));
+            }
+            return;
+        }
+        if (isStateChipRow(row, classRow)) {
+            out.add(row);
+        } else if (SpiderDebug.isEnabled()) {
+            // 这一行看着是「一排并列 chip」却不进筛选条：把断在哪一条判据上记下来，
+            // 下次对日志就能直接看出是形状不认识、还是被当成分类栏排掉了。
+            SpiderDebug.log(TAG, "筛选 跳过 chip 行 原因=%s 项=%d %s", stateChipRowReject(row, classRow), row.size(), chipRowNames(row));
+        }
+    }
+
+    /**
+     * 「你已经在当前页」这种占位 chip：脚本只返回一句 {@code toast://已在当前页}。
+     *
+     * <p>它是选中态的替身（规则把当前页那一项的地址换成了死 toast），既不是一层里的选项，
+     * 也不该参与「同基址」比较 —— 拿它比基址，整行（首页+分类+榜单）会被判「基址不一致」而作废，
+     * 表现就是那一排子类既不进筛选条、又在列表里排成几张无图卡。
+     */
+    private static boolean isCurrentPagePlaceholder(ArticleList item) {
+        if (item == null) return false;
+        String url = item.getUrl() == null ? "" : item.getUrl().trim();
+        return !TextUtils.isEmpty(url) && url.contains("toast://");
     }
 
     /**
@@ -3736,8 +3871,28 @@ public class HikerSpider extends Spider {
      * 原生列表顶部那条二级筛选条也只用它的产物。
      */
     private boolean isStateChipRow(List<ArticleList> row, List<ArticleList> classRow) {
-        return !isModuleRow(row) && !hasStateChip(row) && pageEntryCount(row) >= 2
-                && sameBaseRow(row) && !isSameRow(row, classRow) && filterTagIndex(row) < 0;
+        return stateChipRowReject(row, classRow).isEmpty();
+    }
+
+    /** {@link #isStateChipRow} 认不出来的原因（空串 = 认出来了）。判据只有这一处，日志也只报这一处。 */
+    private String stateChipRowReject(List<ArticleList> row, List<ArticleList> classRow) {
+        if (isModuleRow(row)) return "大类切换行";
+        if (hasStateChip(row)) return "状态选择行(updateItem 改状态)";
+        if (pageEntryCount(row) < 2) return "可点项不足";
+        if (!sameBaseRow(row)) return "基址不一致";
+        if (isSameRow(row, classRow)) return "是分类栏那一行";
+        // 规则自己写的组名就是它的层级：带「站点/来源/平台」的那一行是这一层的名字（分类栏层），
+        // 「类型/地区/年份…」才是站点下面的子类。站点行不能进筛选条，否则层级整个倒过来：
+        // 类型被当大类、站点反而成了子类。
+        if (isSiteLayerLabel(rowLabel(row))) return "是站点层那一行";
+        if (filterTagIndex(row) >= 0) return "行首有组名";
+        return "";
+    }
+
+    private static String chipRowNames(List<ArticleList> row) {
+        StringBuilder sb = new StringBuilder();
+        for (ArticleList item : row) sb.append('[').append(chipName(item.getTitle())).append(']');
+        return sb.toString();
     }
 
     /** 状态 chip 行的一员：图标/按钮型，且点它带脚本（换页或重算本页），不是纯占位。 */
@@ -3748,9 +3903,15 @@ public class HikerSpider extends Spider {
         if (isPagingChip(item)) return false;
         if (isIconItem(item)) return isPageEntry(item);
         String col = item.getType() == null ? "" : item.getType().trim().toLowerCase();
-        if (!col.startsWith("scroll_button") && !col.startsWith("flex_button")) return false;
         String url = item.getUrl() == null ? "" : item.getUrl().trim();
-        return url.contains("@rule=") || url.contains("@lazyRule=");
+        boolean scripted = url.contains("@rule=") || url.contains("@lazyRule=");
+        // text_*/rich_text 通常是说明行/分区标题（地址是 hiker://empty），不该收；
+        // 但规则把「站点/平台」这一层的枚举做成竖排文字项时（UI.text 推出来的 10 个平台），
+        // 它们每一项都带点击脚本，那就是真正的取值来源，必须收，否则站点这一层只能靠一个 ⇄ 按钮翻，
+        // 永远拿不到「七猫/河马/星芽…」这些可选项。
+        if (col.startsWith("text")) return scripted;
+        if (!col.startsWith("scroll_button") && !col.startsWith("flex_button")) return false;
+        return scripted;
     }
 
     /** 翻页/加载更多的按钮（与 {@link #rememberNextPage} 同一套文案判据，另加「上一页」）。 */
@@ -3800,6 +3961,83 @@ public class HikerSpider extends Spider {
         return n >= 2;
     }
 
+    /**
+     * 平台/源切换器：规则把它渲染成一个按钮（标题里带 ⇄/↔），点一下换到下一个源。
+     *
+     * <p>判据来自规则的脚本本身，不看站点名：脚本**先读同一个变量、再把它写回翻转值**
+     * （{@code ('dj_showplat',getMyVar('dj_showplat','0')==='1'?'0':'1')}）。
+     * 写固定取值的档位 chip（{@code ('dj_area_hema','10@强爽男频')}）没有这种自读自写，
+     * 所以不会被误当成切换器。
+     */
+    private static boolean isSwitcherChip(ArticleList item) {
+        if (item == null) return false;
+        String title = chipName(item.getTitle());
+        if (!TextUtils.isEmpty(title)
+                && (title.contains("⇄") || title.contains("⇋") || title.contains("⇆") || title.contains("↔"))) return true;
+        String url = item.getUrl() == null ? "" : item.getUrl().trim();
+        return isSwitcherUrl(url);
+    }
+
+    /** 只看脚本的切换器判据（{@link #isSwitcherChip} 与筛选重放共用这一处）。 */
+    private static boolean isSwitcherUrl(String url) {
+        if (TextUtils.isEmpty(url)) return false;
+        if (!url.contains("@lazyRule=") || url.contains("@rule=")) return false;
+        java.util.regex.Matcher m = SWITCH_KEY.matcher(url);
+        while (m.find()) {
+            String key = m.group(1);
+            if (TextUtils.isEmpty(key)) continue;
+            // 同一个键既被 getMyVar 读、又作为 putMyVar 的参数出现：这是自读自写的翻转按钮
+            if (url.contains("putMyVar('" + key + "'") || url.contains("putMyVar(\"" + key + "\"")
+                    || url.contains("('" + key + "',") || url.contains("(\"" + key + "\",")) return true;
+        }
+        return false;
+    }
+
+    private static final java.util.regex.Pattern SWITCH_KEY = java.util.regex.Pattern.compile(
+            "getMyVar\\(\\s*['\"]([^'\"]+)['\"]");
+
+    /**
+     * chip 点击脚本里被写入的**字面量**变量键：{@code putMyVar('k', v)} 或 {@code ('k', v)}。
+     *
+     * <p>只认「引号包住的整键 + 紧跟逗号」：{@code putMyVar('dj_area_'+plat, v)} 这种拼出来的键匹配不到，
+     * 正是靠这一点把「站点（同一个键）」和它的子类（键随上层取值变）分开。
+     */
+    private static final java.util.regex.Pattern CHIP_VAR = java.util.regex.Pattern.compile(
+            "(?:putMyVar\\(\\s*|\\()['\"]([A-Za-z0-9_$]+)['\"]\\s*,");
+
+    /** 「站点/平台」这一层的筛选组名（通用词，不是站点名）。 */
+    private static final String SITE_LAYER_GROUP = "站点";
+
+    /** 这一段 chip 里有没有切换器（用于把「站点」那一层排到类型行前面）。 */
+    private static boolean hasSwitcher(List<ArticleList> row) {
+        if (row == null) return false;
+        for (ArticleList item : row) if (isSwitcherChip(item)) return true;
+        return false;
+    }
+
+    /**
+     * 一项 chip 属于哪一层：{@code 基址|控件族}。
+     *
+     * <p>基址（{@code base@rule=}/{@code base@lazyRule=} 的 base）说明「点它去哪一份页面」；
+     * 控件族（icon / scroll_button / flex_button）说明「它在页面上是哪一排」。
+     * 两个都相同才算同一层 —— 规则常把两排不同层的 chip 挨着 push 出来（站点那排是 flex_button，
+     * 类型那排是 scroll_button），基址却都是 {@code #noLoading#}：只看基址会把两层并成一行，
+     * 站点那一个切换按钮就混进类型那一排，跟着筛选条每次刷新都翻一次。
+     */
+    private static String chipLayerKey(ArticleList item) {
+        if (item == null) return "";
+        String url = item.getUrl() == null ? "" : item.getUrl().trim();
+        return chipBaseOf(url) + "|" + chipColFamily(item.getType());
+    }
+
+    private static String chipColFamily(String colType) {
+        String col = colType == null ? "" : colType.trim().toLowerCase();
+        if (col.startsWith("icon")) return "icon";
+        if (col.startsWith("scroll")) return "scroll";
+        if (col.startsWith("flex")) return "flex";
+        return col;
+    }
+
     /** chip 地址去掉点击脚本后的那部分（{@code base@rule=…} / {@code base@lazyRule=…}）。 */
     private static String chipBaseOf(String url) {
         if (TextUtils.isEmpty(url)) return "";
@@ -3837,9 +4075,36 @@ public class HikerSpider extends Spider {
      * 清洗复用 {@link #chipsGroupValues}：去组名、去折叠/展开口、空地址回填缓存。
      */
     private JSONArray subChipValues(List<ArticleList> items) throws Exception {
+        return subChipValues(items, pickClassRow(items));
+    }
+
+    private JSONArray subChipValues(List<ArticleList> items, List<ArticleList> classRow) throws Exception {
+        return chipLayerValues(items, classRow, false);
+    }
+
+    /** 站点/平台那一层（一级筛选）：行内每一项都写同一个字面量变量键，或这一行是平台切换器。 */
+    private JSONArray subSiteValues(List<ArticleList> items, List<ArticleList> classRow) throws Exception {
+        return chipLayerValues(items, classRow, true);
+    }
+
+    /**
+     * 按「层」取值：{@code site=true} 只取站点那一层，{@code false} 只取它的下级（类型/档位）。
+     *
+     * <p>判据来自规则自己的脚本，不看站点名也不看形状：一项 chip 的点击脚本若把**同一个字面量键**
+     * 写成不同取值（{@code putMyVar('dj_plat','hema')}），这一行是「单选一层」= 站点/平台；
+     * 若键是拼出来的（{@code putMyVar('dj_area_'+plat, v)}）、或每项各开自己的页面，那就是上层取值下面的子类。
+     * 以前两层并成一组，条上只能选一个，选了站点就把类型位占了 —— 层级和切换一起坏掉。
+     */
+    private JSONArray chipLayerValues(List<ArticleList> items, List<ArticleList> classRow, boolean site) throws Exception {
         JSONArray values = new JSONArray();
         Set<String> seen = new HashSet<>();
-        for (List<ArticleList> row : subChipRows(items)) {
+        List<List<ArticleList>> rows = subChipRows(items, classRow);
+        // 站点行排在最前（上层在上），其余按规则渲染顺序 —— 顺序不靠条目碰巧的先后。
+        List<List<ArticleList>> ordered = new ArrayList<>();
+        for (List<ArticleList> row : rows) if (isSiteLayerRow(row)) ordered.add(row);
+        for (List<ArticleList> row : rows) if (!isSiteLayerRow(row)) ordered.add(row);
+        for (List<ArticleList> row : ordered) {
+            if (isSiteLayerRow(row) != site) continue;
             JSONArray chips = chipsGroupValues(row);
             for (int i = 0; i < chips.length(); i++) {
                 JSONObject chip = chips.optJSONObject(i);
@@ -3850,6 +4115,41 @@ public class HikerSpider extends Spider {
             }
         }
         return values;
+    }
+
+    /**
+     * 这一行是不是「站点/平台」那一层。
+     *
+     * <p>两条判据都出自规则写法：①行内有平台切换器（自读自写的 ⇄）；②行内每一项都写同一个字面量变量键。
+     * 第二条覆盖「切换器展开后推出来的平台枚举」（{@code UI.text('河马短剧')} + {@code putMyVar('dj_plat','hema')}），
+     * 那种行没有 ⇄ 标记，但确实是站点层，不能掉进子类里。
+     */
+    private static boolean isSiteLayerRow(List<ArticleList> row) {
+        if (row == null || row.isEmpty()) return false;
+        if (hasSwitcher(row)) return true;
+        return !TextUtils.isEmpty(rowVarKey(row));
+    }
+
+    /** 行内所有 chip 都写同一个字面量键时返回该键；有一项不是（键是表达式/没有点击脚本）就返回 null。 */
+    private static String rowVarKey(List<ArticleList> row) {
+        String key = null;
+        for (ArticleList item : row) {
+            String k = chipVarKey(item);
+            if (TextUtils.isEmpty(k)) return null;
+            if (key == null) key = k;
+            else if (!key.equals(k)) return null;
+        }
+        return key;
+    }
+
+    /** 一项 chip 的点击脚本里被写入的字面量变量键（{@code putMyVar('k', …)} / {@code ('k', …)}）。 */
+    private static String chipVarKey(ArticleList item) {
+        if (item == null) return null;
+        String url = item.getUrl() == null ? "" : item.getUrl().trim();
+        if (TextUtils.isEmpty(url)) return null;
+        java.util.regex.Matcher m = CHIP_VAR.matcher(url);
+        if (m.find()) return m.group(1);
+        return null;
     }
 
     /** 大类模式首页的筛选：本页渲染的是哪一类，就只给那一类挂（脚本里的状态属于它自己）。 */
@@ -3912,7 +4212,10 @@ public class HikerSpider extends Spider {
         for (int i = 0; i < groups.length(); i++) {
             JSONObject group = groups.optJSONObject(i);
             if (group == null) continue;
-            if (!"分类".equals(group.optString("name"))) return true;
+            String name = group.optString("name");
+            // 「分类」= 本页子类（二级筛选），「站点」= 平台那一层（一级筛选）：这两组都只是本页已经能看见的
+            // 层级入口，不代表真筛选维度（类型/地区/年份/排序）已经 push 出来，仍要点一次「展开」去取。
+            if (!"分类".equals(name) && !SITE_LAYER_GROUP.equals(name)) return true;
         }
         return false;
     }
@@ -4048,6 +4351,11 @@ public class HikerSpider extends Spider {
      * 等价于在海阔里点这一下，宿主不需要知道规则内部用的是哪个变量。
      */
     private JSONArray chipFilterGroups(List<ArticleList> items) throws Exception {
+        return chipFilterGroups(items, pickClassRow(items));
+    }
+
+    /** @param classRow 这一页的分类栏那一行；没有分类栏的页（目录页/分类页/动态分类页）传 null，理由见 {@link #subChipRows}。 */
+    private JSONArray chipFilterGroups(List<ArticleList> items, List<ArticleList> classRow) throws Exception {
         java.util.LinkedHashMap<String, JSONArray> groups = new java.util.LinkedHashMap<>();
         if (items == null) return new JSONArray();
         // ① TVBox 味的老写法：点击参数 json:{type,value}
@@ -4074,7 +4382,6 @@ public class HikerSpider extends Spider {
         // ② 脚本自己管的筛选：按 blank_block 分行，行首那个不可点的短标题就是这一组的组名。
         //    以前靠「没有点击地址的短标题」顺手记一个 label，但那要求 chip 先被 controls() 收进来，
         //    而 controls() 当时只认 @lazyRule=，组名（hiker://empty）和选中态全被扔掉，于是 filters 恒为 0。
-        List<ArticleList> classRow = pickClassRow(items);
         for (List<ArticleList> row : controlRows(items)) {
             int tagAt = filterTagIndex(row);
             if (tagAt < 0) continue;
@@ -4140,22 +4447,38 @@ public class HikerSpider extends Spider {
         //    不挂成筛选，这一页的子类在宿主原生列表里就既没了入口、又被当海报（老问题）。
         //    已有同名组（② 的组名或 ③ 的「分类」）时不重复挂。
         if (!groups.containsKey("分类")) {
-            JSONArray chips = subChipValues(items);
+            JSONArray chips = subChipValues(items, classRow);
             if (chips.length() > 0) {
                 groups.put("分类", chips);
                 SpiderDebug.log(TAG, "筛选 状态 chip 行 → 分类组 选项=%d（本页子类/榜单档位）", chips.length());
             }
         }
-        JSONArray filters = new JSONArray();
-        for (java.util.Map.Entry<String, JSONArray> entry : groups.entrySet()) {
-            if (entry.getValue().length() == 0) continue;
-            JSONObject group = new JSONObject();
-            group.put("key", FILTER_KEY + entry.getKey());
-            group.put("name", entry.getKey());
-            group.put("value", entry.getValue());
-            filters.put(group);
+        // ⑤ 层：宿主原生列表是「分类栏 > 筛选 > 二级筛选」三级，规则的写法也正好是三级——
+        //    站点/平台（写同一个字面量变量，例如 {@code putMyVar('dj_plat', v)}）是**一级筛选**，
+        //    类型/档位（键由上层取值拼出来，例如 {@code putMyVar('dj_area_'+plat, v)}）是它的**下级**，
+        //    也是条上第二段（二级筛选）。两级都挂在条上、中间一条分隔线，切换站点后下段随本页重算刷新。
+        //    站点组排在最前（上层在上），「分类」组排最后（下层在下），维度组居中。
+        JSONArray site = subSiteValues(items, classRow);
+        if (site.length() > 0) {
+            SpiderDebug.log(TAG, "筛选 站点层 → 一级筛选组 选项=%d", site.length());
         }
+        JSONArray filters = new JSONArray();
+        if (site.length() > 0) filters.put(chipGroup(SITE_LAYER_GROUP, site));
+        for (java.util.Map.Entry<String, JSONArray> entry : groups.entrySet()) {
+            if (entry.getValue().length() == 0 || "分类".equals(entry.getKey())) continue;
+            filters.put(chipGroup(entry.getKey(), entry.getValue()));
+        }
+        JSONArray sub = groups.get("分类");
+        if (sub != null && sub.length() > 0) filters.put(chipGroup("分类", sub));
         return filters;
+    }
+
+    private static JSONObject chipGroup(String name, JSONArray values) throws Exception {
+        JSONObject group = new JSONObject();
+        group.put("key", FILTER_KEY + name);
+        group.put("name", name);
+        group.put("value", values);
+        return group;
     }
 
     /**
@@ -4243,7 +4566,7 @@ public class HikerSpider extends Spider {
                     continue;
                 }
                 if (next == null || next.isEmpty()) continue;
-                int groups = chipFilterGroups(next).length();
+                int groups = chipFilterGroups(next, null).length();
                 SpiderDebug.log(TAG, "展开筛选 点「%s」后 条目=%d 筛选组=%d", name, next.size(), groups);
                 if (groups > 0) return next;
             }
@@ -5025,6 +5348,15 @@ public class HikerSpider extends Spider {
                 SpiderDebug.log(TAG, "filter key=%s 翻页不重放本页 chip value=%s", entry.getKey(), briefUrl(entry.getValue()));
                 continue;
             }
+            if (isSwitcherUrl(entry.getValue())) {
+                // 切换器的语义是「取反」：同一个值跟着筛选长期重放，平台就会每次刷新翻一次。
+                // 所以它在同一次进站里只执行一次，后面照旧用引擎里留下的状态取页面。
+                String once = siteId + "|" + entry.getKey() + "|" + entry.getValue();
+                if (!SWITCH_ONCE.add(once)) {
+                    SpiderDebug.log(TAG, "filter key=%s 站点切换器已执行过，本次不重放（否则每次刷新都翻一次）", entry.getKey());
+                    continue;
+                }
+            }
             clickRule(entry.getValue(), out);
             // 传进来的到底是哪一项：只打组名看不出「点年份=2025 却按全部去取」这种错位，
             // 宿主筛这一条链路上唯一能自证的就是这份脚本载荷。
@@ -5306,7 +5638,7 @@ public class HikerSpider extends Spider {
     private JSONObject dirSubFilters(String name, String url, String params, List<ArticleList> items) {
         JSONObject filters = new JSONObject();
         try {
-            JSONArray chips = subChipValues(items);
+            JSONArray chips = subChipValues(items, null);
             if (chips.length() == 0) return filters;
             JSONObject group = new JSONObject();
             group.put("key", FILTER_KEY + "分类");
@@ -5475,7 +5807,9 @@ public class HikerSpider extends Spider {
         // 走 moduleFilterGroups 才能把它变成一个「分类」组带回去，否则进大类后筛选条永远是空的
         // （chipFilterGroups 只认「行首有组名」或「多行各带选中项」，一整行并列且无组名的 chips 认不出来）。
         boolean moduleMode = moduleRow(items) != null;
-        JSONArray groups = moduleMode ? moduleFilterGroups(items) : chipFilterGroups(items);
+        // 非大类模式（聚合听书这类动态分类页）这一页没有分类栏：分类栏的行是上一页给的，
+        // 本页只有「本页状态 chip 行」；再按 pickClassRow 去认分类栏，那行（选中项就是它自己）会被当分类栏排掉。
+        JSONArray groups = moduleMode ? moduleFilterGroups(items) : chipFilterGroups(items, null);
         // 有的站把筛选行放在「展开」后面：默认收起时页面只 push 一个「展开」chip，
         // 点了它（脚本置位后 refreshPage）才把类型/地区/年份/排序几行 push 出来。
         // 海阔本体里这一步是用户手点的，宿主原生列表没有地方放这个按钮，
@@ -5488,7 +5822,7 @@ public class HikerSpider extends Spider {
             if (expanded != null) {
                 items = expanded;
                 moduleMode = moduleRow(items) != null;
-                groups = moduleMode ? moduleFilterGroups(items) : chipFilterGroups(items);
+                groups = moduleMode ? moduleFilterGroups(items) : chipFilterGroups(items, null);
             }
         }
         JSONArray list = toVodList(rule, contents(items), true);

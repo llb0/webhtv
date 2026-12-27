@@ -12,7 +12,13 @@ import java.util.Locale;
 
 public class AudioUtil {
 
-    private static final String[] EXTENSIONS = {".mp3", ".flac", ".m4a", ".aac", ".wav", ".ogg", ".oga", ".opus", ".ape", ".wma", ".amr", ".mka"};
+    /**
+     * 音频文件后缀。
+     *
+     * <p>{@code .mflac} 是酷我音乐的无损封装（聚合大全V2 音乐模块的「无损」档就是这种地址），
+     * 不在这一列时会按视频走，进视频播放器先等一次 WebView 嗅探；它是音频就只能挂音乐播放器。
+     */
+    private static final String[] EXTENSIONS = {".mp3", ".flac", ".mflac", ".m4a", ".aac", ".wav", ".ogg", ".oga", ".opus", ".ape", ".wma", ".amr", ".mka"};
 
     public static boolean isAudio(Result result) {
         if (result == null || result.getUrl().isEmpty()) return false;

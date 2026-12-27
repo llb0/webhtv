@@ -712,12 +712,21 @@
     }
 
     function renderChips(items, kind) {
-        // 选中态不自己造：海阔的规则已经用 <font color> 把选中的项染成主色，
-        // 额外再套一层「选中底」会跟本体对不上，所以这里只按 title 里的颜色画。
+        // 选中态不自己造（不套自造的「选中底」）：但规则自己给的颜色必须照画 ——
+        // 海阔的 UI.chip 选中项就是靠 extra.backgroundColor / textColor 上色的
+        // （有的规则则在 title 里写 <font color>，colorize 照画）。只按 title 画的话，
+        // 「线路/选集」这排 chip 在宿主里就没有任何选中态，跟本体对不上。
         var html = items.map(function (item) {
             var extra = extraOf(item);
             var size = parseFloat(extra.textSize);
-            var style = size > 0 ? ' style="font-size:' + size + 'px"' : '';
+            var bg = safeColor(extra.backgroundColor || extra.bgColor);
+            var fg = safeColor(extra.textColor || extra.fontColor);
+            if (!fg && bg) fg = '#ffffff';
+            var style = '';
+            if (size > 0) style += 'font-size:' + size + 'px;';
+            if (bg) style += 'background:' + bg + ';';
+            if (fg) style += 'color:' + fg + ';';
+            style = style ? ' style="' + style + '"' : '';
             // title 就是 "<b></b>" 这类空占位 chip 不画：它没有可看的文字，只会变成一道空白长条。
             var blank = plainText(item.title) === '' && !imageOf(item);
             return '<div class="chip focusable' + (blank ? ' blank' : '') + '"' + style +

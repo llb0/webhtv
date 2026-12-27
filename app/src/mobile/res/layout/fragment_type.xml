@@ -11,29 +11,22 @@
         android:orientation="vertical">
 
         <!--
-            二级筛选条：海阔源首页/分类页里那些「只是标签」的子类行（分类/热门/评书/榜单/我的、
-            推荐榜/完结榜/真人榜）。它们以前跟海报一起排在列表里，没有封面又占位，往下翻两下就被挤出屏幕。
-            这里固定在列表上方、不随列表滚动，点一下就在原页面切换（与海阔本体一致）。
-            内容由 TypeFragment 按响应里的「分类」筛选组填，没有这一组时整条隐藏。
+            筛选条：上下两层，中间一条横线分隔。
+            上层 = 一级筛选（站点/平台、类型/地区/年份等组），下层 = 二级筛选（本页子类/榜档）。
+            为什么上下而不左右：一级那一层最左往往就是组名/「全部」这类标题，横向并在一起时
+            两级连成一条，看不出谁在谁下面，也分不清哪一段是站点、哪一段是子类。
+            内容由 TypeFragment 按响应里的筛选组填（每层一个横向滚动行），没有组时整块隐藏。
         -->
-        <HorizontalScrollView
+        <LinearLayout
             android:id="@+id/filterStrip"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:orientation="vertical"
             android:paddingStart="8dp"
             android:paddingTop="4dp"
             android:paddingEnd="8dp"
             android:paddingBottom="2dp"
-            android:scrollbars="none"
-            android:visibility="gone">
-
-            <LinearLayout
-                android:id="@+id/filterStripRow"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:orientation="horizontal" />
-
-        </HorizontalScrollView>
+            android:visibility="gone" />
 
         <com.fongmi.android.tv.ui.custom.ProgressLayout
             android:id="@+id/progressLayout"

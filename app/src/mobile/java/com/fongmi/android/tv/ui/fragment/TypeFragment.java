@@ -5,6 +5,7 @@ import android.text.TextUtils;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -48,6 +49,8 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
 
     /** 当前分类的筛选项（键是筛选组的 key，值是选中项的 v）：二级筛选条与筛选弹窗共用这一份。 */
     private HashMap<String, String> mExtends;
+    /** 上一次条的内容签名：内容没变就不重建，切换筛选后子类那一层变了才重建。 */
+    private String mStripSig;
     private FragmentTypeBinding mBinding;
     private CustomScroller mScroller;
     private SiteViewModel mViewModel;
@@ -190,8 +193,9 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
         mBinding.swipeLayout.setRefreshing(false);
         mScroller.endLoading(result);
         if (size > 0) addVideo(result);
-        // 只在第一页重建：翻页回来的响应可能不带筛选组，跟着重建会把已经显示的条抹掉。
-        if (first) refreshFilterStrip(result);
+        // 条要跟着筛选一起变：切换站点/类型后本页重算，二级筛选那一段要换成新站点下的子类，
+        // 所以每次响应都进来，由 refreshFilterStrip 自己按内容签名决定要不要重建。
+        refreshFilterStrip(result, first);
         applyFiltersFromResult(result);
         openDetailIfAsked(result);
     }
@@ -245,59 +249,157 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
     }
 
     /**
-     * 顶部二级筛选条：只放「分类」这一组（本页的子类/榜档）。
+     * 顶部这一块：**上下两层**，中间一条横线分隔。
      *
-     * <p>为什么不放在列表里：这些条目本来只是标签，规则没给封面，排进海报墙就是一张张无图大卡，
-     * 而且往下翻两下就被挤出屏幕。海阔本体里它们就固定在这一页顶上，点一下原地重算本页。
+     * <p>上层是一级筛选（站点/平台、类型/地区/年份等组），下层是二级筛选（本页子类/榜档）。
+     * 为什么不做成左右并排：一级那一层最左往往就是组名/「全部」这类标题，横向并在一起时
+     * 两级连成一条，看不出谁在谁下面，也分不清哪一段是站点、哪一段是子类。
      *
-     * <p>数据只有一个来源：响应里的筛选组（与「筛选」弹窗同一份），这里不再自己判「哪一行是标签」。
+     * <p>不是新增入口 —— 二级筛选条本来就是筛选在这一页的入口形态，两者是同一个入口的两层。
+     * 层级必须跟规则一致，否则选了站点还是拿旧的类型去取，切换不了。
+     *
+     * <p>切换筛选后本页重算，下层要换成新站点下的子类：所以每次响应都进来，
+     * 用内容签名（组键 + 选项 + 当前选中值）决定要不要重建；签名没变就只是刷新选中态，不闪。
      */
-    private void refreshFilterStrip(Result result) {
-        LinearLayout row = mBinding.filterStripRow;
-        row.removeAllViews();
+    private void refreshFilterStrip(Result result, boolean first) {
+        LinearLayout strip = mBinding.filterStrip;
         // 首页不加二级筛选条：首页那层只有第一屏、没有页码通路，占一条固定条反而暗示「能往下翻」。
         // 首页响应里的子类组仍照旧下发，要切换就走「筛选」入口，与分类页共用一个 setFilter。
         if (isHome()) {
-            mBinding.filterStrip.setVisibility(View.GONE);
+            mStripSig = null;
+            strip.removeAllViews();
+            strip.setVisibility(View.GONE);
             return;
         }
-        Filter group = pickSubClassGroup(result);
-        if (group == null) {
-            mBinding.filterStrip.setVisibility(View.GONE);
+        List<Filter> upper = stripUpperGroups(result);
+        Filter sub = stripSubGroup(result);
+        if (upper.isEmpty() && isEmptyGroup(sub)) {
+            // 翻页回来的响应常常不带筛选组：不要因此把已经显示的条抹掉，等真正带组的响应再重建。
+            if (!first && strip.getChildCount() > 0) return;
+            mStripSig = null;
+            strip.removeAllViews();
+            strip.setVisibility(View.GONE);
             return;
         }
-        String selected = mExtends.get(group.getKey());
+        String sig = stripSignature(upper, sub);
+        if (sig.equals(mStripSig) && strip.getChildCount() > 0) {
+            strip.setVisibility(View.VISIBLE);
+            return;
+        }
+        mStripSig = sig;
+        strip.removeAllViews();
+        if (!upper.isEmpty()) strip.addView(stripRow(upper));
+        if (!isEmptyGroup(sub)) {
+            // 两级都在时才有那条横线：只有一层时不需要分。
+            if (!upper.isEmpty()) strip.addView(stripDivider());
+            strip.addView(stripRow(Collections.singletonList(sub)));
+        }
+        strip.setVisibility(strip.getChildCount() == 0 ? View.GONE : View.VISIBLE);
+    }
+
+    /** 一层 = 一个可横滑的单行；层内多个组用细竖线隔开（同层并列，不是上下级）。 */
+    private View stripRow(List<Filter> groups) {
         LayoutInflater inflater = LayoutInflater.from(requireContext());
-        for (Value value : group.getValue()) {
-            String name = value.getN();
-            if (TextUtils.isEmpty(name)) continue;
-            TextView chip = (TextView) inflater.inflate(R.layout.adapter_type_dialog, row, false);
-            chip.setText(name);
-            chip.setSelected(selected != null && selected.equals(value.getV()));
-            chip.setOnClickListener(v -> onStripChipClick(group.getKey(), value));
-            row.addView(chip);
+        LinearLayout row = new LinearLayout(requireContext());
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        boolean needDivider = false;
+        for (Filter group : groups) {
+            if (isEmptyGroup(group)) continue;
+            if (needDivider) row.addView(groupDivider());
+            needDivider = true;
+            String selected = mExtends.get(group.getKey());
+            for (Value value : group.getValue()) {
+                String name = value.getN();
+                if (TextUtils.isEmpty(name)) continue;
+                TextView chip = (TextView) inflater.inflate(R.layout.adapter_type_dialog, row, false);
+                chip.setText(name);
+                chip.setSelected(selected != null && selected.equals(value.getV()));
+                chip.setOnClickListener(v -> onStripChipClick(group.getKey(), value));
+                row.addView(chip);
+            }
         }
-        mBinding.filterStrip.setVisibility(row.getChildCount() == 0 ? View.GONE : View.VISIBLE);
+        HorizontalScrollView scroll = new HorizontalScrollView(requireContext());
+        scroll.setHorizontalScrollBarEnabled(false);
+        scroll.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        scroll.addView(row);
+        return scroll;
+    }
+
+    /** 上下两层之间的横线：一级筛选（站点/维度）与二级筛选（子类）就靠它分开。 */
+    private View stripDivider() {
+        View view = new View(requireContext());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, ResUtil.dp2px(1));
+        lp.topMargin = ResUtil.dp2px(3);
+        lp.bottomMargin = ResUtil.dp2px(3);
+        view.setLayoutParams(lp);
+        view.setBackgroundColor(0x33808080);
+        return view;
+    }
+
+    /** 同一层内不同组之间的细竖线（站点 | 类型 是同级并列，不是上下级）。 */
+    private View groupDivider() {
+        View view = new View(requireContext());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ResUtil.dp2px(1), ResUtil.dp2px(18));
+        lp.setMarginStart(ResUtil.dp2px(6));
+        lp.setMarginEnd(ResUtil.dp2px(6));
+        lp.topMargin = ResUtil.dp2px(3);
+        view.setLayoutParams(lp);
+        view.setBackgroundColor(0x22808080);
+        return view;
     }
 
     /**
-     * 响应里这一页的「分类」组；没有就返回 null（这一页没有子类标签）。
+     * 上层（一级筛选）的分组：除「分类」外的所有组，站点组排最前（上层在上）。
      *
-     * <p>只按本页 tid 取，不放宽：分类页（{@code categoryContent}）、目录页（{@code DIR_ID}）、
-     * 动态分类页（{@code CATE_ID}）都是以这一页自己的 type_id 为键下发的，取不到就是这一页没有，
-     * 退一步「响应里只有一份就用它」会把别的分类的筛选串到这一页来。
+     * <p>只有一个来源：本页响应里按本页 tid 下发的筛选组，不自己判「哪一行是标签」。
      */
-    private Filter pickSubClassGroup(Result result) {
-        if (result == null || result.getFilters() == null) return null;
-        return findSubClass(result.getFilters().get(getTypeId()));
+    private List<Filter> stripUpperGroups(Result result) {
+        List<Filter> out = new ArrayList<>();
+        for (Filter group : stripGroupsOf(result)) {
+            if (group == null || SUB_CLASS_GROUP.equals(group.getName())) continue;
+            out.add(group);
+        }
+        return out;
     }
 
-    private Filter findSubClass(List<Filter> groups) {
-        if (groups == null) return null;
-        for (Filter group : groups) {
+    /** 下层（二级筛选）的分组：本页子类/榜档那一组（组名「分类」）。 */
+    private Filter stripSubGroup(Result result) {
+        for (Filter group : stripGroupsOf(result)) {
             if (group != null && SUB_CLASS_GROUP.equals(group.getName())) return group;
         }
         return null;
+    }
+
+    private List<Filter> stripGroupsOf(Result result) {
+        if (result == null || result.getFilters() == null) return Collections.emptyList();
+        List<Filter> all = result.getFilters().get(getTypeId());
+        return all == null ? Collections.<Filter>emptyList() : all;
+    }
+
+    private static boolean isEmptyGroup(Filter group) {
+        return group == null || group.getValue() == null || group.getValue().isEmpty();
+    }
+
+    /** 块的内容签名：两层的组键、组名、每个选项的名字与取值，加上当前的选中值。 */
+    private String stripSignature(List<Filter> upper, Filter sub) {
+        StringBuilder sb = new StringBuilder();
+        appendGroupSig(sb, upper);
+        appendGroupSig(sb, isEmptyGroup(sub) ? Collections.<Filter>emptyList() : Collections.singletonList(sub));
+        return sb.toString();
+    }
+
+    private void appendGroupSig(StringBuilder sb, List<Filter> groups) {
+        for (Filter group : groups) {
+            if (group == null) continue;
+            sb.append('{').append(group.getKey()).append(':').append(group.getName());
+            String selected = mExtends.get(group.getKey());
+            sb.append('=').append(selected == null ? "" : selected);
+            if (group.getValue() != null) {
+                for (Value value : group.getValue()) sb.append('|').append(value.getN()).append(',').append(value.getV());
+            }
+            sb.append('}');
+        }
     }
 
     /**
@@ -329,11 +431,21 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
         mBinding.recycler.smoothScrollToPosition(0);
     }
 
+    /**
+     * 筛选弹窗用的筛选项：把「分类」组剔掉。
+     *
+     * <p>「分类」组就是本页的子类/榜档（分类/热门/评书/榜单/我的、推荐榜/完结榜/真人榜），
+     * 它已经在顶部那条二级筛选条上了；再进筛选弹窗，同一组选项会出现两遍，点哪边都别扭。
+     * 与电视端 {@code rowFilters()} 同一口径：一条链路一个来源。
+     */
     public List<Filter> getFilters() {
         FolderFragment parent = getParent();
         if (parent == null || parent.getType() == null) return Collections.emptyList();
         List<Filter> filters = new ArrayList<>();
-        for (Filter filter : parent.getType().getFilters()) filters.add(copyFilter(filter));
+        for (Filter filter : parent.getType().getFilters()) {
+            if (filter == null || SUB_CLASS_GROUP.equals(filter.getName())) continue;
+            filters.add(copyFilter(filter));
+        }
         return filters;
     }
 

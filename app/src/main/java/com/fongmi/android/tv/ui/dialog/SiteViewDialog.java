@@ -79,9 +79,14 @@ public final class SiteViewDialog {
         Runnable openHiker = () -> {
             if (holder[0] != null) holder[0].dismiss();
         };
+        // 切回「随配置」也是「关掉就走」，不是又开一层：以前这里走 refresh（关掉后立刻重开），
+        // 选了随配置弹窗还停在原处，看着像没生效。档位已写进配置、onChanged 也已经把首页重载了。
+        Runnable close = () -> {
+            if (holder[0] != null) holder[0].dismiss();
+        };
         holder[0] = new WebHtvAlertDialogBuilder(activity, R.style.Theme_WebHTV_Dialog)
                 .setCustomTitle(buildTitle(activity))
-                .setView(wrapScrollable(activity, buildBody(activity, siteKey, categories, onChanged, refresh, openHiker)))
+                .setView(wrapScrollable(activity, buildBody(activity, siteKey, categories, onChanged, refresh, openHiker, close)))
                 .setNegativeButton(R.string.dialog_negative, null)
                 .show();
         LightDialog.apply(holder[0]);
@@ -153,7 +158,7 @@ public final class SiteViewDialog {
     }
 
     private static View buildBody(Activity activity, String siteKey, @Nullable List<Class> categories,
-                                  Runnable onChanged, Runnable refresh, Runnable openHiker) {
+                                  Runnable onChanged, Runnable refresh, Runnable openHiker, Runnable close) {
         Context themed = new ContextThemeWrapper(activity, R.style.Theme_WebHTV_Dialog);
         int choice = SiteViewSetting.get(siteKey);
         boolean hiker = choice == SiteViewSetting.HIKER;
@@ -162,7 +167,7 @@ public final class SiteViewDialog {
         LinearLayout body = new LinearLayout(themed);
         body.setOrientation(LinearLayout.VERTICAL);
         body.addView(section(activity, themed, R.string.site_view_default));
-        body.addView(defaultList(activity, themed, siteKey, onChanged, refresh, openHiker));
+        body.addView(defaultList(activity, themed, siteKey, onChanged, refresh, openHiker, close));
 
         List<Class> classes = classesOf(siteKey, categories);
         body.addView(section(activity, themed, R.string.site_view_by_category));
@@ -201,7 +206,7 @@ public final class SiteViewDialog {
     }
 
     private static ListView defaultList(Activity activity, Context themed, String siteKey,
-                                        Runnable onChanged, Runnable refresh, Runnable openHiker) {
+                                        Runnable onChanged, Runnable refresh, Runnable openHiker, Runnable close) {
         String[] labels = defaultLabels(activity, siteKey);
         ListView list = newList(themed, labels);
         list.setItemChecked(SiteViewSetting.get(siteKey), true);
@@ -220,6 +225,12 @@ public final class SiteViewDialog {
             if (position == SiteViewSetting.HIKER) {
                 // 选了「海阔视图」就直接进去：这一档不是一种排版偏好，而是「用海阔视图打开这个源」。
                 openHiker.run();
+                return;
+            }
+            if (position == SiteViewSetting.FOLLOW_SOURCE) {
+                // 切回「随配置」= 收起弹窗收工：档位已写进配置、首页已经按源重载，
+                // 留在弹窗里继续改只会和刚重载的首页错位（以前这里 refresh 关掉又立刻重开）。
+                close.run();
                 return;
             }
             refresh.run();

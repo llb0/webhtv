@@ -13072,6 +13072,10 @@ private void onAudioMore() {
             mFlagAdapter.setSelected(resolved);
         }
         setHistoryFlag(resolved);
+        // 歌单条目属于「当前线路」：换线路要在新线路上重并一次歌单，否则播放已经换了、
+        // 还开着的歌单弹层里仍是上一条线路的条目。
+        // restoreActiveAudioPlaylist 同时会 setEpisodeAdapter + renderAudioQueueList，两个面板一起刷新。
+        restoreActiveAudioPlaylist();
         setEpisodeAdapter(resolved.getEpisodes());
         Episode pick = TextUtils.isEmpty(keepName) ? null : resolved.findByName(keepName);
         if (pick == null || TextUtils.isEmpty(pick.getUrl())) {

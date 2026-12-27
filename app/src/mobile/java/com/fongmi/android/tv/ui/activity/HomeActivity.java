@@ -527,6 +527,9 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
         // 页面自身（海阔视图）由它自己的配置回调换色。
         com.fongmi.android.tv.theme.ThemeController.applyFromPreferences(this);
         if (mChrome != null) mChrome.onConfigurationChanged();
+        // 海阔视图期间外壳跟随系统深浅：系统深浅变了就把外壳按新配置重涂一遍
+        // （App 主题色刚在上面跟上新配置，这里重涂才不会存下过期配色）。
+        if (mManager != null && mManager.getFragment(0) instanceof VodFragment vod) vod.refreshHikerSystemSkin();
         App.post(this::checkWindowShape, 100);
     }
 
