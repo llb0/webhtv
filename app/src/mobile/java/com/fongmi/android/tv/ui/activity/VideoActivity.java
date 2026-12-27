@@ -11225,7 +11225,7 @@ private void setupSeekPreview() {
             }
             applyTmdbTabletVideoLayoutIfNeeded();
         } else {
-            mBinding.scroll.setBackgroundColor(com.fongmi.android.tv.ui.custom.TmdbHeaderView.getThemeBackgroundColor());
+            mBinding.scroll.setBackgroundColor(com.fongmi.android.tv.ui.custom.TmdbHeaderView.getThemeBackgroundColor(this));
             applyTmdbTabletVideoLayoutIfNeeded();
         }
 

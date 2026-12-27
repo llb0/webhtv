@@ -108,8 +108,6 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     private HikerViewPanel mHiker;
     /** 海阔页面栈已经到底、这次返回该交回首页的退出流程（只对紧接着的那一次返回生效）。 */
     private boolean mHikerExitPassthrough;
-    /** 海阔视图期间让外壳跟随系统深浅色；退出时按 App 主题还原。 */
-    private com.fongmi.android.tv.theme.SystemNightChrome mHikerChrome;
 
     public static VodFragment newInstance() {
         return new VodFragment();
@@ -591,7 +589,7 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     /** 收起海阔视图但不丢会话：切回同一个源时页面还停在原处（页面栈与滚动位置都在会话里）。 */
     private void hideHikerPage() {
         if (mHiker == null) return;
-        restoreAppSystemSkin();
+        setHostWallVisible(true);
         mBinding.hikerView.setVisibility(View.GONE);
         mHikerExitPassthrough = false;
         // chrome 交给接下来的加载路径决定：WebHome 按站点自己的模式摆位（可能是 edge），
@@ -601,7 +599,7 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
 
     /** 彻底拆掉面板；换源或离开页面时用，{@code releaseSession} 决定要不要连页面栈一起丢。 */
     private void destroyHikerPage(boolean releaseSession) {
-        restoreAppSystemSkin();
+        setHostWallVisible(true);
         if (mHiker != null) {
             mBinding.hikerView.removeAllViews();
             mHiker.destroy(releaseSession);
@@ -623,7 +621,8 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
      */
     private void applyHikerChrome() {
         requestNormalChrome();
-        applyHikerSystemSkin();
+        // 海阔视图用 App 主题的深浅（视图内容与外壳同一套），壁纸层在这里收起来。
+        setHostWallVisible(false);
         mBinding.appBar.setExpanded(true, false);
         mBinding.appBar.setVisibility(View.VISIBLE);
         ViewGroup.LayoutParams params = mBinding.hikerView.getLayoutParams();
@@ -634,37 +633,9 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         updateToolbarMenu();
     }
 
-    /**
-     * 海阔视图期间：列表区域以外的宿主样式（工具栏、外壳背景、底部导航、系统栏）跟随**系统**深浅色，
-     * 和网页内容一致。App 主题本身不动 —— 不改 AppCompatDelegate，也不重建界面（一重建 WebView 就重载，
-     * 页面栈与滚动位置全丢）。
-     */
-    private void applyHikerSystemSkin() {
-        if (mHikerChrome == null) mHikerChrome = new com.fongmi.android.tv.theme.SystemNightChrome(requireActivity());
-        View parent = requireActivity().findViewById(android.R.id.content);
-        View nav = requireActivity().findViewById(R.id.navigation);
-        mHikerChrome.followBackground(mBinding.appBar, mBinding.toolbar, parent);
-        mHikerChrome.followText(mBinding.title);
-        if (nav instanceof com.google.android.material.bottomnavigation.BottomNavigationView bar) mHikerChrome.followNavigation(bar);
-        mHikerChrome.apply();
-    }
-
-    /** 离开海阔视图：按 App 主题把外壳还回去（切回原生列表、WebHome、换源、离开页面都走这里）。 */
-    private void restoreAppSystemSkin() {
-        if (mHikerChrome != null) mHikerChrome.restore();
-    }
-
-    /**
-     * 系统深浅色变了（清单声明了 uiMode，首页不重建）：海阔视图还在时按新配置重涂一次外壳。
-     *
-     * <p>先还回旧的原值再重新登记，否则存下的「原值」还是上一套配色，退出时还原成错的颜色。
-     * 由首页在 {@code ThemeController.applyFromPreferences} 之后调用，此时 App 主题色已经跟上新配置。
-     */
-    public void refreshHikerSystemSkin() {
-        if (!isHikerVisible()) return;
-        if (mHikerChrome != null) mHikerChrome.restore();
-        mHikerChrome = null;
-        applyHikerSystemSkin();
+    /** 海阔视图期间收起壁纸层，退出放回：壁纸和「内容自己画的底色」不是一套配色。 */
+    private void setHostWallVisible(boolean visible) {
+        if (requireActivity() instanceof com.fongmi.android.tv.ui.base.BaseActivity base) base.setWallVisible(visible);
     }
 
     /**

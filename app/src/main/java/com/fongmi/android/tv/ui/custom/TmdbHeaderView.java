@@ -240,9 +240,23 @@ public class TmdbHeaderView {
     }
 
     public static int getThemeBackgroundColor() {
+        return getThemeBackgroundColor(null);
+    }
+
+    /**
+     * 同上，但明暗**按 App 的外观设置**判（{@code 设置 → 主题模式}）。
+     *
+     * <p>为什么必须由调用方给 Context：以前这里读 {@code App.get()} 的 resources，那是 application
+     * 上下文的配置 —— 在 API &lt; 31 上它不随 {@code AppCompatDelegate} 改写，于是「App 设成浅色、
+     * 系统是深色」时这块底面按系统取色，和同一页的对话框/标题形成两套底色。
+     * 传进来的是页面自己的 Context，它的配置已经反映 App 的强制外观。
+     */
+    public static int getThemeBackgroundColor(android.content.Context context) {
         if (Setting.isTmdbCinemaStyle()) {
-            boolean systemNight = (App.get().getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-            return TmdbCinemaTheme.palette(TmdbCinemaTheme.resolveLight(Setting.getTmdbDetailTheme(), systemNight)).background();
+            boolean night = context == null
+                    ? (App.get().getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+                    : com.fongmi.android.tv.theme.ThemeController.isNight(context);
+            return TmdbCinemaTheme.palette(TmdbCinemaTheme.resolveLight(Setting.getTmdbDetailTheme(), night)).background();
         }
         return Setting.isTmdbNativeStyle() ? COLOR_NATIVE_BACKGROUND : COLOR_PROFILE_BACKGROUND;
     }
