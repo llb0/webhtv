@@ -344,6 +344,8 @@ public class HikerSpider extends Spider {
             JSONArray classes;
             JSONArray list = new JSONArray();
             JSONObject filters = new JSONObject();
+            // 本页子类/榜档那一行按「二级目录」下发，键是这个分类的 type_id（宿主按 getTypeId 取）。
+            String dirTid = "";
             if (TextUtils.isEmpty(rule.getClass_name())) {
                 applyEnv(rule, 0);
                 String url = firstPageUrl(rule);
@@ -368,6 +370,7 @@ public class HikerSpider extends Spider {
                 if (moduleClasses.length() > 0) {
                     classes = moduleClasses;
                     filters = moduleFilters(items);
+                    dirTid = selectedModuleId(items);
                     mergeCachedFilters(filters);
                     list = toVodList(rule, contents, true);
                     SpiderDebug.log(TAG, "homeContent id=%s url=%s mode=module-classes classes=%d filters=%d items=%d cost=%dms",
@@ -375,6 +378,7 @@ public class HikerSpider extends Spider {
                 } else if (cateClasses.length() > 0) {
                     classes = cateClasses;
                     filters = dynFilters(items, cateClasses);
+                    dirTid = selectedClassId(items, cateClasses);
                     // 分类页里算出来的筛选（dynContent 落进缓存）也并进来：
                     // 海阔的筛选行只在分类页渲染时 push，首页这一层本来就没有，
                     // 不合并的话「电影/剧集」进去永远是空筛选条。
@@ -403,6 +407,12 @@ public class HikerSpider extends Spider {
             JSONObject root = new JSONObject();
             root.put("class", classes);
             if (filters.length() > 0) root.put("filters", filters);
+            JSONObject subdirs = subDirMap(dirTid, items);
+            if (subdirs.length() > 0) {
+                root.put("subdirs", subdirs);
+                SpiderDebug.log(TAG, "homeContent 子类目录 → 目录层 tid=%s 项=%d", briefUrl(dirTid),
+                        subdirs.optJSONArray(dirTid) == null ? 0 : subdirs.optJSONArray(dirTid).length());
+            }
             root.put("list", list);
             return root.toString();
     
@@ -3579,26 +3589,55 @@ public class HikerSpider extends Spider {
     }
 
     /**
-     * 大类模式下的筛选组：本页子类 chips 行 → 一个「分类」组，再并上其它带组名的筛选行（chipFilterGroups 的产物）。
+     * 大类模式下的筛选组：只并「带组名的筛选行」（类型/地区/年份/排序，chipFilterGroups 的产物）。
      *
-     * <p>为什么不能直接用 chipFilterGroups：它只在「行首有组名」或「多行各带选中项」时才产出分组，
-     * 聚合大全V2 的子类行是「➥ + 精选推荐/电影/剧集/综艺/动漫」这样一整行并列 chip、没有组名，
-     * 于是 filters 恒为 0（日志 filters=0），子类在宿主里就无处可放。
+     * <p>本页子类行（➥ 精选推荐/电影/剧集/综艺/动漫，或音乐的 抖音/经典/情歌…）**不再进筛选**：
+     * 它们按「目录层」交付（见 {@link #subDirsOf}），点一项就是进一层新的目录页，层层嵌套、逐层返回。
      */
     private JSONArray moduleFilterGroups(List<ArticleList> items) throws Exception {
-        JSONArray groups = chipFilterGroups(items);
-        JSONArray chips = chipsGroupValues(pickClassRow(items));
+        return chipFilterGroups(items);
+    }
+
+    /**
+     * 本页子类/榜档那一行 → **二级目录**条目（不再当筛选值）。
+     *
+     * <p>取值口径与以前那组「分类」筛选一致（同一个来源 {@code chipsGroupValues}：去组名、去折叠、
+     * 去平台切换器、地址被置空的选中项用同名缓存补回来），只是交付形态变了：
+     * 给的是可点开的目录 type_id（{@code CATE_ID} 编码），宿主点它就推一层新目录。
+     * 那一层里若还有子类行，同样再推一层 —— 层层嵌套，返回键逐层退回，不本地重算本页。
+     */
+    private JSONArray subDirsOf(List<ArticleList> items) throws Exception {
+        JSONArray dirs = new JSONArray();
+        if (items == null) return dirs;
+        JSONArray chips;
+        List<ArticleList> classRow = pickClassRow(items);
+        chips = classRow == null ? new JSONArray() : chipsGroupValues(classRow);
         if (chips.length() == 0) chips = iconRowValues(items);
-        if (chips.length() == 0) return groups;
-        for (int i = 0; i < groups.length(); i++) {
-            if ("分类".equals(groups.optJSONObject(i) == null ? "" : groups.optJSONObject(i).optString("name"))) return groups;
+        for (int i = 0; i < chips.length(); i++) {
+            JSONObject chip = chips.optJSONObject(i);
+            if (chip == null) continue;
+            String title = chip.optString("n");
+            String url = chip.optString("v");
+            if (TextUtils.isEmpty(title) || TextUtils.isEmpty(url)) continue;
+            JSONObject dir = new JSONObject();
+            dir.put("type_id", CATE_ID + encode("", title, url, null, null, null));
+            dir.put("type_name", title);
+            dirs.put(dir);
         }
-        JSONObject group = new JSONObject();
-        group.put("key", FILTER_KEY + "分类");
-        group.put("name", "分类");
-        group.put("value", chips);
-        groups.put(group);
-        return groups;
+        return dirs;
+    }
+
+    /** 子类目录按分类 id 下发：{@code {"<type_id>":[{"type_id":…,"type_name":…}]}}。 */
+    private JSONObject subDirMap(String tid, List<ArticleList> items) {
+        JSONObject map = new JSONObject();
+        try {
+            if (TextUtils.isEmpty(tid)) return map;
+            JSONArray dirs = subDirsOf(items);
+            if (dirs.length() > 0) map.put(tid, dirs);
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "子类目录组装失败 err=%s", e.toString());
+        }
+        return map;
     }
 
     /** 同一个条目（按对象同一性比：条目表里的对象就是同一份，不去比标题字符串）。 */
@@ -3935,20 +3974,7 @@ public class HikerSpider extends Spider {
             int active = -1;
             for (int i = 0; i < major.size(); i++) if (isChipSelected(major.get(i))) { active = i; break; }
             int target = 1 + Math.max(0, active);
-            if (target < noLabelRows.size() && !groups.containsKey("分类")) {
-                JSONArray values = new JSONArray();
-                for (ArticleList item : noLabelRows.get(target)) {
-                    String url = item.getUrl() == null ? "" : item.getUrl().trim();
-                    if (isFoldClick(url)) continue;
-                    String title = cleanTitle(item.getTitle());
-                    if (TextUtils.isEmpty(title)) continue;
-                    JSONObject value = new JSONObject();
-                    value.put("n", title);
-                    value.put("v", url);
-                    values.put(value);
-                }
-                if (values.length() > 0) groups.put("分类", values);
-            }
+            // 子类行不再进筛选弹窗（那是被否掉的二级筛选）：它按目录层交付，见 subDirsOf。
         }
         JSONArray filters = new JSONArray();
         for (java.util.Map.Entry<String, JSONArray> entry : groups.entrySet()) {
@@ -5493,6 +5519,8 @@ private List<ArticleList> expandSiteSwitcher(ArticleListRule rule, String url, L
             filters.put(CATE_ID + payload, groups);
             root.put("filters", filters);
         }
+        JSONObject subdirs = subDirMap(CATE_ID + payload, items);
+        if (subdirs.length() > 0) root.put("subdirs", subdirs);
         return root.toString();
     }
 

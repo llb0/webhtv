@@ -2,6 +2,11 @@ package com.fongmi.android.tv.ui.fragment;
 
 import android.annotation.SuppressLint;
 import android.os.Bundle;
+import android.graphics.Color;
+import android.view.Gravity;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.text.TextUtils;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -237,6 +242,7 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
         mBinding.swipeLayout.setRefreshing(false);
         mScroller.endLoading(result);
         applyFiltersFromResult(result);
+        renderSubDirs(result);
         if (size > 0) {
             addVideo(result);
             applyPendingContentFocus();
@@ -247,6 +253,49 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
             mBinding.recycler.post(() -> onItemClick(pending));
         }
         openDetailIfAsked(result, openDetail);
+    }
+
+    /**
+     * 本页子类/榜档那一行 → **目录层入口**（列表上方一条横向 chip 条，电视端可直接用遥控聚焦）。
+     *
+     * <p>点一项就进一层新的目录页（{@code openFolder} 推一层），那一层里若还有子类行，
+     * 同样在它上方再出这一条、再推一层 —— 层层嵌套，返回键逐层退回，不在本页本地重算。
+     * 它不是筛选入口：原生筛选弹窗不动。
+     */
+    private void renderSubDirs(Result result) {
+        LinearLayout row = mBinding.subDirRow;
+        row.removeAllViews();
+        List<com.fongmi.android.tv.bean.Class> dirs = result == null
+                ? java.util.Collections.<com.fongmi.android.tv.bean.Class>emptyList() : result.getSubDirs(getTypeId());
+        mBinding.subDirScroll.setVisibility(dirs.isEmpty() ? View.GONE : View.VISIBLE);
+        if (dirs.isEmpty()) return;
+        int padH = ResUtil.dp2px(16);
+        int padV = ResUtil.dp2px(8);
+        int gap = ResUtil.dp2px(10);
+        for (com.fongmi.android.tv.bean.Class dir : dirs) {
+            if (dir == null || TextUtils.isEmpty(dir.getTypeName())) continue;
+            TextView chip = new TextView(requireContext());
+            chip.setText(dir.getTypeName());
+            chip.setTextSize(16);
+            chip.setTextColor(Color.WHITE);
+            chip.setGravity(Gravity.CENTER);
+            chip.setSingleLine(true);
+            chip.setEllipsize(TextUtils.TruncateAt.END);
+            chip.setPadding(padH, padV, padH, padV);
+            chip.setBackgroundResource(R.drawable.bg_sub_dir_chip);
+            chip.setFocusable(true);
+            chip.setFocusableInTouchMode(true);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.rightMargin = gap;
+            chip.setLayoutParams(lp);
+            chip.setOnClickListener(v -> {
+                FolderFragment parent = getParent();
+                if (parent == null) return;
+                parent.openFolder(dir.getTypeId(), new HashMap<>(mExtends));
+            });
+            row.addView(chip);
+        }
     }
 
     /**

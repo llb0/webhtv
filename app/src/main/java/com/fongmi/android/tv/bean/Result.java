@@ -133,6 +133,14 @@ public class Result implements Parcelable {
     @JsonAdapter(FilterAdapter.class)
     private LinkedHashMap<String, List<Filter>> filters;
 
+    /**
+     * 海阔（hiker）页面里「本页子类/榜档」那一行：不再当筛选值用，而是按**目录层**交付——
+     * 点一项就是进一层新的目录页（该层若还有子类行，再进一层），层层嵌套、返回逐层退回。
+     * 其它类型源不会写这个字段，读到的永远是空列表，不影响原有的分类栏/筛选。
+     */
+    @SerializedName("subdirs")
+    private LinkedHashMap<String, List<Class>> subdirs;
+
     @SerializedName("url")
     @JsonAdapter(UrlAdapter.class)
     private Url url;
@@ -359,6 +367,13 @@ public class Result implements Parcelable {
 
     public LinkedHashMap<String, List<Filter>> getFilters() {
         return filters == null ? new LinkedHashMap<>() : filters;
+    }
+
+    /** 这一页（这个分类）下的子类目录层：点一项就进一层新的目录页，层层嵌套、返回逐层退回。 */
+    public List<Class> getSubDirs(String typeId) {
+        if (subdirs == null || typeId == null) return java.util.Collections.emptyList();
+        List<Class> dirs = subdirs.get(typeId);
+        return dirs == null ? java.util.Collections.emptyList() : dirs;
     }
 
     public Url getUrl() {
