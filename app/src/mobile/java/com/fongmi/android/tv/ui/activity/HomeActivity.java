@@ -84,6 +84,8 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
     private FragmentStateManager mManager;
     private ActivityHomeBinding mBinding;
     private WebHomeChromeController mChrome;
+    /** 海阔视图铺过的底色是否还在；只在「铺过」时才复位，免得洗掉 WebHome 站点自己的 scrim。 */
+    private boolean hikerBackdropPainted;
     private Config mStartupConfig;
     private boolean mStartupActionDone;
     private boolean wideWindow;
