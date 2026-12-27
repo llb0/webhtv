@@ -587,9 +587,9 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
     @Override
     public void onConfigurationChanged(@NonNull Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        // 系统深色/浅色切换不重建首页（清单声明了 uiMode）：重建会把列表、分页和正在看的
-        // 海阔视图全部重来一遍。这里只把主题快照和系统栏颜色跟上新配置，
-        // 页面自身（海阔视图）由它自己的配置回调换色。
+        // 深浅色切换已经不在这个回调里了：清单没声明 uiMode，系统会直接重建首页，
+        // DayNight 资源、外观、海阔视图一起重新起（跟随系统只有重建才换表）。
+        // 这里只剩旋转/尺寸这类「声明了、不重建」的配置：把主题快照和系统栏颜色跟上新配置。
         com.fongmi.android.tv.theme.ThemeController.applyFromPreferences(this);
         if (mChrome != null) mChrome.onConfigurationChanged();
         App.post(this::checkWindowShape, 100);
