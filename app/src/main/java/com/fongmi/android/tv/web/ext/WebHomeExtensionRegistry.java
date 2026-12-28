@@ -93,6 +93,20 @@ public class WebHomeExtensionRegistry {
         }
     }
 
+    /**
+     * 这个站点这次 prepare 会不会真的装载出脚本。
+     *
+     * <p>进页面前要据此决定「等脚本装好再 loadUrl」还是「直接进、脚本随后补」：
+     * 没有可装载的东西时不值得等。
+     */
+    public boolean willLoad(Site site) {
+        if (!Setting.isWebHomeExtension()) return false;
+        String siteKey = site == null ? "" : site.getKey();
+        boolean hasSite = !TextUtils.isEmpty(siteKey);
+        return hasGlobalSources() || WebHomeExtensionSourceStore.enabledCount() > 0
+                || (hasSite && !isEmpty(site.getExtensions())) || hasBuiltinExtensions();
+    }
+
     public void prepare(Site site, Runnable callback) {
         String siteKey = site == null || site.isEmpty() ? "" : site.getKey();
         if (!Setting.isWebHomeExtension()) {

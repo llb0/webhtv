@@ -70,6 +70,8 @@ public class HomeWebController {
     private static final int SLOW_KEY_MS = 24;
     private static final long LOAD_TIMEOUT_MS = 15000;
     private static final long EXTENSION_RELOAD_MIN_INTERVAL_MS = 5000;
+    /** 首次进站等扩展脚本装好的上限，超时就不等，直接进页面。 */
+    private static final long EXTENSION_WAIT_MS = 1500;
     private static final long MEDIA_PAUSE_LAUNCH_TIMEOUT_MS = 250;
     private static final int MAX_REMOTE_MESSAGE_BYTES = 64 * 1024;
     private static final int MAX_REMOTE_RESPONSE_BYTES = 1024 * 1024;
@@ -127,6 +129,11 @@ public class HomeWebController {
     private WebHomeThemeBridge themeBridge;
     private final float density;
     private ScriptHandler documentStartHandler;
+    private ScriptHandler sniffQueueHandler;
+    /** 等扩展脚本装好再进页面的挂起地址（只用于该站还没有可用脚本缓存的首次进站）。 */
+    private String pendingLoadUrl;
+    private String pendingLoadKey = "";
+    private final Runnable pendingLoadFlush = this::flushPendingLoad;
     private boolean remoteMessageListener;
     private String bridgeKey = "";
     private volatile String remoteBridgeOrigin = "";
@@ -860,9 +867,14 @@ public class HomeWebController {
         }
         this.pageHeaders = resolved.isGlobal() ? Collections.emptyMap() : site.getHeader();
         rawAdapter = resolved.isRemoteGlobal() ? null : WebHomeRawAdapter.create(url, pageHeaders);
+        boolean waitExtensions = false;
         if (resolved.injectsSiteExtensions()) {
+            // 这个站还没有装好的脚本（首次进站、换源或设置变更后）就先等装完再 loadUrl：
+            // document-start 脚本只能在文档开始之前注册，晚一步这个文档就整篇没有广告过滤与嗅探。
+            waitExtensions = reload && WebHomeExtensionRegistry.get().get(site.getKey()).isEmpty()
+                    && WebHomeExtensionRegistry.get().willLoad(site);
             prepareExtensions(site);
-            registerDocumentStartScripts();
+            if (!waitExtensions) registerDocumentStartScripts();
         } else {
             removeDocumentStartScripts();
         }
@@ -871,7 +883,12 @@ public class HomeWebController {
             injectedExtensions.clear();
             homePage = url;
             homeIdentity = identity;
-            loadUrl(force ? reloadUrl(homePage) : homePage);
+            String requestUrl = force ? reloadUrl(homePage) : homePage;
+            if (waitExtensions) {
+                waitExtensionsThenLoad(requestUrl, site.getKey());
+            } else {
+                loadUrl(requestUrl);
+            }
         }
         show();
         return true;
@@ -904,6 +921,9 @@ public class HomeWebController {
     }
 
     private void loadUrl(String url) {
+        pendingLoadUrl = null;
+        pendingLoadKey = "";
+        if (webView != null) webView.removeCallbacks(pendingLoadFlush);
         Map<String, String> headers = pageHeaders;
         String userAgent = header(headers, HttpHeaders.USER_AGENT);
         if (!TextUtils.isEmpty(userAgent)) webView.getSettings().setUserAgentString(userAgent);
@@ -2004,11 +2024,33 @@ public class HomeWebController {
         String key = site.getKey();
         WebHomeExtensionRegistry.get().prepare(site, () -> {
             Site current = pageHost.site();
-            if (current == null || !key.equals(current.getKey())) return;
-            registerDocumentStartScripts();
-            injectExtensions(WebHomeExtension.RUN_AT_END);
-            webView.postDelayed(() -> injectExtensions(WebHomeExtension.RUN_AT_IDLE), 600);
+            if (current != null && key.equals(current.getKey())) {
+                registerDocumentStartScripts();
+                injectExtensions(WebHomeExtension.RUN_AT_END);
+                webView.postDelayed(() -> injectExtensions(WebHomeExtension.RUN_AT_IDLE), 600);
+            }
+            // 首次进站等脚本的：装好（或确定装不出东西）就放行，让首个文档从一开始就带脚本。
+            if (key.equals(pendingLoadKey)) flushPendingLoad();
         });
+    }
+
+    /** 装机超过预算还没回来就不等了，宁可这次少脚本，也不让页面白屏。 */
+    private void waitExtensionsThenLoad(String url, String siteKey) {
+        pendingLoadUrl = url;
+        pendingLoadKey = siteKey;
+        webView.removeCallbacks(pendingLoadFlush);
+        webView.postDelayed(pendingLoadFlush, EXTENSION_WAIT_MS);
+        SpiderDebug.log("webhome-ext", "wait extensions before load site=%s url=%s", siteKey, safeLogUrl(url));
+    }
+
+    private void flushPendingLoad() {
+        String url = pendingLoadUrl;
+        if (url == null) return;
+        pendingLoadUrl = null;
+        pendingLoadKey = "";
+        if (webView != null) webView.removeCallbacks(pendingLoadFlush);
+        SpiderDebug.log("webhome-ext", "load url=%s", safeLogUrl(url));
+        loadUrl(url);
     }
 
     /**
@@ -2082,9 +2124,12 @@ public class HomeWebController {
      */
     private void registerSniffQueueScript() {
         if (webView == null || !isDocumentStartSupported()) return;
+        if (sniffQueueHandler != null) return;
         try {
-            WebViewCompat.addDocumentStartJavaScript(webView, "window.__fmNativeSniffQ=window.__fmNativeSniffQ||[];", Collections.singleton("*"));
+            sniffQueueHandler = WebViewCompat.addDocumentStartJavaScript(webView, "window.__fmNativeSniffQ=window.__fmNativeSniffQ||[];", Collections.singleton("*"));
+            SpiderDebug.log("webhome-sniffer", "queue script registered");
         } catch (Throwable e) {
+            sniffQueueHandler = null;
             SpiderDebug.log("webhome-sniffer", "queue script register failed error=%s", e.getMessage());
         }
     }
@@ -2116,6 +2161,14 @@ public class HomeWebController {
         } catch (Throwable e) {
             SpiderDebug.log("webhome-ext", "document-start remove failed error=%s", e.getMessage());
         }
+        if (sniffQueueHandler != null) {
+            try {
+                sniffQueueHandler.remove();
+            } catch (Throwable e) {
+                SpiderDebug.log("webhome-sniffer", "queue script remove failed error=%s", e.getMessage());
+            }
+        }
+        sniffQueueHandler = null;
         documentStartHandler = null;
         documentStartKey = "";
     }
