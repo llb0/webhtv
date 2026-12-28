@@ -1004,6 +1004,31 @@ public class VodConfig extends BaseConfig {
         }
     }
 
+    /**
+     * 网址站取数用的同一份 jar：网址站不是 PQ 文件源，但同样要跑 XBPQ，
+     * 兜底链（本地 XBPQ.jar -> 随包内置）只能有一处，所以这里开一个公开入口。
+     */
+    public static String xbpqJarUrl() {
+        return xbpqJar();
+    }
+
+    /**
+     * 当前这份 XBPQ 的指纹（文件名 + 大小 + 修改时间），给「上次这个网址站没取出数据」这类记忆用：
+     * 换了 jar（升级内置那份、或用户自己换了 ./jars/XBPQ.jar）旧结论就不再作数，自动重试一次。
+     * 只读文件属性，不 hash，别为了记一条状态去算 500KB 的 md5。
+     */
+    public static String xbpqJarStamp() {
+        File local = new File(CLAN_ROOT + "jars/XBPQ.jar");
+        if (usableJar(local)) return stamp(local);
+        File builtin = builtinJar();
+        if (usableJar(builtin)) return stamp(builtin);
+        return "";
+    }
+
+    private static String stamp(File file) {
+        return file.getName() + "/" + file.length() + "/" + file.lastModified();
+    }
+
     private static String xbpqJar() {
         File local = new File(CLAN_ROOT + "jars/XBPQ.jar");
         if (usableJar(local)) return serveUrl(XBPQ_JAR);

@@ -86,7 +86,6 @@ import com.fongmi.android.tv.utils.Util;
 import com.fongmi.android.tv.web.HomeWebController;
 import com.fongmi.android.tv.web.WebHomeChrome;
 import com.fongmi.android.tv.web.WebHomeExtractMode;
-import com.fongmi.android.tv.web.WebHomeExtractSession;
 import com.fongmi.android.tv.web.WebExtractSpider;
 import com.fongmi.android.tv.web.WebSiteStore;
 import com.fongmi.android.tv.web.WebHomeChromeOptions;
@@ -1509,14 +1508,12 @@ public class HomeClassicActivity extends BaseActivity implements CustomTitleView
         Site home = getHome();
         // 只对网址站（api 就是抽取本身）动手：配置里的其它 WebHome 站点没有抽取链路
         if (home == null || !com.fongmi.android.tv.web.WebExtractSpider.matches(home.getApi())) return;
-        if (!WebHomeExtractSession.available()) return;
         if (extracting) return;
         if (!manual && !WebHomeExtractMode.wantNative(home.getKey())) return;
         final String key = home.getKey();
         extracting = true;
         new Thread(() -> {
-            String json = WebHomeExtractSession.request("list", "");
-            boolean usable = WebHomeExtractSession.usable(json);
+            boolean usable = com.fongmi.android.tv.web.WebExtractSpider.probe(home);
             runOnUiThread(() -> {
                 extracting = false;
                 Site current = getHome();

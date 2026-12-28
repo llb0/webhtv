@@ -81,7 +81,6 @@ import com.fongmi.android.tv.utils.ResUtil;
 import com.fongmi.android.tv.web.HomeWebController;
 import com.fongmi.android.tv.web.WebHomeChrome;
 import com.fongmi.android.tv.web.WebHomeExtractMode;
-import com.fongmi.android.tv.web.WebHomeExtractSession;
 import com.fongmi.android.tv.web.WebExtractSpider;
 import com.fongmi.android.tv.web.WebHomeViewport;
 import com.fongmi.android.tv.web.WebSiteStore;
@@ -1113,6 +1112,8 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
 
     @Override
     public void onWebReady() {
+        // 页面换了新的一轮，上一轮抽取不论怎么结束的都不该再挡着
+        mExtracting = false;
         hideProgress();
         applyWebHomeBackdrop(true);
         // 菜单跟着 WebHome 显隐走：视图设置由站点自己管，这里要把它从工具条上撤掉。
@@ -1153,16 +1154,28 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         Site home = getHome();
         // 只对网址站（api 就是抽取本身）动手：配置里带的其它 WebHome 站点没有抽取链路，
         // 抽成了也拿不到原生数据，切过去只会是一个空列表。
-        if (home == null || !WebExtractSpider.matches(home.getApi())) return;
-        if (!WebHomeExtractSession.available()) return;
-        if (mExtracting) return;
-        if (!manual && !WebHomeExtractMode.wantNative(home.getKey())) return;
+        // 取值链路以前每个出口都是静默 return，日志里没有一行记录时根本分不清「没触发」还是
+        // 「触发后没用」，所以每个出口各留一行 reason，结果那行把 usable 带出来。
+        if (home == null || !WebExtractSpider.matches(home.getApi())) {
+            com.github.catvod.crawler.SpiderDebug.log("webhome-extract", "skip reason=not-address-site key=%s api=%s", home == null ? "" : home.getKey(), home == null ? "" : home.getApi());
+            return;
+        }
+        if (mExtracting) {
+            com.github.catvod.crawler.SpiderDebug.log("webhome-extract", "skip reason=busy key=%s", home.getKey());
+            return;
+        }
+        if (!manual && !WebHomeExtractMode.wantNative(home.getKey())) {
+            com.github.catvod.crawler.SpiderDebug.log("webhome-extract", "skip reason=want-native-off key=%s failed=%s", home.getKey(), String.valueOf(WebHomeExtractMode.failed(home.getKey())));
+            return;
+        }
         final String key = home.getKey();
         mExtracting = true;
-        // 抽取是阻塞等待主线程 WebView 的，必须开在真正的后台线程上（App.post 是主线程，会自锁）
+        com.github.catvod.crawler.SpiderDebug.log("webhome-extract", "start key=%s manual=%s", key, String.valueOf(manual));
+        // 取值会走网络（XBPQ 要抓这个站的页面），必须开在后台线程上，别卡住主线程
         new Thread(() -> {
-            String json = WebHomeExtractSession.request("list", "");
-            boolean usable = WebHomeExtractSession.usable(json);
+            // 数据源是内置 XBPQ（不是 WebView 里的脚本）：这里只是问它一句「这个站首页有没有条目」
+            boolean usable = WebExtractSpider.probe(home);
+            com.github.catvod.crawler.SpiderDebug.log("webhome-extract", "result key=%s usable=%s", key, String.valueOf(usable));
             App.post(() -> {
                 mExtracting = false;
                 if (!isAdded() || getHome() == null || !TextUtils.equals(key, getHome().getKey())) return;
