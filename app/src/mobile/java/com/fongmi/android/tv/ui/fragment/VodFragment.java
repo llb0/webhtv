@@ -678,8 +678,14 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         int ink = lightSurface ? 0xDE000000 : 0xFFFFFFFF;
         mBinding.title.setTextColor(ink);
         Menu menu = mBinding.toolbar.getMenu();
+        // 不能只改 Drawable 的 tint：menu_vod.xml 给这几项写了 app:iconTint="@color/white"，
+        // AppCompat 的 MenuItemImpl.setIcon() 会拿它自己的 iconTintList 重新染一遍 ——
+        // 我们 setTint 完再 setIcon 回去，颜色又被染回白色，浅色底上图标就整片看不见。
+        // 所以直接改 MenuItem 的 iconTintList（AppCompat 之后每次取 icon 都按它来染）。
+        android.content.res.ColorStateList inkList = android.content.res.ColorStateList.valueOf(ink);
         for (int i = 0; i < menu.size(); i++) {
             MenuItem item = menu.getItem(i);
+            androidx.core.view.MenuItemCompat.setIconTintList(item, inkList);
             android.graphics.drawable.Drawable icon = item.getIcon();
             if (icon == null) continue;
             icon = icon.mutate();

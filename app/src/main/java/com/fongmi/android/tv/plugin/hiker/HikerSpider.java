@@ -3941,6 +3941,12 @@ public class HikerSpider extends Spider {
             return raw;
         }
         String cached = CATE_URL_CACHE.get(chipScriptKey(label, title));
+        // 分类栏那一排（没有组名）的选中项被规则置空时，真实脚本按「站点|类名」也缓存过一份
+        // （{@link #cateClasses} 写的就是这个键）。补上它，这一项在筛选条里既是当前选中，
+        // 又点得动（点它等于重抓当前这一页），不会变成一个点了没反应的死项。
+        if (TextUtils.isEmpty(cached) && TextUtils.isEmpty(label)) {
+            cached = CATE_URL_CACHE.get(siteId + "|" + title);
+        }
         return TextUtils.isEmpty(cached) ? raw : cached;
     }
 
@@ -4054,7 +4060,7 @@ public class HikerSpider extends Spider {
         if (items == null) return out;
         int i = 0;
         while (i < items.size()) {
-            if (!isSubChipItem(items.get(i)) || isCurrentPagePlaceholder(items.get(i))) {
+            if (!isLayerChipItem(items.get(i))) {
                 i++;
                 continue;
             }
@@ -4065,18 +4071,22 @@ public class HikerSpider extends Spider {
             List<ArticleList> seg = new ArrayList<>();
             String base = null;
             int j = i;
-            while (j < items.size() && isSubChipItem(items.get(j))) {
+            while (j < items.size() && isLayerChipItem(items.get(j))) {
                 ArticleList item = items.get(j);
                 j++;
                 // 「已在当前页」这类占位不是一层里的选项，只是当前态：不参与分层，也不进取值。
                 if (isCurrentPagePlaceholder(item)) continue;
-                String b = chipLayerKey(item);
-                if (!seg.isEmpty() && !TextUtils.isEmpty(b) && !TextUtils.isEmpty(base) && !base.equals(b)) {
-                    addChipRow(out, seg, classRow);
-                    seg = new ArrayList<>();
-                    base = b;
+                // 空地址的选中项没有点击脚本，也就没有基址 —— 它只跟着当前这一段走，
+                // 不参与比基址（拿空基址去比会把同一层劈成两段）。
+                String b = isSubChipItem(item) ? chipLayerKey(item) : "";
+                if (!TextUtils.isEmpty(b)) {
+                    if (!seg.isEmpty() && !TextUtils.isEmpty(base) && !base.equals(b)) {
+                        addChipRow(out, seg, classRow);
+                        seg = new ArrayList<>();
+                        base = b;
+                    }
+                    if (TextUtils.isEmpty(base)) base = b;
                 }
-                if (seg.isEmpty()) base = b;
                 seg.add(item);
             }
             addChipRow(out, seg, classRow);
@@ -4151,6 +4161,29 @@ public class HikerSpider extends Spider {
         StringBuilder sb = new StringBuilder();
         for (ArticleList item : row) sb.append('[').append(chipName(item.getTitle())).append(']');
         return sb.toString();
+    }
+
+    /**
+     * 「某一层」里的一项：正常 chip，或规则把**当前取值**写成空地址的那种 chip。
+     *
+     * <p>{@code UI.chip} 选中态的地址是 {@code hiker://empty}（不带脚本），按 {@link #isSubChipItem}
+     * 它不算 chip —— 于是它在分段时成了行边界：它前面那段、后面那段各算一段，它自己谁都不收。
+     * 表现就是这一层「少一项，而且缺的正好是当前选中那一项」：4K影视的分类栏 5 个大类里，
+     * 当前大类那一项消失，筛选条上这一组永远没有选中态（{@code 筛选 组=5 站点:4}）。
+     *
+     * <p>所以分段的判据放宽到「控件型 + 有标题 + 地址是空控件地址」，基址仍只由带脚本的项给
+     * （见 {@link #subChipRows}），空地址项跟着它所在的那一段走。
+     */
+    private static boolean isLayerChipItem(ArticleList item) {
+        if (item == null) return false;
+        if (isCurrentPagePlaceholder(item)) return false;
+        if (isSubChipItem(item)) return true;
+        if (isPagingChip(item)) return false;
+        String col = item.getType() == null ? "" : item.getType().trim().toLowerCase();
+        if (!col.startsWith("scroll_button") && !col.startsWith("flex_button")) return false;
+        String url = item.getUrl() == null ? "" : item.getUrl().trim();
+        if (!isBlankChipUrl(url)) return false;
+        return !TextUtils.isEmpty(chipName(item.getTitle()));
     }
 
     /** 状态 chip 行的一员：图标/按钮型，且点它带脚本（换页或重算本页），不是纯占位。 */
@@ -4784,6 +4817,19 @@ public class HikerSpider extends Spider {
                 SpiderDebug.log(TAG, "筛选 状态 chip 行 → 分类组 选项=%d（本页子类/榜单档位）", chips.length());
             }
         }
+        // 顶部分类栏那一排就是「这一页的大类」。任何一组的选项全都落在它里面，就是它的另一份拷贝：
+        // 4K影视 顶部分类是 精选推荐/电影/剧集/综艺/动漫，规则又把同一批类做成一组「类型」（这份拷贝
+        // 由常量表拼出来，天生没有「精选推荐」），两行内容一模一样、还各自缺项。这类组不再单独挂。
+        // 判据只用「名字是否被分类栏那一排覆盖」，不看具体类名 —— 聚合大全V2 的 影视/音乐/听书/短剧
+        // 才是大类，电影/剧集/综艺/动漫 是「影视」下面的子类，不在这排里，所以照旧保留。
+        java.util.Set<String> barNames = classBarNames(classRow);
+        for (java.util.Iterator<java.util.Map.Entry<String, JSONArray>> it = groups.entrySet().iterator(); it.hasNext(); ) {
+            java.util.Map.Entry<String, JSONArray> entry = it.next();
+            if ("分类".equals(entry.getKey())) continue;
+            if (!coveredByNames(entry.getValue(), barNames)) continue;
+            SpiderDebug.log(TAG, "筛选 跳过与顶部分类栏同集的组 组名=%s 选项=%d", entry.getKey(), entry.getValue().length());
+            it.remove();
+        }
         // ⑤ 层：宿主原生列表是「分类栏 > 筛选 > 二级筛选」三级，规则的写法也正好是三级——
         //    站点/平台（写同一个字面量变量，例如 {@code putMyVar('dj_plat', v)}）是**一级筛选**，
         //    类型/档位（键由上层取值拼出来，例如 {@code putMyVar('dj_area_'+plat, v)}）是它的**下级**，
@@ -4809,6 +4855,13 @@ public class HikerSpider extends Spider {
                 SpiderDebug.log(TAG, "筛选 站点层取分类栏那一行 选项=%d", site.length());
             }
         }
+        // 站点层这一组的选项全在顶部那一排里，说明分类栏就是它 —— 顶部已经有同一排可点，
+        // 筛选条上再放一份就是同一层出现两次（4K影视：分类栏 精选推荐/电影/剧集/综艺/动漫
+        // 与「站点」组完全同集）。真正在分类栏之下的站点层（短剧的 七猫/河马/星芽…）不在这排里，照旧保留。
+        if (site.length() > 0 && coveredByNames(site, barNames)) {
+            SpiderDebug.log(TAG, "筛选 站点层与顶部分类栏同集，不再重复挂 选项=%d", site.length());
+            site = new JSONArray();
+        }
         if (site.length() > 0) {
             SpiderDebug.log(TAG, "筛选 站点层 → 一级筛选组 选项=%d", site.length());
         }
@@ -4823,6 +4876,38 @@ public class HikerSpider extends Spider {
         JSONArray sub = groups.get("分类");
         if (hasSub) filters.put(chipGroup("分类", sub));
         return filters;
+    }
+
+    /**
+     * 顶部分类栏那一排的名字（这一页的「大类」）。
+     *
+     * <p>分类栏由 {@link #pickClassRow} 挑，是规则自己渲染的那一排 chip：名字就是类名本身，
+     * 不含组名、翻页/展开按钮、收藏这类动作钮。
+     */
+    private java.util.Set<String> classBarNames(List<ArticleList> classRow) {
+        java.util.Set<String> names = new java.util.HashSet<>();
+        if (classRow == null) return names;
+        for (ArticleList item : classRow) {
+            if (item == null) continue;
+            String url = item.getUrl() == null ? "" : item.getUrl().trim();
+            if (isFoldClick(url) || isFilterClick(url)) continue;
+            if (isStateChip(url)) continue;
+            if (isDeadAction(item.getTitle())) continue;
+            String name = chipName(item.getTitle());
+            if (!TextUtils.isEmpty(name)) names.add(name);
+        }
+        return names;
+    }
+
+    /** 这一组的选项名字是否全在给定集合里（即「跟顶部分类栏是同一批」）。单项组不算同集（那只是普通按钮）。 */
+    private static boolean coveredByNames(JSONArray values, java.util.Set<String> names) {
+        if (values == null || values.length() < 2 || names == null || names.isEmpty()) return false;
+        for (int i = 0; i < values.length(); i++) {
+            JSONObject value = values.optJSONObject(i);
+            String n = value == null ? "" : value.optString("n").trim();
+            if (TextUtils.isEmpty(n) || !names.contains(n)) return false;
+        }
+        return true;
     }
 
     /** 这排 chip 的取值是否已经被某一组筛选整排覆盖（同一排选项挂两组，筛选里就是重复项）。 */
