@@ -568,11 +568,19 @@ public class WebExtractSpider extends Spider {
     public String searchContent(String key, boolean quick) throws Exception {
         JSONObject payload = parse(WebHomeExtractSession.request("search", ""));
         if (payload == null || TextUtils.isEmpty(payload.optString("url"))) return "";
-        String template = payload.optString("url");
-        // 只接 GET 模板：页面用 POST 表单时这里没有拼装语义，宁可返回空让宿主别停在这条路上
-        if (!template.contains("{wd}")) return "";
-        String target = template.replace("{wd}", encode(key));
-        JSONObject home = parse(WebHomeExtractSession.request("list", target));
+        JSONObject home;
+        if ("post".equalsIgnoreCase(payload.optString("method"))) {
+            // POST 表单：照页面自己的表单语义提交（奇优这类 maccms 站用 GET 会被 302 弹回首页）
+            JSONObject spec = new JSONObject();
+            spec.put("action", payload.optString("url"));
+            spec.put("field", payload.optString("field"));
+            spec.put("key", key == null ? "" : key);
+            home = parse(WebHomeExtractSession.request("submit", spec.toString()));
+        } else {
+            String template = payload.optString("url");
+            if (!template.contains("{wd}")) return "";
+            home = parse(WebHomeExtractSession.request("list", template.replace("{wd}", encode(key))));
+        }
         if (home == null) return "";
         JSONObject result = new JSONObject();
         result.put("list", listOf(home));

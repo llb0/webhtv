@@ -12,11 +12,12 @@ import android.widget.RelativeLayout;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.core.graphics.ColorUtils;
 import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.databinding.ActivityHomeBinding;
-import com.fongmi.android.tv.theme.ThemeController;
+import com.github.catvod.crawler.SpiderDebug;
 import com.fongmi.android.tv.utils.Util;
 import com.fongmi.android.tv.web.WebHomeChrome;
 import com.fongmi.android.tv.web.WebHomeChromeOptions;
@@ -30,6 +31,9 @@ final class WebHomeChromeController {
     interface Host {
 
         boolean isWebHomeChromeActive();
+
+        /** 宿主给 WebHome 铺的页面底色；没铺着就是 {@code Color.TRANSPARENT}。 */
+        int webHomeBackdropColor();
 
         void onWebHomeChromeChanged(String mode);
 
@@ -176,16 +180,40 @@ final class WebHomeChromeController {
 
     private void applySystemBars() {
         WebHomeChromeOptions effectiveOptions = isActive() ? options : WebHomeChromeOptions.normal();
-        int top = barScrimApplied ? barScrim : effectiveOptions.topScrim;
-        int bottom = barScrimApplied ? barScrim : effectiveOptions.bottomScrim;
+        int top = barScrimApplied ? barScrim : systemBarTop(effectiveOptions.topScrim);
+        int bottom = barScrimApplied ? barScrim : systemBarBottom(effectiveOptions.bottomScrim);
         Window window = activity.getWindow();
         window.setStatusBarColor(top);
         window.setNavigationBarColor(bottom);
         WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, window.getDecorView());
-        controller.setAppearanceLightStatusBars(useDarkIcons(effectiveOptions.statusBarStyle, top));
-        controller.setAppearanceLightNavigationBars(useDarkIcons(effectiveOptions.navigationBarStyle, bottom));
+        boolean darkTop = useDarkIcons(effectiveOptions.statusBarStyle, top);
+        boolean darkBottom = useDarkIcons(effectiveOptions.navigationBarStyle, bottom);
+        controller.setAppearanceLightStatusBars(darkTop);
+        controller.setAppearanceLightNavigationBars(darkBottom);
+        SpiderDebug.log("webhome-chrome", "bar top=%08x bottom=%08x style=%s/%s ink=%s/%s scrimApplied=%s",
+                top, bottom, effectiveOptions.statusBarStyle, effectiveOptions.navigationBarStyle,
+                darkTop ? "dark" : "light", darkBottom ? "dark" : "light", barScrimApplied);
         // 系统栏始终显示（不再有 immersive 一档）。
         Util.showSystemUI(activity);
+    }
+
+    /**
+     * 状态栏真实底色：站点 scrim（不透明）→ 宿主已铺的页面底色 → 透明（露出壁纸）。
+     *
+     * <p>站点每次重发 chrome 都会把宿主刷过的 scrim 作废；如果它这次给的顶栏 scrim 是透明的，
+     * 按旧写法状态栏会掉回透明，而页面底色其实还在，于是状态栏与内容区断成两截。这里补上
+     * 「宿主已经铺着的底色」这一层，状态栏真正露出来的颜色才和内容区对得上。
+     */
+    private int systemBarTop(int scrim) {
+        if (Color.alpha(scrim) != 0) return scrim;
+        return host.webHomeBackdropColor();
+    }
+
+    /** 底栏同理；站点给的是同一个页面底色时两边一致。 */
+    private int systemBarBottom(int scrim) {
+        if (Color.alpha(scrim) != 0) return scrim;
+        int painted = host.webHomeBackdropColor();
+        return Color.alpha(painted) != 0 ? painted : Color.TRANSPARENT;
     }
 
     private void applyCutoutMode() {
@@ -252,6 +280,9 @@ final class WebHomeChromeController {
         if (WebHomeChromeOptions.STYLE_DARK.equals(style)) return true;
         if (WebHomeChromeOptions.STYLE_LIGHT.equals(style)) return false;
         if (Color.alpha(scrim) == 0) return false;
-        return !ThemeController.isNight(activity);
+        // 有底色：按这个颜色自己的亮度定图标深浅，不再按宿主主题明暗猜。
+        // 站点自带底色常与宿主主题相反（浅色主题 + 深色页面、深色主题 + 白底页面），
+        // 按主题取值就会出现浅色图标压在浅色底上，状态栏时间与电量看不见。
+        return ColorUtils.calculateLuminance(scrim) > 0.5;
     }
 }

@@ -87,6 +87,8 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
     private WebHomeChromeController mChrome;
     /** 海阔视图铺过的底色是否还在；只在「铺过」时才复位，免得洗掉 WebHome 站点自己的 scrim。 */
     private boolean hikerBackdropPainted;
+    /** 铺底色实际刷上去的颜色：状态栏要拿它当「真实底色」定图标深浅，透明时才是真透明。 */
+    private int hikerBackdropColor = Color.TRANSPARENT;
     /** 底栏原来的着色（selector_nav：未选中写死白色），铺底色时换成深墨，收起时按原样还回去。 */
     private ColorStateList navIconTint;
     private ColorStateList navTextTint;
@@ -467,6 +469,7 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
         else hikerBackdropPainted = false;
         // 站点自己报过系统栏底色就用它（那才是它页面的底色），没报过才用宿主深浅色兜底。
         int color = paint ? resolveBackdropColor(fallbackColor) : Color.TRANSPARENT;
+        hikerBackdropColor = color;
         mBinding.navigation.setBackgroundColor(color);
         // 底栏的前景也得跟着底色走：selector_nav 把未选中项写死成白色，浅色页面底色（纯白）上等于看不见。
         // 只在底色确实浅的时候换，深色底色沿用原着色，收起时一律还原，不动别处的主题。
@@ -475,6 +478,11 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
         mBinding.navigation.setItemIconTintList(tint);
         mBinding.navigation.setItemTextColor(lightSurface ? tint : navTextTint);
         if (mChrome != null) mChrome.setBarScrim(color);
+    }
+
+    @Override
+    public int webHomeBackdropColor() {
+        return hikerBackdropPainted ? hikerBackdropColor : Color.TRANSPARENT;
     }
 
     /** 铺底色时实际该用的颜色：站点 scrim 优先，没给就用调用方传进来的宿主深浅色。 */

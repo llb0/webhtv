@@ -16,13 +16,122 @@
 (function (root) {
     'use strict';
 
-    var VERSION = '1.1.1';
+    var VERSION = '1.1.5';
 
     // 站点自己 UI 的东西（嗅探面板、广告角标、悬浮球）不能被当成内容条目
     var OWN_UI_IDS = ['fm-sniffer-fab', 'fm-sniffer-panel', 'fm-sniffer-style',
         'fm-adblock-badge', 'fm-adblock-panel', 'fm-adblock-control'];
 
-    // 明显不是内容的行标文字
+    /**
+     * 控件行里出现这些词，这一整行就是操作/账号/导航栏，不是筛选。
+     *
+     * <p>判据沿用 XBPQ 的「不含:账号#登录#注册#APK#首页#电影」这套关键词过滤：那边是在 HTML 里
+     * 按词表卡掉整块，这里对着一行里的每个控件卡，只要命中一个词就整行作废 —— 播放页的
+     * 「刷新/上一集/下一集」、站点顶栏的账号入口都是这么混成筛选组的。
+     */
+    var CHIP_NOISE_TEXTS = ['上一集', '下一集', '刷新', '收藏', '登录', '注册', '忘记密码',
+        '下载', '客户端', '更多', '展开', '收起', '返回', '关闭', '搜索', '排序', '筛选',
+        '清空', '重置', '评论', '详情', '播放', '分享', '举报', '投诉', '首页', '关于',
+        '帮助', '退出', '设置', 'APP'];
+
+    /**
+     * 内容页地址里的路径段：带这些段的链接指向的是影片/剧集页，不是筛选值。
+     *
+     * <p>沿用 XBPQ 的地址特征过滤（那边按 {@code play/}、{@code detail/} 这类段位认内容页）：
+     * 播放页的播放源、详情页的线路都被它挡在筛选外面，线路/剧集另有 detail 那一路处理。
+     */
+    var CONTENT_PATH_TEXTS = ['play', 'detail', 'view', 'vod', 'info', 'video', 'movie',
+        'read', 'book', 'article', 'post', 'topic', 'subject'];
+
+    /**
+     * 链接是不是指向内容页（影片/剧集）：只看路径段（查询串不算，搜索页就是 {@code ?m=vod-search}），
+     * 每个段按非字母数字切开，段以特征词开头就算 —— {@code voddetail/}、{@code view/}、{@code play/} 都进。
+     */
+    function isContentUrl(url) {
+        var path = text(url).replace(/^https?:\/\/[^\/]+/i, '').split('?')[0].toLowerCase();
+        var tokens = path.split(/[^a-z0-9]+/);
+        for (var t = 0; t < tokens.length; t++) {
+            var token = tokens[t];
+            if (!token) continue;
+            for (var i = 0; i < CONTENT_PATH_TEXTS.length; i++) {
+                if (token.indexOf(CONTENT_PATH_TEXTS[i]) === 0) return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 列表项标题里出现这些词的，是导航/榜单/栏目入口，不是影片（XBPQ 自动列表那段的
+     * {@code [不含:首页#剧集#连续剧#电视剧#综艺#动漫#我想看#追剧#留言#APP#观看纪录#求片#福利#推荐#排行榜#热门]}）。
+     */
+    var LIST_TITLE_NO = ['首页', '剧集', '连续剧', '电视剧', '综艺', '动漫', '我想看', '追剧',
+        '留言', 'APP', '观看纪录', '求片', '福利', '推荐', '排行榜', '热门', '广告', '公告'];
+
+    /**
+     * 列表项链接里出现这些段的是搜索/登录/标签/年份归档/脚本，不是影片页
+     * （XBPQ {@code [不含:search#show#view#detail#type#script#read#/list#/login#/hot#index.html#/news#email#/tags#.xml#.js#.css#.app#?wd=#ttvip#/year/]} 里
+     * 不指向内容页的那一半）。
+     */
+    var LIST_URL_NO = ['search', 'login', 'register', 'tags', 'year', 'news', 'email',
+        '.xml', '.js', '.css', '.app', '?wd=', 'ttvip', 'index.html'];
+
+    /** 剧集项标题里出现这些词的是「更新至第N集」这类备注（XBPQ 播放列表 {@code [不含:更新#网址#剧集]}）。 */
+    var EPISODE_TITLE_NO = ['更新', '网址', '已完', '全集完结'];
+
+    /**
+     * 线路/播放源那一块的容器词（XBPQ 线路 guess2 的 {@code 换线路&&</ul}、{@code 选择播放源}、
+     * {@code 节点列表}、{@code play_source_tab}、{@code playname}、{@code from*list"}）：这块里的控件是线路切换，
+     * 不能当成剧集。
+     */
+    var LINE_CONTAINER_WORDS = ['换线路', '选择播放源', '节点列表', '播放源', '线路',
+        'play_source_tab', 'playname', 'tab-title', 'nav-btn'];
+
+    /** 线路名不能带这些词（XBPQ 的 {@code xlFilter} 只有「公告」，这里并上导航类噪声）。 */
+    var LINE_NAME_NO = ['公告', '首页', '推荐', '热门', '排行', '福利', '留言', '求片', '登录', '注册'];
+
+    /** 线路名：线路/播放源那一块里的短文本，按页面顺序取，长度 >0 且 <20（XBPQ 的同一条限制）。 */
+    function collectLineNames() {
+        var nodes = document.querySelectorAll('a,button,[role=button],li,span');
+        var names = [];
+        var seen = {};
+        for (var i = 0; i < nodes.length; i++) {
+            var el = nodes[i];
+            if (!isVisible(el) || isOwnUi(el)) continue;
+            if (!inLineContainer(el)) continue;
+            var t = cleanText(el.textContent);
+            if (!t || t.length > 19) continue;
+            if (hitsAnyText(t, LINE_NAME_NO)) continue;
+            if (looksLikeEpisode(t)) continue;               // 剧集项不是线路名
+            if (seen[t]) continue;
+            seen[t] = 1;
+            names.push(t);
+        }
+        return names;
+    }
+
+    /**
+     * 线路名必须与播放数组（剧集组）数量一一对上，对不上就当抓到的是假线路。
+     *
+     * <p>XBPQ 就是拿「线路名个数 == 播放列表组数」当校验的：两侧同时来自同一页，数量不等就说明
+     * 抓错了块（比如把「换线路」旁边的按钮、公告条当成线路）。对不上这里一律退成「线路1…线路N」，
+     * 宁可没有名字，也不给错名字。
+     */
+    function applyLineNames(groups) {
+        if (!groups.length) return groups;
+        var names = collectLineNames();
+        var matched = names.length === groups.length;
+        for (var i = 0; i < groups.length; i++) {
+            groups[i].name = matched ? names[i] : ('线路' + (i + 1));
+            delete groups[i].top;
+            delete groups[i].left;
+        }
+        return groups;
+    }
+
+    /** 线路/播放源那一类控件行的词：组名找不到时按这些词命名，不跟着页面标题乱叫。 */
+    var CHIP_LINE_TEXTS = ['播放源', '播放线路', '线路', '节点', '换线', '节点列表', '选择播放源'];
+
+    /** 明显不是内容的行标文字
     var NOISE_TEXTS = ['更多', '查看更多', '上一页', '下一页', '首页', '尾页', '末页',
         '登录', '注册', '下载APP', 'APP下载', '广告', '公告', '搜索', '返回', '关闭',
         '展开', '收起', '全部', '排序', '筛选'];
@@ -238,7 +347,7 @@
             for (var i = 0; i < containers.length && out.length < max; i++) {
                 if (!isVisible(containers[i]) || isOwnUi(containers[i])) continue;
                 var item = itemFrom(containers[i]);
-                if (item) out.push(item);
+                if (item && acceptListItem(item)) out.push(item);
             }
         }
         // 兜底：整页带图的链接（列表容器判错时至少还能拿到东西）
@@ -250,10 +359,31 @@
                 if (!isVisible(anchor) || isOwnUi(anchor)) continue;
                 if (!anchor.querySelector || !anchor.querySelector('img')) continue;
                 var found = itemFrom(anchor);
-                if (found) out.push(found);
+                if (found && acceptListItem(found)) out.push(found);
             }
         }
         return dedupe(out);
+    }
+
+    /** 列表项组合过滤：标题不能是栏目名，链接不能是搜索/登录/归档/脚本。 */
+    function acceptListItem(item) {
+        if (!item || !item.title) return false;
+        if (hitsAnyText(item.title, LIST_TITLE_NO)) return false;
+        if (hitsAnyText(item.href || '', LIST_URL_NO)) return false;
+        return true;
+    }
+
+    /** 这个控件往上几层是不是线路/播放源那一块（容器词按 class/id/data-* 与块内标题一起看）。 */
+    function inLineContainer(el) {
+        var up = el;
+        for (var i = 0; up && i < 4; i++) {
+            var marks = [up.className, up.id, attr(up, 'data-title'), attr(up, 'data-type')];
+            for (var m = 0; m < marks.length; m++) {
+                if (marks[m] && hitsAnyText(text(marks[m]), LINE_CONTAINER_WORDS)) return true;
+            }
+            up = up.parentElement;
+        }
+        return false;
     }
 
     /**
@@ -287,6 +417,7 @@
         for (var y = 0; y < rows.length; y++) {
             var items = rows[y].items;
             if (items.length < 3) continue;
+            if (isControlRow(items)) continue;
             items.sort(function (a, b) { return a.left - b.left; });
             var chips = [];
             var seen = {};
@@ -300,9 +431,89 @@
                     selected: !!(items[z].el.classList && items[z].el.classList.contains('active'))});
             }
             if (chips.length < 3) continue;
-            groups.push({name: headingOf(items[0].el), chips: chips});
+            groups.push({name: groupNameOf(items, chips), chips: chips});
         }
         return groups;
+    }
+
+    var itemHrefCache = null;
+
+    /**
+     * 这一页已经抽成条目的地址。内容卡片里的链接不是筛选值 —— 奇优这类模板的列表卡没有 img
+     * （海报走 {@code data-original}），标题/集数备注的对齐全靠这层判据才挡得住。
+     */
+    function itemHrefs() {
+        if (itemHrefCache) return itemHrefCache;
+        itemHrefCache = {};
+        var items = collectItems(60);
+        for (var i = 0; i < items.length; i++) if (items[i].href) itemHrefCache[items[i].href] = 1;
+        return itemHrefCache;
+    }
+
+    /** 一条候选控件行最近公共祖先：海报卡片行的标志就是它里头带图，筛选栏里不会有图。 */
+    function commonAncestor(items) {
+        if (!items.length) return null;
+        var node = items[0].el;
+        while (node) {
+            var all = true;
+            for (var i = 1; i < items.length; i++) {
+                var other = items[i].el;
+                if (!node.contains || !node.contains(other)) { all = false; break; }
+            }
+            if (all) return node;
+            node = node.parentElement;
+        }
+        return null;
+    }
+
+    /**
+     * 这一行到底是不是一条筛选控件行。四条判据，任一不过整行作废（不逐项删，删剩两项也成不了组）：
+     * ①每个控件都得有 http 地址 —— 「刷新/上一集」这类没地址的是按钮；②文本不命中操作词表；
+     * ③最近公共祖先里没有图，而且行内没有一个地址是这一页已经抽到的条目地址、也不是内容页
+     * 地址（路径带 {@code play/}、{@code detail/}、{@code view/} 这类段）—— 列表页一行三张
+     * 海报的标题链接会对到同一水平线（这类模板的列表卡里往往没有 img，只能靠地址挡）；
+     * ④至少三项不同文本（由调用方按 chips 再核一次）。
+     */
+    function isControlRow(items) {
+        var seen = {};
+        var distinct = 0;
+        for (var i = 0; i < items.length; i++) {
+            var href = items[i].href || '';
+            if (!href || !/^https?:/i.test(href)) return false;
+            if (hitsAnyText(items[i].text, CHIP_NOISE_TEXTS)) return false;
+            if (!seen[items[i].text]) { seen[items[i].text] = 1; distinct++; }
+        }
+        if (distinct < 3) return false;
+        var box = commonAncestor(items);
+        if (box && box.querySelector && box.querySelector('img,picture,video,canvas')) return false;
+        var content = itemHrefs();
+        for (var c = 0; c < items.length; c++) {
+            if (content[items[c].href]) return false;
+            if (isContentUrl(items[c].href)) return false;
+        }
+        return true;
+    }
+
+    function hitsAnyText(value, words) {
+        var t = cleanText(value);
+        if (!t) return true;
+        for (var i = 0; i < words.length; i++) if (t.indexOf(words[i]) >= 0) return true;
+        return false;
+    }
+
+    /**
+     * 组名：先看这一行是不是线路/播放源（按词表命名），再取容器上方的标题。
+     *
+     * <p>标题取到的是行内某个控件自己的文字时（列表卡标题就是这么被当成组名的）不能用，退回「筛选」。
+     */
+    function groupNameOf(items, chips) {
+        for (var i = 0; i < chips.length; i++) {
+            if (hitsAnyText(chips[i].text, CHIP_LINE_TEXTS)) return '线路';
+            if (/^源\d/.test(chips[i].text)) return '线路';
+        }
+        var name = headingOf(items[0].el);
+        for (var c = 0; c < chips.length; c++) if (name === chips[c].text) return '筛选';
+        return name || '筛选';
     }
 
     /** 一组 chip 的组名：往上找到最近块级容器，取其中的 h1~h4/.title/[data-title]。 */
@@ -374,7 +585,7 @@
             if (skip) continue;
             if (/^\d+$/.test(name)) continue;                       // 页码/年份行，不是分类
             var href = absUrl(attr(el, 'href'));
-            if (!href || seenUrl[href]) continue;
+            if (!href || seenUrl[href] || isContentUrl(href)) continue;
             var shape = shapeOf(href);
             if (!//.test(shape)) continue;                       // 地址里没有可变段，聚不成轴
             seenUrl[href] = 1;
@@ -496,10 +707,13 @@
             items.sort(function (a, b) { return a.left - b.left; });
             var episodes = pickEpisodes(items);
             if (!episodes.length) continue;
-            groups.push({name: headingOf(items[0].el), episodes: episodes});
+            var name = headingOf(items[0].el);
+            if (hitsAnyText(name, LINE_NAME_NO)) continue;   // 导航/公告块不是线路
+            groups.push({name: name, episodes: episodes, top: items[0].top, left: items[0].left});
         }
         if (!groups.length) return [];
-        groups.sort(function (a, b) { return b.episodes.length - a.episodes.length; });
+        // 先按出现顺序排：线路名是按页面顺序对上的，数量降序会把这个对应关系打乱
+        groups.sort(function (a, b) { return a.top - b.top || a.left - b.left; });
         return groups;
     }
 
@@ -524,6 +738,9 @@
             var item = items[z];
             var label = item.clean || item.text;
             if (seen[label]) continue;
+            // 「更新至第N集」是备注不是剧集；线路/播放源块里的控件是线路切换也不是剧集
+            if (hitsAnyText(label, EPISODE_TITLE_NO)) continue;
+            if (inLineContainer(item.el)) continue;
             if (looksLikeEpisode(item.text) || looksLikeEpisode(label)) {
                 seen[label] = 1;
                 episodes.push({name: label, link: item.href || ''});
@@ -586,6 +803,8 @@
             if (action && name) {
                 var method = (attr(form, 'method') || 'get').toLowerCase();
                 var base = absUrl(action);
+                // POST 表单：地址里拼不出参数（奇优这类 maccms 站 GET 搜索会被 302 弹回首页），
+                // 交给宿主用页面自己的表单语义提交，这里只报 action 与字段名。
                 if (method.indexOf('post') >= 0) return {url: base, method: 'post', field: name};
                 var sep = base.indexOf('?') > 0 ? '&' : '?';
                 return {url: base + sep + name + '={wd}', method: 'get', field: name};
@@ -626,7 +845,9 @@
         },
         detail: function () {
             var detail = collectDetail();
-            detail.groups = collectEpisodes();
+            detail.groups = applyLineNames(collectEpisodes());
+            // 命好名之后再按集数降序：宿主展示时大线路在前，名字仍是对应上的那一个
+            detail.groups.sort(function (a, b) { return b.episodes.length - a.episodes.length; });
             detail.url = window.location.href;
             detail.version = VERSION;
             detail.stats = {

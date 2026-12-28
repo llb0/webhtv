@@ -23,6 +23,7 @@ import androidx.viewpager.widget.ViewPager;
 import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.api.config.VodConfig;
+import com.fongmi.android.tv.ui.custom.CustomFabBehavior;
 import com.fongmi.android.tv.bean.Class;
 import com.fongmi.android.tv.bean.Config;
 import com.fongmi.android.tv.bean.Device;
@@ -259,11 +260,11 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         } else if (!mAdapter.get(position).getFilters().isEmpty()) {
             mBinding.top.setVisibility(View.INVISIBLE);
             mBinding.link.setVisibility(View.GONE);
-            mBinding.filter.show();
+            CustomFabBehavior.reveal(mBinding.filter);
         } else if (position == 0 || mAdapter.get(position).getFilters().isEmpty()) {
             mBinding.top.setVisibility(View.INVISIBLE);
             mBinding.filter.setVisibility(View.GONE);
-            mBinding.link.show();
+            CustomFabBehavior.reveal(mBinding.link);
         }
     }
 
@@ -277,8 +278,8 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
             if (fragment != null) fragment.scrollToTop();
         }
         mBinding.top.setVisibility(View.INVISIBLE);
-        if (mBinding.filter.getVisibility() == View.INVISIBLE) mBinding.filter.show();
-        else if (mBinding.link.getVisibility() == View.INVISIBLE) mBinding.link.show();
+        if (mBinding.filter.getVisibility() == View.INVISIBLE) CustomFabBehavior.reveal(mBinding.filter);
+        else if (mBinding.link.getVisibility() == View.INVISIBLE) CustomFabBehavior.reveal(mBinding.link);
     }
 
     private boolean onLink(View view) {

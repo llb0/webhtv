@@ -41,6 +41,8 @@ public final class WebHomeExtractSession {
     private static final int MAX_SCROLLS = 4;
     /** 每次滚动后等懒加载把图换上来。 */
     private static final long SCROLL_WAIT_MS = 600;
+    /** POST 搜索提交后轮询「文档换页了没有」的间隔。 */
+    private static final long SUBMIT_POLL_MS = 600;
     /** 等目标页 onPageFinished 的上限；超时也照抽，页面常常已经能用。 */
     private static final long NAV_TIMEOUT_MS = 8000;
 
@@ -180,6 +182,8 @@ public final class WebHomeExtractSession {
         private int scrolls;
         /** ensureScript 只放行一次：导航回调与固定延时都会走到它。 */
         private boolean scripting;
+        /** POST 搜索：提交前那一页的地址，用来判断文档有没有真的换成搜索结果页。 */
+        private String submittedFrom;
 
         Task(HomeWebController web, String action, String url, long budgetMs) {
             this.web = web;
@@ -189,7 +193,59 @@ public final class WebHomeExtractSession {
         }
 
         void start() {
+            if ("submit".equals(action)) {
+                MAIN.post(this::submitForm);
+                return;
+            }
             MAIN.post(this::ensurePage);
+        }
+
+        /**
+         * POST 搜索：站点把搜索做成表单提交（地址里拼不出搜索词，奇优这类 maccms 站用 GET 会被
+         * 302 弹回首页），所以照页面自己的表单语义发出去，再等文档换页后注入脚本抽结果。
+         *
+         * <p>{@code url} 位此时是一段 JSON：{@code {"action":…,"field":…,"key":…}}。
+         */
+        private void submitForm() {
+            org.json.JSONObject spec;
+            try {
+                spec = new org.json.JSONObject(url);
+            } catch (Throwable e) {
+                finish("");
+                return;
+            }
+            String actionUrl = spec.optString("action");
+            String field = spec.optString("field");
+            String key = spec.optString("key");
+            if (TextUtils.isEmpty(actionUrl) || TextUtils.isEmpty(field)) {
+                finish("");
+                return;
+            }
+            String code = "(function(){var f=document.createElement('form');"
+                    + "f.method='post';f.action=" + JSONValue.quote(actionUrl) + ";f.style.display='none';"
+                    + "var i=document.createElement('input');i.type='hidden';i.name=" + JSONValue.quote(field)
+                    + ";i.value=" + JSONValue.quote(key) + ";f.appendChild(i);"
+                    + "(document.body||document.documentElement).appendChild(f);f.submit();return '1';})()";
+            web.evaluate("location.href", value -> {
+                submittedFrom = unquote(value);
+                web.evaluate(code, ignored -> MAIN.postDelayed(this::afterSubmit, SUBMIT_POLL_MS));
+            });
+        }
+
+        /** 提交后文档会换页：地址真的变了再注入脚本，否则抽到的还是原来那一页。 */
+        private void afterSubmit() {
+            if (outOfTime()) {
+                finish("");
+                return;
+            }
+            web.evaluate("location.href", value -> {
+                String now = unquote(value);
+                if (TextUtils.isEmpty(now) || TextUtils.equals(now, submittedFrom)) {
+                    MAIN.postDelayed(this::afterSubmit, SUBMIT_POLL_MS);
+                    return;
+                }
+                ensureScript();
+            });
         }
 
         String await(long timeoutMs) {
@@ -203,7 +259,7 @@ public final class WebHomeExtractSession {
 
         private void finish(String value) {
             result = value == null ? "" : value;
-            if ("list".equals(action) || "click".equals(action)) rememberListUrl(result);
+            if ("list".equals(action) || "click".equals(action) || "submit".equals(action)) rememberListUrl(result);
             // 详情把页面导走了：抽完导回列表那一页，网页与列表才是同一页
             if ("detail".equals(action)) restoreListPage();
             latch.countDown();
