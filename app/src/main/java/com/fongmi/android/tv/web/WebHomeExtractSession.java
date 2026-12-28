@@ -102,6 +102,21 @@ public final class WebHomeExtractSession {
     }
 
     /**
+     * 取当前这一页「渲染完成后」的整页源码（{@code outerHTML}）。
+     *
+     * <p>给内置 XBPQ 预置源码缓存用：这张首页 WebView 已经取过一遍、也渲染好了，
+     * XBPQ 拿这份源码就能直接解析，不必再对同一个地址发第二次请求。
+     * 页面还没到目标地址、或没渲染出东西时返回空串 —— 这时 XBPQ 自己请求，不影响能力。
+     */
+    public static String captureHtml(String url, long budgetMs) {
+        HomeWebController value = controller;
+        if (value == null || TextUtils.isEmpty(url)) return "";
+        HtmlTask task = new HtmlTask(value, url);
+        task.start();
+        return task.await(budgetMs);
+    }
+
+    /**
      * 起播：把页面导到这一集的地址，等页面自己把媒体地址交出来（原生嗅探那一路），
      * 返回 {@code {"url":…,"header":{…}}}；预算内没等到就空串。
      *
@@ -384,6 +399,87 @@ public final class WebHomeExtractSession {
     }
 
     /** 起播等待：导航 → 每 800ms 看一次嗅探结果，命中视频/音频直链就收工。 */
+    /** 读整页源码：主线程求值，调用方（后台线程）等回调。 */
+    private static final class HtmlTask {
+
+        private final HomeWebController web;
+        private final String url;
+        private final CountDownLatch latch = new CountDownLatch(1);
+        private volatile String result = "";
+
+        HtmlTask(HomeWebController web, String url) {
+            this.web = web;
+            this.url = url;
+        }
+
+        void start() {
+            MAIN.post(() -> {
+                try {
+                    // 页面没停在目标地址就别抓：抓到的会是上一页，塞给 XBPQ 等于喂错源码
+                    if (!samePage(url, web.getCurrentUrl())) {
+                        SpiderDebug.log(TAG, "capture skip reason=not-current url=%s current=%s", url, web.getCurrentUrl());
+                        latch.countDown();
+                        return;
+                    }
+                    web.evaluate("document.documentElement.outerHTML", this::finish);
+                } catch (Throwable e) {
+                    SpiderDebug.log(TAG, "capture error url=%s msg=%s", url, String.valueOf(e.getMessage()));
+                    latch.countDown();
+                }
+            });
+        }
+
+        private void finish(String raw) {
+            result = unwrap(raw);
+            latch.countDown();
+        }
+
+        String await(long timeoutMs) {
+            try {
+                latch.await(Math.max(500, timeoutMs) + 500L, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return result;
+        }
+
+        /** evaluateJavascript 回的是 JSON 字符串（带引号与 \u003c 转义），这里解回来。 */
+        /** 同一页的判定不看尾斜杠与 #片段：站点首页常写成 http://x.com，WebView 停在 http://x.com/。 */
+        private static boolean samePage(String want, String current) {
+            String a = trim(want);
+            String b = trim(current);
+            return !a.isEmpty() && a.equals(b);
+        }
+
+        private static String trim(String value) {
+            String result = value == null ? "" : value.trim();
+            int hash = result.indexOf('#');
+            if (hash > 0) result = result.substring(0, hash);
+            while (result.endsWith("/")) result = result.substring(0, result.length() - 1);
+            return result;
+        }
+
+        private static String unwrap(String raw) {
+            if (raw == null) return "";
+            String value = raw;
+            if (value.startsWith("\"")) {
+                try {
+                    Object parsed = new org.json.JSONTokener(value).nextValue();
+                    if (parsed instanceof String) value = (String) parsed;
+                } catch (Throwable e) {
+                    return "";
+                }
+            }
+            if (value.length() < 200) return "";
+            // 回调通道传不了超大字符串，宁可让 XBPQ 自己请求，也不要塞半截源码进去
+            if (value.length() > 4 * 1024 * 1024) {
+                SpiderDebug.log(TAG, "capture skip reason=too-large bytes=%s", String.valueOf(value.length()));
+                return "";
+            }
+            return value;
+        }
+    }
+
     private static final class MediaTask {
 
         private final HomeWebController web;

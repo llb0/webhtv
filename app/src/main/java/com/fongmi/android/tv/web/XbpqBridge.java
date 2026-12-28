@@ -106,6 +106,68 @@ public final class XbpqBridge {
     }
 
     /**
+     * 把 WebView 已经渲染好的整页源码按 XBPQ 自己的键规则塞进它的源码缓存。
+     *
+     * <p>XBPQ 的 {@code fetch()} 先查缓存再发请求（命中直接返回、不再联网），那份缓存是实例上的
+     * {@code ConcurrentHashMap<String,String>}：{@code cacheHtml}（常规源码缓存）与
+     * {@code tempCacheHtml}（「缓存」标记的临时缓存）。发布 jar 开了 R8，字段名被混淆成 a/b/c，
+     * 所以这里不按名字找，而是按「非 static、类型 ConcurrentHashMap、泛型 String,String」筛 ——
+     * XBPQ 实例上符合这个形状的正好就是这两份缓存，写进去哪份被查到都算命中。
+     *
+     * <p>键按 XBPQ 的规则给：{@code k = webUrl.split("请求头")[0]}，即抓取时用的那一串地址；
+     * 只有键超过 256 字符那种特殊情况它才会改算 SHA-256，正常网址到不了 256，这里不预置那种键。
+     * 同一张首页的写法可能带/不带尾斜杠，三种常见写法各放一份。
+     */
+    public static boolean cache(String key, String homeUrl, String html) {
+        if (TextUtils.isEmpty(key) || TextUtils.isEmpty(homeUrl) || TextUtils.isEmpty(html) || html.length() < 200) return false;
+        Spider spider = spider(key, homeUrl);
+        if (spider == null) return false;
+        int maps = 0;
+        int put = 0;
+        for (java.lang.reflect.Field field : spider.getClass().getDeclaredFields()) {
+            if (java.lang.reflect.Modifier.isStatic(field.getModifiers())) continue;
+            if (!java.util.concurrent.ConcurrentHashMap.class.isAssignableFrom(field.getType())) continue;
+            if (!isStringMap(field)) continue;
+            try {
+                field.setAccessible(true);
+                Object value = field.get(spider);
+                if (!(value instanceof Map)) continue;
+                maps++;
+                @SuppressWarnings("unchecked") Map<String, String> map = (Map<String, String>) value;
+                for (String cacheKey : cacheKeys(homeUrl)) {
+                    map.put(cacheKey, html);
+                    put++;
+                }
+            } catch (Throwable e) {
+                SpiderDebug.log(TAG, "cache fail key=%s field=%s err=%s", key, field.getName(), String.valueOf(e.getMessage()));
+            }
+        }
+        SpiderDebug.log(TAG, "cache key=%s maps=%s put=%s bytes=%s", key, String.valueOf(maps), String.valueOf(put), String.valueOf(html.length()));
+        return maps > 0;
+    }
+
+    /** 只认 ConcurrentHashMap&lt;String,String&gt;：XBPQ 里还有别的缓存，泛型不对的一律不碰。 */
+    private static boolean isStringMap(java.lang.reflect.Field field) {
+        java.lang.reflect.Type type = field.getGenericType();
+        if (!(type instanceof java.lang.reflect.ParameterizedType)) return false;
+        java.lang.reflect.Type[] args = ((java.lang.reflect.ParameterizedType) type).getActualTypeArguments();
+        return args.length == 2 && args[0] == String.class && args[1] == String.class;
+    }
+
+    /** XBPQ 抓首页用的地址写法可能带/不带尾斜杠，这几种都写一份，命中哪个都算。 */
+    private static java.util.List<String> cacheKeys(String homeUrl) {
+        String url = homeUrl == null ? "" : homeUrl.trim();
+        java.util.List<String> keys = new java.util.ArrayList<>();
+        if (url.isEmpty()) return keys;
+        String noSlash = url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
+        keys.add(url);
+        if (!keys.contains(noSlash)) keys.add(noSlash);
+        String withSlash = noSlash + "/";
+        if (!keys.contains(withSlash)) keys.add(withSlash);
+        return keys;
+    }
+
+    /**
      * 数据源版本：失败记忆按它记。换了 jar 就不再认为这个站「取不到数据」，自动重试一次。
      * 拿不到 jar 时给一个固定串，好让「没有 jar」这件事本身也能被记住。
      */

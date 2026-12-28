@@ -90,7 +90,16 @@ public class WebExtractSpider extends Spider {
         try {
             Spider spider = com.fongmi.android.tv.api.loader.BaseLoader.get().getSpider(site.getKey(), site.getApi(), site.getExt(), site.getJar());
             if (!(spider instanceof WebExtractSpider)) return false;
-            return hasList(((WebExtractSpider) spider).homeContent(false));
+            WebExtractSpider self = (WebExtractSpider) spider;
+            // 这张首页 WebView 已经取过、也渲染好了：把源码预置进 XBPQ 的源码缓存，
+            // 它解析时直接命中，不再对同一地址发第二次请求。抓不到（页面没就绪）就让 XBPQ 自己去请求。
+            String page = WebHomeExtractSession.captureHtml(self.home(), 3000);
+            if (TextUtils.isEmpty(page)) {
+                SpiderDebug.log(TAG, "probe html=none key=%s（XBPQ 自己请求首页）", self.key);
+            } else {
+                XbpqBridge.cache(self.key, self.home(), page);
+            }
+            return hasList(self.homeContent(false));
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "probe fail key=%s err=%s:%s", site.getKey(), e.getClass().getSimpleName(), String.valueOf(e.getMessage()));
             return false;
