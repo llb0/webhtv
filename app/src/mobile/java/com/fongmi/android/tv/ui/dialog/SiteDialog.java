@@ -258,7 +258,9 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         if (highlight != null) {
             int index = adapter.getItems().indexOf(highlight);
             if (index < 0) index = adapter.getSelectedPosition();
-            binding.recycler.post(() -> binding.recycler.scrollToPosition(Math.max(0, index)));
+            // lambda 里只能读 final：先把落点算成一个不会再改的量
+            final int position = Math.max(0, index);
+            binding.recycler.post(() -> binding.recycler.scrollToPosition(position));
         }
     }
 
