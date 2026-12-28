@@ -47,6 +47,7 @@ public final class WebHomeExtractSession {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static volatile HomeWebController controller;
     private static String script;
+    private static String version;
     /**
      * 最近一次列表抽取真正停在的地址。详情抽取会把这同一个实例导到详情页，
      * 抽完要导回来 —— 用户按「切换成网页」时要看到列表那一页，不能变成刚才那张详情或站点首页。
@@ -139,6 +140,20 @@ public final class WebHomeExtractSession {
             script = "";
         }
         return script;
+    }
+
+    /** 抽取脚本自己的版本号（脚本里那个 VERSION 常量），宿主用它判断「失败记忆还作不作数」。 */
+    public static String version() {
+        if (version != null) return version;
+        String code = script();
+        version = "";
+        int at = code.indexOf("var VERSION = '");
+        if (at >= 0) {
+            int from = at + "var VERSION = '".length();
+            int to = code.indexOf('\'', from);
+            if (to > from) version = code.substring(from, to);
+        }
+        return version;
     }
 
     /** evaluateJavascript 的回调是一段 JS 字符串字面量，用一层 JSON 数组借 JSON 解转义。 */

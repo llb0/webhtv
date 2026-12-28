@@ -353,7 +353,6 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         mBinding.toolbar.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             syncNativeContentInset();
             syncWebOverlayLayout();
-            syncWebModeMargin();
         });
         mBinding.typeRecycler.setOnFocusChangeListener((view, hasFocus) -> {
             if (!hasFocus) {
@@ -2343,17 +2342,6 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     }
 
     /** 两态按钮浮在列表区域右上角：上边距跟着顶栏高度走，顶栏收起时贴到安全区。 */
-    private void syncWebModeMargin() {
-        if (mBinding == null || mBinding.webMode == null) return;
-        android.view.ViewGroup.LayoutParams params = mBinding.webMode.getLayoutParams();
-        if (!(params instanceof android.widget.FrameLayout.LayoutParams)) return;
-        android.widget.FrameLayout.LayoutParams lp = (android.widget.FrameLayout.LayoutParams) params;
-        int top = (isToolbarVisible() ? toolbarHeight() : 0)
-                + Math.round(getResources().getDisplayMetrics().density * 8f);
-        if (lp.topMargin == top) return;
-        lp.topMargin = top;
-        mBinding.webMode.setLayoutParams(lp);
-    }
 
     /** 两态按钮跟着「当前站是否有首页页面 + 当前是网页还是列表」走。 */
     private void syncWebModeButton() {
@@ -2361,7 +2349,6 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         Site home = getHome();
         boolean show = home != null && com.fongmi.android.tv.web.WebExtractSpider.matches(home.getApi());
         mBinding.webMode.setVisibility(show ? View.VISIBLE : View.GONE);
-        syncWebModeMargin();
         if (!show) return;
         boolean web = mBinding.webOverlay.getVisibility() == View.VISIBLE;
         mBinding.webMode.setImageResource(web ? R.drawable.ic_web_mode_list : R.drawable.ic_web_mode_web);

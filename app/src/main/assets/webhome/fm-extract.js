@@ -16,7 +16,7 @@
 (function (root) {
     'use strict';
 
-    var VERSION = '1.1.0';
+    var VERSION = '1.1.1';
 
     // 站点自己 UI 的东西（嗅探面板、广告角标、悬浮球）不能被当成内容条目
     var OWN_UI_IDS = ['fm-sniffer-fab', 'fm-sniffer-panel', 'fm-sniffer-style',
@@ -126,33 +126,48 @@
         return '';
     }
 
-    /** 海报：original → data-src → src → 任意 data-* → 裸 src=。 */
+    /**
+     * 海报：original → data-src → data-original → src → 任意 data-* → 行内 style 的 url()。
+     *
+     * <p>不只看内部的 {@code img}：不少模板（如 stui 系的 {@code stui-vodlist__thumb}）海报是挂在
+     * 「链接自身的 data-original / 背景图」上，单元格里根本没有 img，只认 img 会导致整页条目都判「无图」，
+     * 于是 usable 不达标、永远提示「这一页暂时抽取不成列表」。
+     */
     function pickPicture(container, anchor, title, link) {
-        var imgs = [];
+        var nodes = [];
+        if (anchor) nodes.push(anchor);
+        if (container && container !== anchor) nodes.push(container);
+        // 容器里任何带懒加载图片属性的节点（img 或 div/a），优先 img 之外的那些也按同一套取值
+        var lazy = container && container.querySelectorAll
+            ? container.querySelectorAll('[data-original],[data-src],[data-bg],[data-background]') : [];
+        for (var l = 0; l < lazy.length; l++) if (nodes.indexOf(lazy[l]) < 0) nodes.push(lazy[l]);
         if (anchor && anchor.querySelectorAll) {
             var found = anchor.querySelectorAll('img');
-            for (var i = 0; i < found.length; i++) imgs.push(found[i]);
+            for (var i = 0; i < found.length; i++) if (nodes.indexOf(found[i]) < 0) nodes.push(found[i]);
         }
         if (container && container.querySelectorAll) {
             var more = container.querySelectorAll('img');
-            for (var j = 0; j < more.length; j++) if (imgs.indexOf(more[j]) < 0) imgs.push(more[j]);
+            for (var j = 0; j < more.length; j++) if (nodes.indexOf(more[j]) < 0) nodes.push(more[j]);
         }
-        for (var k = 0; k < imgs.length; k++) {
-            var img = imgs[k];
-            var values = [attr(img, 'original'), attr(img, 'data-src'), attr(img, 'data-original')];
-            var src = attr(img, 'src');
+        for (var k = 0; k < nodes.length; k++) {
+            var node = nodes[k];
+            var values = [attr(node, 'original'), attr(node, 'data-src'), attr(node, 'data-original'),
+                attr(node, 'data-bg'), attr(node, 'data-background')];
+            var src = attr(node, 'src');
             if (src && src.indexOf('data:') !== 0) values.push(src);
-            // 任意 data-* 里像图的属性（懒加载框架各站命名不一）
-            if (img.attributes) {
-                for (var a = 0; a < img.attributes.length; a++) {
-                    var name = img.attributes[a].name || '';
-                    if (name.indexOf('data-') === 0 && name !== 'data-src' && name !== 'data-original') {
-                        values.push(img.attributes[a].value);
+            // 任意 data-* 里像图的属性（懒加载框架各站命名不一），以及行内背景图 url()
+            if (node.attributes) {
+                for (var a = 0; a < node.attributes.length; a++) {
+                    var name = node.attributes[a].name || '';
+                    if (name.indexOf('data-') === 0) values.push(node.attributes[a].value);
+                    else if (name === 'style') {
+                        var m = text(node.attributes[a].value).match(/url\((['"]?)([^'")]+)\1\)/);
+                        if (m) values.push(m[2]);
                     }
                 }
             }
-            if (img.getAttribute && img.getAttribute('srcset')) {
-                values.push(text(img.getAttribute('srcset')).split(',')[0].split(' ')[0]);
+            if (node.getAttribute && node.getAttribute('srcset')) {
+                values.push(text(node.getAttribute('srcset')).split(',')[0].split(' ')[0]);
             }
             for (var v = 0; v < values.length; v++) {
                 var pic = absUrl(values[v]);

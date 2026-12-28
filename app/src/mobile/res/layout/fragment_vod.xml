@@ -134,20 +134,21 @@
         android:visibility="gone" />
 
     <!--
-        网址站两态切换：浮在列表区域右上角，与筛选漏斗同一种浮层，不占顶栏标题的位置。
-        网页态显示「列表」、列表态显示「地球」，只在网址站上出现。
+        网址站两态切换：浮在列表区域左下角，与右下角的筛选漏斗同一档尺寸/半透明/边距，
+        右上角会盖住网页自己的功能区，所以改放左边。网页态显示「列表」、列表态显示「地球」，
+        只在网址站上出现。
     -->
     <com.google.android.material.floatingactionbutton.FloatingActionButton
         android:id="@+id/webMode"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:alpha="0.72"
-        android:layout_margin="12dp"
+        android:layout_margin="16dp"
         android:visibility="gone"
         app:backgroundTint="?attr/colorSecondaryContainer"
-        app:fabSize="mini"
         app:layout_anchor="@id/pager"
-        app:layout_anchorGravity="end|top"
+        app:layout_anchorGravity="start|bottom"
+        app:layout_behavior="com.fongmi.android.tv.ui.custom.CustomFabBehavior"
         app:srcCompat="@drawable/ic_web_mode_list"
         app:tint="?attr/colorOnSecondaryContainer" />
 
