@@ -155,9 +155,72 @@ public final class HikerSiteStore {
     public static List<String> importText(String text) throws Exception {
         installLogSink();
         SpiderDebug.log(TAG, "importText len=%d prefix=%s", text == null ? 0 : text.length(), text == null ? "" : text.substring(0, Math.min(12, text.length())));
-        List<String> ids = importAny(text, 0);
+        List<String> parts = splitPastes(text);
+        List<String> ids;
+        if (parts.size() > 1) {
+            // 一段文本里粘了好几份分享口令（文件/粘贴框/剪贴板都会遇到）：逐份解析再合并。
+            // 每份本身只含一行口令，递归下去必然只切出一段，不会再套娃。
+            SpiderDebug.log(TAG, "importText 多段口令 段数=%d", parts.size());
+            ids = importTexts(parts);
+        } else {
+            ids = importAny(text, 0);
+        }
         if (ids.isEmpty()) throw new IllegalArgumentException("没有解析出任何规则");
         SpiderDebug.log(TAG, "importText ok count=%d first=%s", ids.size(), ids.get(0));
+        return ids;
+    }
+
+    /**
+     * 把一整段文本切成一份份分享口令（每行一条）。
+     *
+     * <p>只有行首是 {@code rule://} 或「海阔视界规则分享」的行才算口令开头：这两者是海阔导出/分享
+     * 的唯一两种开头。跟在后面的「小程序：xxx」之类说明行不参与解析——以前它们会被当成口令正文
+     * 一起送进 base64 解码，导致一份都导不进来。
+     *
+     * @return 切出来的口令行；没有行首命中时返回空表，调用方据此退回整段解析
+     */
+    private static List<String> splitPastes(String text) {
+        List<String> parts = new ArrayList<>();
+        if (TextUtils.isEmpty(text)) return parts;
+        for (String line : text.replace("\r", "").split("\n")) {
+            String value = line.trim();
+            if (value.isEmpty()) continue;
+            if (value.startsWith("rule://") || value.startsWith("海阔视界规则分享")) parts.add(value);
+        }
+        return parts;
+    }
+
+    /** 这段文本里有几份分享口令：给剪贴板提示用（多份时提示里说清「共 N 个」）。0 表示不是口令文本。 */
+    public static int pasteCount(String text) {
+        return splitPastes(text).size();
+    }
+
+    /**
+     * 批量导入：多份内容各解析一次，汇总 id。
+     *
+     * <p>批量分享时一次贴一串口令，每份换回原文后单独就是一份规则；某一份解析失败只记日志、
+     * 不影响其它份，只有一份都没成功时才抛错（把第一份的错误信息带出去）。
+     */
+    public static List<String> importTexts(List<String> texts) throws Exception {
+        List<String> ids = new ArrayList<>();
+        int failed = 0;
+        String firstError = null;
+        int total = texts == null ? 0 : texts.size();
+        for (int i = 0; i < total; i++) {
+            String one = texts.get(i);
+            if (TextUtils.isEmpty(one)) continue;
+            try {
+                ids.addAll(importText(one));
+            } catch (Throwable e) {
+                failed++;
+                if (firstError == null) firstError = e.getMessage();
+                SpiderDebug.log(TAG, "批量导入第 %d/%d 份失败 msg=%s", i + 1, total, e.getMessage());
+            }
+        }
+        SpiderDebug.log(TAG, "批量导入 份数=%d 成功规则=%d 失败=%d", total, ids.size(), failed);
+        if (ids.isEmpty()) {
+            throw new IllegalArgumentException(TextUtils.isEmpty(firstError) ? "没有解析出任何规则" : firstError);
+        }
         return ids;
     }
 
@@ -432,6 +495,39 @@ public final class HikerSiteStore {
         return importText(text);
     }
 
+    /**
+     * 批量导入一个目录：把目录里的 .zip / .txt / .json 逐个导进来，汇总 id。
+     *
+     * <p>别人的小程序包和分享文本往往都落在同一个下载目录，一次选目录就能整批吃下。
+     * 单个文件失败只记日志、不影响其它文件；一个可导入的文件都没有、或全部失败时报错。
+     */
+    public static List<String> importDir(File dir) throws Exception {
+        if (dir == null || !dir.isDirectory()) throw new IllegalArgumentException("目录不存在");
+        File[] files = dir.listFiles();
+        List<String> ids = new ArrayList<>();
+        int total = 0;
+        int failed = 0;
+        if (files != null) {
+            Arrays.sort(files, Comparator.comparing(File::getName));
+            for (File file : files) {
+                if (!file.isFile()) continue;
+                String name = file.getName().toLowerCase();
+                if (!(name.endsWith(".zip") || name.endsWith(".txt") || name.endsWith(".json"))) continue;
+                total++;
+                try {
+                    ids.addAll(importFile(file));
+                } catch (Throwable e) {
+                    failed++;
+                    SpiderDebug.log(TAG, "批量导入目录 文件失败 第 %d 个 name=%s msg=%s", total, file.getName(), e.getMessage());
+                }
+            }
+        }
+        SpiderDebug.log(TAG, "批量导入目录 dir=%s 文件=%d 成功规则=%d 失败=%d", dir.getAbsolutePath(), total, ids.size(), failed);
+        if (total == 0) throw new IllegalArgumentException("这个目录里没有可导入的 zip/txt/json 文件");
+        if (ids.isEmpty()) throw new IllegalArgumentException("没有解析出任何规则");
+        return ids;
+    }
+
     private static List<String> importZip(File file) throws Exception {
         List<String> ids = new ArrayList<>();
         try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(file)) {
@@ -511,8 +607,19 @@ public final class HikerSiteStore {
         if (json == null || json.length() == 0) throw new IllegalArgumentException("规则读不出来，无法导出");
         String title = json.optString("title").trim();
         if (TextUtils.isEmpty(title)) title = id;
+        return writePackage(id, json, safeId(title));
+    }
+
+    /**
+     * 真正落盘：把 {@code baseName}.zip 写进导出目录（同名旧文件先删掉）。
+     *
+     * <p>批量导出时同名的两个不同规则会各写一份文件，所以文件名由调用方决定，不能写死成标题。
+     */
+    private static File writePackage(String id, JSONObject json, String baseName) throws Exception {
+        String title = json.optString("title").trim();
+        if (TextUtils.isEmpty(title)) title = id;
         File dir = exportDir();
-        File out = new File(dir, safeId(title) + ".zip");
+        File out = new File(dir, baseName + ".zip");
         if (out.exists() && !out.delete()) throw new IllegalArgumentException("旧的导出文件删不掉");
         File source = dirOf(id);
         try (java.util.zip.ZipOutputStream zip = new java.util.zip.ZipOutputStream(new java.io.FileOutputStream(out))) {
@@ -530,6 +637,48 @@ public final class HikerSiteStore {
             }
         }
         SpiderDebug.log(TAG, "exportPackage id=%s title=%s path=%s size=%d", id, title, out.getAbsolutePath(), out.length());
+        return out;
+    }
+
+    /**
+     * 批量导出：把已导入的每个小程序各打一个小程序包（每个一份 zip，落在 tvbox/hiker-export）。
+     *
+     * @return 成功导出的文件（失败项不占位；调用方用 {@code list().size() - 返回值.size()} 算失败数）
+     */
+    /**
+     * 按 id 批量导出小程序包（多选导出走这里；全选就是先把所有 id 传进来）。
+     *
+     * @param ids 要导出的站点 id；顺序即落盘顺序
+     * @return 成功导出的文件（失败项不占位；一个都没成功才抛错）
+     */
+    public static List<File> exportPackages(List<String> ids) throws Exception {
+        if (ids == null || ids.isEmpty()) throw new IllegalArgumentException("没有选中任何小程序");
+        List<File> out = new ArrayList<>();
+        List<String> used = new ArrayList<>();
+        int failed = 0;
+        for (String id : ids) {
+            try {
+                JSONObject json = rule(id);
+                if (json == null || json.length() == 0) throw new IllegalArgumentException("规则读不出来，无法导出");
+                String title = json.optString("title").trim();
+                if (TextUtils.isEmpty(title)) title = id;
+                // 不同规则可能重名：同批次里撞名就补 _2、_3，保证每个都落成一个文件
+                String base = safeId(title);
+                String candidate = base;
+                int index = 2;
+                while (used.contains(candidate)) {
+                    candidate = base + "_" + index;
+                    index++;
+                }
+                used.add(candidate);
+                out.add(writePackage(id, json, candidate));
+            } catch (Throwable e) {
+                failed++;
+                SpiderDebug.log(TAG, "批量导出 第 %d 个失败 id=%s msg=%s", out.size() + failed, id, e.getMessage());
+            }
+        }
+        SpiderDebug.log(TAG, "批量导出 总数=%d 成功=%d 失败=%d", ids.size(), out.size(), failed);
+        if (out.isEmpty()) throw new IllegalArgumentException("导出失败：一个都没成功");
         return out;
     }
 

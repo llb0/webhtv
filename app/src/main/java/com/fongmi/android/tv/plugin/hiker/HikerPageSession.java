@@ -344,6 +344,13 @@ public class HikerPageSession {
         return result;
     }
 
+    /** 地址自带页码模板（hiker 的 fypage / #autoPage#）：这一层能继续翻页。只看 @ 之前的地址主体。 */
+    private static boolean isPagedListUrl(String url) {
+        if (TextUtils.isEmpty(url)) return false;
+        String head = url.split("@")[0];
+        return head.contains("fypage") || head.contains("#autoPage#");
+    }
+
     /**
      * 翻页追加时要跳过的「页面骨架」条目。
      *
@@ -577,6 +584,15 @@ public class HikerPageSession {
             ArticleListRule next = HikerEngine.ruleFromItem(page.rule, url, item.getExtra());
             if (next != null) return openList(next, next.getUrl(), item.getTitle(), item);
         }
+        // hiker://page/<path> 只是「打开规则里的这一页」，它是详情还是列表由页规则自己决定。
+        // 青花瓷影视 每张海报的地址就是 hiker://page/erji?…&vid=…，而 erji 页是详情页
+        // （详情头 + 选集 + 播放解析）。以前 isDirUrl 一律当目录，点海报就建出一层 list 页：
+        // 选集拿不到、线路名落成兜底、地址原样送出去就是「播放地址加载失败」。
+        // 判据只看规则事实（该页规则里有没有取流写法），见 HikerSpider.isDetailPageItem。
+        if (HikerSpider.isDetailPageItem(url, HikerSpider.pageRulesOf(page.rule))) {
+            SpiderDebug.log(TAG, "hikerView 点击的 hiker://page 是详情页，按详情打开 url=%s", brief(url));
+            return openDetail(url, item.getTitle(), item.getExtra(), item, fromScript);
+        }
         if (HikerEngine.isDirUrl(url)) {
             ArticleListRule next = HikerEngine.nextPage(page.rule, url, item.getExtra());
             if (next != null) return openList(next, next.getUrl(), item.getTitle(), item);
@@ -610,6 +626,19 @@ public class HikerPageSession {
         // `hiker://empty?vod_id=…&p=https%3A%2F%2F…@rule=js:$.require(…).detail()` 这种海报卡
         // （p= 带 http、脚本里带 $）判成了播放，表现就是「大部分海报点不进详情、只弹一句没有可播地址」。
         if (isDirectMedia(url)) return play(url, HikerSpider.stripHtml(item.getTitle()), index, fromScript);
+        // 入口地址自带页码模板（hiker 的 fypage / #autoPage#）：这一层本身是**能继续翻页的列表**，
+        // 即使规则配了 detail_find_rule 也必须按 list 打开，不能按详情。
+        // YTB视频 就是这种写法：首页 find_rule 给每条分类拼 `…/api/videosort/<id>?orderby=new&page=fypage`，
+        // 规则同时配了 detail_find_rule。以前这里一律 openDetail → page.kind="detail" →
+        // load() 里 canPage 恒为 false（判据是 !detail && 地址含 fypage），视图里点开分类看得见第一页、
+        // 底部再怎么拉也翻不出第二页；原生列表走 HikerSpider 另一套（NEXT_URL_CACHE + 页码），所以正常。
+        if (!url.contains("@rule=") && isPagedListUrl(url) && !TextUtils.isEmpty(page.rule.getDetail_find_rule())) {
+            ArticleListRule paged = HikerEngine.ruleFromDetail(page.rule, url, item.getExtra());
+            if (paged != null) {
+                SpiderDebug.log(TAG, "hikerView 入口地址自带页码，按可翻页列表打开 url=%s", brief(url));
+                return openList(paged, url, item.getTitle(), item);
+            }
+        }
         // 自带详情脚本 / 规则配了详情层 / 普通网页地址：进详情。
         if (url.contains("@rule=") || !TextUtils.isEmpty(page.rule.getDetail_find_rule()) || url.startsWith("http")) {
             return openDetail(url, item.getTitle(), item.getExtra(), item, fromScript);
@@ -758,6 +787,16 @@ public class HikerPageSession {
             SpiderDebug.log(TAG, "hikerView 详情用条目自带 @rule 脚本 url=%s", brief(url));
         } else {
             detail = HikerEngine.ruleFromDetail(current, url, extra);
+            if (detail == null) {
+                // hiker://page/<path> 这一类：规则自己的子页就是这一层。
+                // 青花瓷影视 没有配 detail_find_rule，海报地址指向 pages 里的 erji 详情页，
+                // 子页规则自带选集与播放解析，直接拿它当详情规则跑即可。
+                detail = HikerEngine.nextPage(current, url, extra);
+                if (detail != null) {
+                    SpiderDebug.log(TAG, "hikerView 详情用规则自带子页 ruleLen=%d url=%s",
+                            detail.getFind_rule() == null ? 0 : detail.getFind_rule().length(), brief(url));
+                }
+            }
         }
         if (detail == null) {
             SpiderDebug.log(TAG, "hikerView 没有可用的详情规则，按末层播放处理 url=%s", brief(url));
@@ -1219,6 +1258,26 @@ public class HikerPageSession {
                         chipLines.get(0).episodes.size(), content);
             }
         }
+        // 同一页里自带多条线路：详情页用一行分组标题（「▶ 云播资源 [共 10 集]」「▶ z360m3u8 共11集」）
+        // 把各线路的集隔开。这些标题和集就在 page.raw 里，一次就能全给——不必让用户在播放页点 chip
+        // 重跑脚本（那是「线路在另一张页面」才要付的代价）。
+        // 以前这里只按「这一集上面最近的标题」认一条线路，其余线路的集就被并进同一条线路：
+        // 播放页只有一条线路、选集里同一批集重复多轮（咸鱼影视的 z360/wsym/modum/ikm 四组就是这样）。
+        java.util.List<com.fongmi.hiker.engine.PlayListParser.Line> pageLines = HikerSpider.groupedLines(page.raw);
+        if (pageLines.size() >= 2) {
+            int at = -1;
+            for (int i = 0; i < pageLines.size(); i++) {
+                if (lineHasEpisode(pageLines.get(i), episodeUrl)) {
+                    at = i;
+                    break;
+                }
+            }
+            int count = (at < 0 ? pageLines.get(0) : pageLines.get(at)).episodes.size();
+            SpiderDebug.log(TAG, "hikerView 详情页自带 %d 条线路（分组标题），一次全给 当前集落在线路=%s 集数=%d 片名=%s",
+                    pageLines.size(), at < 0 ? "未匹配(按第1条起播)" : pageLines.get(at).name, count, brief(page.title));
+            HikerSpider.putPendingDetail(page.vodId, page.title, pic, pageLines);
+            return queueResult(page, episodeUrl, episode, pic, playUrl, header, parse, count, content);
+        }
         // 线路名取这一集上面最近的分组标题（「▶ 云播资源 [共 10 集]」→「云播资源」）。
         // 拿不到才退回老的单线路路径：播放页那边的线路名会显示成默认的「线路1」。
         String lineName = HikerSpider.lineNameAt(page.raw, index);
@@ -1329,6 +1388,15 @@ public class HikerPageSession {
      * <p>海阔的播放数据是一段 JSON：{@code {"urls":[…],"names":[…],"headers":[…]}}，键也可能不带引号。
      * 它不是页面地址，任何 URL 判定对它都没意义，必须直接进播放器。
      */
+    /** 这条线路里有没有这一集（播放页按条目地址定位到用户点的那一集）。 */
+    private static boolean lineHasEpisode(com.fongmi.hiker.engine.PlayListParser.Line line, String url) {
+        if (line == null || line.episodes == null || TextUtils.isEmpty(url)) return false;
+        for (com.fongmi.hiker.engine.PlayListParser.Episode episode : line.episodes) {
+            if (episode != null && url.equals(episode.url)) return true;
+        }
+        return false;
+    }
+
     private static boolean looksLikePlayData(String url) {
         if (TextUtils.isEmpty(url)) return false;
         String value = url.trim();

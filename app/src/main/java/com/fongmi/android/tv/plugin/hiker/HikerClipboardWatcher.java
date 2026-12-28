@@ -104,21 +104,23 @@ public final class HikerClipboardWatcher {
         }
     }
 
-    /** 用户确认后才走这里：联网换回原文，回到主线程直接导入（不再问第二次）。 */
+    /** 用户确认后才走这里：联网换回原文（一条或多条），回到主线程直接导入（不再问第二次）。 */
     private static void resolveCloud(Activity activity, String code, String mark) {
-        SpiderDebug.log(TAG, "clipboard 云剪贴板取内容 len=%d", code.length());
+        java.util.List<String> codes = HikerCloudPaste.codes(code);
+        SpiderDebug.log(TAG, "clipboard 云剪贴板取内容 len=%d 口令数=%d", code.length(), codes.size());
         CLOUD.execute(() -> {
-            String content = HikerCloudPaste.fetch(code);
+            // 批量分享时整段里有好几条口令：逐条取内容，再逐份导入；取不到的跳过。
+            java.util.List<String> contents = HikerCloudPaste.fetchAll(code);
             activity.runOnUiThread(() -> {
                 if (activity.isFinishing() || activity.isDestroyed()) return;
-                if (TextUtils.isEmpty(content)) {
+                if (contents.isEmpty()) {
                     SpiderDebug.log(TAG, "clipboard 云剪贴板没有取到内容，口令可能已失效 service=%s", HikerCloudPaste.serviceName(code));
                     prompting = false;
                     Notify.show("导入失败：云剪贴板没有取到内容，口令可能已失效");
                     return;
                 }
                 try {
-                    importNow(activity, content, mark);
+                    importNow(activity, contents, mark);
                 } catch (Throwable e) {
                     prompting = false;
                     SpiderDebug.log(TAG, "clipboard 云剪贴板导入失败: %s", e.getMessage());
@@ -131,23 +133,29 @@ public final class HikerClipboardWatcher {
     private static void prompt(Activity activity, String text) {
         try {
             String title = HikerSiteStore.clipboardRuleTitle(text);
-            SpiderDebug.log(TAG, "clipboard check len=%d title=%s", text.length(), title);
+            int pasteCount = HikerSiteStore.pasteCount(text);
+            SpiderDebug.log(TAG, "clipboard check len=%d title=%s 口令数=%d", text.length(), title, pasteCount);
             if (TextUtils.isEmpty(title)) return;
             String mark = title + "#" + text.trim().hashCode();
             if (mark.equals(Prefers.getString(KEY_HANDLED))) {
                 SpiderDebug.log(TAG, "clipboard skip handled title=%s", title);
                 return;
             }
-            if (HikerSiteStore.isImported(text)) {
+            // 多段口令时 isImported 只看得到第一份，判「都导过了」会漏掉新加的那几份，所以只在单段时用它
+            if (pasteCount <= 1 && HikerSiteStore.isImported(text)) {
                 // 已经导入过、内容也没变，直接把这条记下，以后不再打扰
                 Prefers.put(KEY_HANDLED, mark);
                 SpiderDebug.log(TAG, "clipboard rule already imported title=%s", title);
                 return;
             }
             prompting = true;
+            // 一次贴了好几份分享口令时，提示里说清「共 N 个」，否则只报第一个名字会让人以为就导了一个
+            String message = pasteCount > 1
+                    ? String.format("检测到 %d 个小程序分享口令（第一个：%s），是否全部导入？", pasteCount, title)
+                    : activity.getString(R.string.hiker_clipboard_message, title);
             AlertDialog dialog = new WebHtvAlertDialogBuilder(activity)
                     .setTitle(R.string.hiker_clipboard_title)
-                    .setMessage(activity.getString(R.string.hiker_clipboard_message, title))
+                    .setMessage(message)
                     .setPositiveButton(R.string.hiker_clipboard_import, (d, w) -> importNow(activity, text, mark))
                     .setNegativeButton(R.string.dialog_negative, (d, w) -> Prefers.put(KEY_HANDLED, mark))
                     .create();
@@ -163,11 +171,21 @@ public final class HikerClipboardWatcher {
     }
 
     private static void importNow(Activity activity, String text, String mark) {
+        importNow(activity, java.util.Collections.singletonList(text), mark);
+    }
+
+    /**
+     * 导入一份或多份规则内容。
+     *
+     * <p>云剪贴板批量分享时一次贴好几条口令，换回来的就是好几份规则：逐份导入后合并 id，
+     * 提示里给的是「一共导进来多少个」，与单条导入同一个收尾（重建站点列表 → 问是否跳转）。
+     */
+    private static void importNow(Activity activity, java.util.List<String> contents, String mark) {
         try {
-            java.util.List<String> ids = HikerSiteStore.importText(text);
+            java.util.List<String> ids = HikerSiteStore.importTexts(contents);
             // 只有真的导进来了才记 mark：导入失败（网络、口令不完整）下次还得再问一遍
             Prefers.put(KEY_HANDLED, mark);
-            SpiderDebug.log(TAG, "clipboard import ok count=%d", ids.size());
+            SpiderDebug.log(TAG, "clipboard import ok count=%d 份数=%d", ids.size(), contents.size());
             Notify.show(String.format(activity.getString(R.string.hiker_import_done), ids.size()));
             // 与设置里的导入入口同一个收尾：先重建站点列表，再问是否跳转，回答后才刷新首页
             HikerImportDialog.afterImport(activity, ids, null);

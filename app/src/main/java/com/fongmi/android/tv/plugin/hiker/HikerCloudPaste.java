@@ -165,6 +165,46 @@ public final class HikerCloudPaste {
     }
 
     /**
+     * 整段文本里的**所有**云口令（按行扫描、去重、保持顺序）。
+     *
+     * <p>海阔批量分享时一次会贴一串：每条口令后面跟一行「小程序：xxx」。以前整段只认第一条口令，
+     * 一次粘 7 个只能导进 1 个 —— 这里把每条都取出来，交给批量导入逐个换回原文。
+     */
+    public static java.util.List<String> codes(String text) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (text == null) return out;
+        for (String line : text.replace("\r", "").split("\n")) {
+            String value = line.trim();
+            if (value.isEmpty() || !matchesAny(value)) continue;
+            if (!out.contains(value)) out.add(value);
+        }
+        return out;
+    }
+
+    /**
+     * 批量取回原文：逐条 {@link #fetch(String)}，取不到的只记日志并跳过。
+     *
+     * @return 成功取到的内容（与 {@link #codes(String)} 同序，失败项不占位）
+     */
+    public static java.util.List<String> fetchAll(String text) {
+        java.util.List<String> contents = new java.util.ArrayList<>();
+        java.util.List<String> list = codes(text);
+        for (int i = 0; i < list.size(); i++) {
+            String code = list.get(i);
+            String one = fetch(code);
+            if (TextUtils.isEmpty(one)) {
+                SpiderDebug.log(TAG, "云剪贴板批量取内容失败 第 %d/%d 条 service=%s len=%d",
+                        i + 1, list.size(), serviceName(code), code.length());
+                continue;
+            }
+            contents.add(one);
+            SpiderDebug.log(TAG, "云剪贴板批量取内容 第 %d/%d 条 ok service=%s len=%d",
+                    i + 1, list.size(), serviceName(code), one.length());
+        }
+        return contents;
+    }
+
+    /**
      * 按口令取回原文。
      *
      * @return 取到的内容；口令不合法、网络失败、服务端没有内容时返回空串

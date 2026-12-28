@@ -113,6 +113,11 @@ public class SiteAdapter extends RecyclerView.Adapter<SiteAdapter.ViewHolder> {
         return mItems;
     }
 
+    /** 屏蔽开关过滤后的全部站点数（不受分组/搜索影响），面板总数要用它。 */
+    public int getTotalCount() {
+        return mAllItems.size();
+    }
+
     public int getSelectedPosition() {
         for (int i = 0; i < mItems.size(); i++) if (mItems.get(i).isSelected()) return i;
         return 0;

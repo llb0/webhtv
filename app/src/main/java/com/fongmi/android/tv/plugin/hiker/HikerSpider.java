@@ -1692,8 +1692,11 @@ public class HikerSpider extends Spider {
         String title = item.getTitle();
         if (TextUtils.isEmpty(title)) return false;
         String t = title.trim();
-        // “/‘ 是 UI.chip/UI.tag 的选中标记；✓ 是规则自己写在标题前面的「当前项」（麦田影院 ✓ NB源）。
-        return t.startsWith("“") || t.startsWith("‘") || t.startsWith("✓");
+        // “/‘ 是 UI.chip/UI.tag 的选中标记；✓ 是规则自己写在标题前面的「当前项」（麦田影院 ✓ NB源）；
+        // ● 也是规则常用的「当前项」写法：南瓜影视的线路 chip 就是 `(i === line ? '● ' + 名字 : 名字)`，
+        // 它给每个 chip 都上了底色（3 个 chip 带 backgroundColor → trustBg 被关掉），
+        // 于是只剩标题能判选中；以前这里不认 ●，选中项没认出来，当前线路名就落成兜底的「线路1」。
+        return t.startsWith("“") || t.startsWith("‘") || t.startsWith("✓") || t.startsWith("●");
     }
 
     private static String chipName(String title) {
@@ -1745,7 +1748,7 @@ public class HikerSpider extends Spider {
     }
 
     /** 列表条目 → 一条线路；条目 url 里如果再带播放列表文本（含 $ / 换行 / $$$），继续展开成多集。 */
-    private PlayListParser.Line toLine(String lineName, List<ArticleList> items) {
+    static PlayListParser.Line toLine(String lineName, List<ArticleList> items) {
         return toLine(lineName, items, null);
     }
 
@@ -1754,7 +1757,7 @@ public class HikerSpider extends Spider {
      *                麦田影院的详情第一位就是 movie_1 大卡（url 指回本页），以前它被当成一集，
      *                选集里于是多出一条「庆余年第二季」。
      */
-    private PlayListParser.Line toLine(String lineName, List<ArticleList> items, String pageUrl) {
+    static PlayListParser.Line toLine(String lineName, List<ArticleList> items, String pageUrl) {
         return toLine(lineName, items, pageUrl, false);
     }
 
@@ -1764,7 +1767,7 @@ public class HikerSpider extends Spider {
      *                       和 40 个剧集按钮同是 flex_button + @lazyRule，不按下这个判据，
      *                       选集里会先冒出 NB源/XG源/YZ源/FF源/LZ源 这 5 个点不动的「集」。
      */
-    private PlayListParser.Line toLine(String lineName, List<ArticleList> items, String pageUrl,
+    static PlayListParser.Line toLine(String lineName, List<ArticleList> items, String pageUrl,
                                        boolean toggleIsChrome) {
         if (items == null || items.isEmpty()) return null;
         List<PlayListParser.Episode> episodes = new ArrayList<>();
@@ -3070,14 +3073,21 @@ public class HikerSpider extends Spider {
     }
 
     /**
-     * 详情页的线路分组标题：{@code {title:'▶ 云播资源 [共 10 集]', url:'hiker://empty', col_type:'text_1'}}。
+     * 详情页的线路分组标题：{@code {title:'▶ 云播资源 [共 10 集]', url:'hiker://empty', col_type:'text_1'}}
+     * 或 {@code {title:'▶ z360m3u8 共11集', …}}。
      *
      * <p>海阔详情页的线路不是一条线路 chip，而是一个纯文本标题，后面跟着这一条线路的剧集按钮。
      * 以前宿主把标题当排版本丢掉，线路名只能用默认值，播放页就变成「线路1」。
-     * 判据全部来自规则本身：文本类 col_type + 空地址 + 标题里的「[共 N 集]」。
+     * 判据全部来自规则本身：文本类 col_type + 空地址 + 标题尾部「共 N 集」。
+     *
+     * <p>括号可有可无：规则写分组标题的两种写法都真实存在——全能影视是
+     * {@code 「云播资源 [共 10 集]」}，咸鱼影视是 {@code 「▶ z360m3u8 共11集」}（不带括号）。
+     * 只认带括号的那种，咸鱼这类站的多条线路就全被塞进第一条，播放页只剩「线路1」
+     * 且各线路的集混在一起（日志实证：detail 只出一行线路、集数等于所有线路之和）。
+     * 尾部必须是 {@code 共 N 集}（不在中间），避免把简介里的「全剧共 40 集」当线路名。
      */
     private static final java.util.regex.Pattern GROUP_TITLE = java.util.regex.Pattern.compile(
-            "^[\\s▶▷►▪•·\\-—]*([^\\[〔(（]+?)\\s*[\\[〔(（]\\s*共\\s*\\d+\\s*集\\s*[\\]〕)）]\\s*$");
+            "^[\\s▶▷►▪•·\\-—]*([^\\[〔(（]+?)\\s*(?:[\\[〔(（]\\s*共\\s*\\d+\\s*集\\s*[\\]〕)）]|共\\s*\\d+\\s*集)\\s*$");
 
     /**
      * 从 {@code index} 往前找最近的一条线路分组标题，返回组名；没有就返回 null。
@@ -3100,6 +3110,9 @@ public class HikerSpider extends Spider {
         if (item == null) return null;
         String type = item.getType() == null ? "" : item.getType().toLowerCase();
         if (!type.contains("text")) return null;
+        // long_text 是详情页的正文块（剧情简介/演员表），不是线路标题：简介里也常写
+        // 「全剧共 40 集」这种句子，只按尾部格式认就会把正文块当成一条线路名。
+        if (type.contains("long_text")) return null;
         String url = item.getUrl() == null ? "" : item.getUrl().trim();
         if (!TextUtils.isEmpty(url) && !url.startsWith("hiker://empty")) return null;
         String title = stripHtml(item.getTitle()).trim();
@@ -3117,7 +3130,7 @@ public class HikerSpider extends Spider {
      * 所以这里不区分单/多线路，有标题就用标题。某个分组一段剧集都没跑出来时，它不出现，
      * 但日志会记一条，方便对着本体核。
      */
-    private List<PlayListParser.Line> groupedLines(List<ArticleList> items) {
+    public static List<PlayListParser.Line> groupedLines(List<ArticleList> items) {
         List<PlayListParser.Line> lines = new ArrayList<>();
         if (items == null || items.isEmpty()) return lines;
         String name = null;
@@ -3136,7 +3149,7 @@ public class HikerSpider extends Spider {
         return lines;
     }
 
-    private void flushGroup(List<PlayListParser.Line> lines, String name, List<ArticleList> bucket) {
+    private static void flushGroup(List<PlayListParser.Line> lines, String name, List<ArticleList> bucket) {
         if (name == null || bucket.isEmpty()) return;
         PlayListParser.Line line = toLine(name, bucket);
         if (line == null) {
@@ -4838,26 +4851,36 @@ public class HikerSpider extends Spider {
         // 用它兜底取名：判据仍然是「组里所有选项名都被这一排覆盖」，不按类名写死，
         // 子类（聚合大全V2 电影/剧集… 在「影视」之下）不在这排里，照旧保留。
         if (barNames.isEmpty()) barNames = classBarNames(moduleRow(items));
-        // 第三种来源：本页既没有大类行、调用方也没给分类栏（动态分类页 / 分类页传的就是 null），
-        // 但**整页除了这一排 chip 之外没有任何「带组名的维度行」**（没有「类型：」「地区：」「年份：」
-        // 这类筛选维度）。这种页面里那排 chip 本身就是分类栏 —— 咸鱼影视 的规则原文就是这种：
-        // renderHome 只 push 7 个 flex_button（电影/连续剧/综艺/动漫/电影解说/体育/短剧，点击
-        // putMyVar('xy_cat',k)+refreshPage）加一个搜索框，没有任何 filter_tag 行。
-        // 宿主已经把这一排当分类栏交给顶部，筛选条上再挂一份「站点」组就是同一层出现两次
-        // （日志实证：filters=1 站点:7，与截图那排重名完全一致）。
-        // 判据刻意收窄：必须有维度组的站（短剧的 七猫/河马 ⇄ 之下还有「类型：」）不触发，
-        // 它的站点层仍然挂在筛选条上 —— 那是「分类栏之下的站点/档位」，不是分类栏的拷贝。
-        if (barNames.isEmpty() && classRow == null && !hasLabeledDimRow(items)) {
+        // 第三种来源：本页既没有大类行、调用方也没给分类栏（动态分类页 / 分类页传的就是 null）。
+        // 这时候仍然用 pickClassRow 取出顶部那一排的名字兜底，**不再要求「本页没有维度行」**：
+        // 分类页（青花瓷影视 的「电视剧」这类，页面自带「类型：/地区：/年份：/状态：」）顶部
+        // 同样有一排分类栏，站点层照样是它的拷贝 —— 日志与截图实证：电视剧分类多出一排与顶部
+        // 重名的筛选，其余分类没有（因为那些页没有维度行，走了旧判据）。
+        // 判据本体没变，仍是「整组选项名全被这一排覆盖」：短剧的 七猫/河马/星芽 不在顶部这排里，
+        // 不会被误删；只有名字完全同集才算重复。有维度行的事实只记进日志，便于核对。
+        if (barNames.isEmpty() && classRow == null) {
             barNames = classBarNames(pickClassRow(items));
             if (!barNames.isEmpty()) {
-                SpiderDebug.log(TAG, "筛选 本页只有分类栏这一排、没有维度行 → 按它取顶部名字 项=%d（站点层同集不再重复挂）",
-                        barNames.size());
+                SpiderDebug.log(TAG, "筛选 站点层按顶部分类栏取名 项=%d 本页有维度行=%s（同集不再重复挂）",
+                        barNames.size(), hasLabeledDimRow(items));
             }
         }
         for (java.util.Iterator<java.util.Map.Entry<String, JSONArray>> it = groups.entrySet().iterator(); it.hasNext(); ) {
             java.util.Map.Entry<String, JSONArray> entry = it.next();
-            if ("分类".equals(entry.getKey())) continue;
             if (!coveredByNames(entry.getValue(), barNames)) continue;
+            // 「分类」组以前在这里被无条件 continue 跳过（不做同集检查），所以同一排 chip
+            // 在顶部出现一次、筛选条上又出现一次：4K影视、全能影视、河豚、聚合大全V2 影视
+            // 都是这样（日志实证「状态 chip 行 → 分类组」与「分类栏是 tab 行 → 分类组」，
+            // 组里的选项名与顶部那一排完全相同）。
+            // 现在按同一条判据处理：「组里所有选项名都被顶部那一排覆盖」才算重复。顶部同一排
+            // 本来就可点，删掉筛选条上的拷贝不丢任何入口；聚合大全V2 的分类组是「精选推荐/
+            // 电影/剧集/综艺/动漫」这类子类，顶部那排是大类 影视/音乐/听书/短剧/直播
+            // （moduleRow），覆盖不到，照旧保留。
+            if ("分类".equals(entry.getKey())) {
+                SpiderDebug.log(TAG, "筛选 分类组与顶部分类栏同集，不再重复挂 选项=%d", entry.getValue().length());
+                it.remove();
+                continue;
+            }
             SpiderDebug.log(TAG, "筛选 跳过与顶部分类栏同集的组 组名=%s 选项=%d", entry.getKey(), entry.getValue().length());
             it.remove();
         }
@@ -5872,7 +5895,7 @@ public class HikerSpider extends Spider {
      * 选集项的 {@code hiker://empty$}（本体点一条就执行脚本）、直链标记 {@code isVideo=true}、
      * 播放数据包 {@code {urls:…}}。列表页不会有这些。判不出来的照旧按目录走，不猜。
      */
-    private boolean isDetailPageItem(String url, java.util.Map<String, String> pageRules) {
+    public static boolean isDetailPageItem(String url, java.util.Map<String, String> pageRules) {
         if (pageRules == null || pageRules.isEmpty() || TextUtils.isEmpty(url)) return false;
         if (!url.startsWith("hiker://page/")) return false;
         String rest = url.substring("hiker://page/".length());
@@ -5898,7 +5921,7 @@ public class HikerSpider extends Spider {
     }
 
     /** 本规则 pages 表：path → 该页规则体。解析失败返回空表（判定退化为原来的目录语义）。 */
-    private java.util.Map<String, String> pageRulesOf(ArticleListRule rule) {
+    public static java.util.Map<String, String> pageRulesOf(ArticleListRule rule) {
         java.util.Map<String, String> out = new java.util.HashMap<>();
         if (rule == null) return out;
         String pages = rule.getPages();

@@ -7,10 +7,12 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.widget.ArrayAdapter;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.TextView;
 
 
@@ -52,6 +54,10 @@ public final class HikerImportDialog {
     private static final int ACT_CLIPBOARD = 2;
     private static final int ACT_SCAN = 3;
     private static final int ACT_EXPORT = 4;
+    private static final int ACT_FILES_MULTI = 5;
+    private static final int ACT_DIR = 6;
+    private static final int ACT_EXPORT_MULTI = 9;
+    private static final int ACT_COPY_ALL = 8;
 
     public interface Callback {
         /** 站点列表变了，页面跟着刷新摘要。 */
@@ -76,6 +82,10 @@ public final class HikerImportDialog {
         java.util.List<Integer> actions = new java.util.ArrayList<>();
         labels.add(activity.getString(R.string.hiker_import_file));
         actions.add(ACT_FILE);
+        labels.add("批量导入文件（多选）");
+        actions.add(ACT_FILES_MULTI);
+        labels.add("批量导入目录");
+        actions.add(ACT_DIR);
         labels.add(activity.getString(R.string.hiker_import_paste));
         actions.add(ACT_PASTE);
         if (Util.isLeanback()) {
@@ -87,6 +97,10 @@ public final class HikerImportDialog {
         }
         labels.add(activity.getString(R.string.hiker_export));
         actions.add(ACT_EXPORT);
+        labels.add("导出选中的（可多选，支持全选）");
+        actions.add(ACT_EXPORT_MULTI);
+        labels.add("复制全部口令到剪贴板");
+        actions.add(ACT_COPY_ALL);
         new WebHtvAlertDialogBuilder(activity)
                 .setTitle(R.string.hiker_import_title)
                 .setItems(labels.toArray(new String[0]), (dialog, which) -> {
@@ -94,6 +108,12 @@ public final class HikerImportDialog {
                     switch (actions.get(which)) {
                         case ACT_FILE:
                             pickFile(activity, callback);
+                            break;
+                        case ACT_FILES_MULTI:
+                            pickFilesMulti(activity, callback);
+                            break;
+                        case ACT_DIR:
+                            pickDir(activity, callback);
                             break;
                         case ACT_PASTE:
                             pasteText(activity, callback);
@@ -103,6 +123,12 @@ public final class HikerImportDialog {
                             break;
                         case ACT_SCAN:
                             scanImport(activity, callback);
+                            break;
+                        case ACT_EXPORT_MULTI:
+                            exportMulti(activity);
+                            break;
+                        case ACT_COPY_ALL:
+                            copyAllCommands(activity);
                             break;
                         default:
                             exportMenu(activity);
@@ -125,6 +151,70 @@ public final class HikerImportDialog {
                 SpiderDebug.log(TAG, "import file fail path=%s msg=%s", path, e.getMessage());
                 Notify.show(activity.getString(R.string.hiker_import_failed) + "：" + e.getMessage());
             }
+        }).show();
+    }
+
+    /** 多选文件：勾好后一次导入多个小程序包/分享文本，汇总提示总数。 */
+    private static void pickFilesMulti(Activity activity, Callback callback) {
+        SpiderDebug.log(TAG, "import entry=files-multi");
+        LabFileBrowserDialog.multi(activity, paths -> importFiles(activity, paths, callback)).show();
+    }
+
+    private static void importFiles(Activity activity, java.util.List<String> paths, Callback callback) {
+        SpiderDebug.log(TAG, "import files multi count=%d", paths == null ? 0 : paths.size());
+        if (paths == null || paths.isEmpty()) return;
+        new Thread(() -> {
+            java.util.List<String> ids = new java.util.ArrayList<>();
+            int failed = 0;
+            String firstError = null;
+            for (String path : paths) {
+                try {
+                    ids.addAll(HikerSiteStore.importFile(new File(path)));
+                } catch (Throwable e) {
+                    failed++;
+                    if (firstError == null) firstError = e.getMessage();
+                    SpiderDebug.log(TAG, "import files multi 第 %d/%d 个失败 path=%s msg=%s", failed, paths.size(), path, e.getMessage());
+                }
+            }
+            final java.util.List<String> result = ids;
+            final int failCount = failed;
+            final String error = firstError;
+            activity.runOnUiThread(() -> {
+                if (result.isEmpty()) {
+                    Notify.show(activity.getString(R.string.hiker_import_failed) + "：" + (TextUtils.isEmpty(error) ? "没有解析出任何规则" : error));
+                    return;
+                }
+                String message = String.format(activity.getString(R.string.hiker_import_done), result.size());
+                if (failCount > 0) message += "，另有 " + failCount + " 个文件导入失败";
+                Notify.show(message);
+                afterImport(activity, result, callback);
+            });
+        }, "hiker-import-files").start();
+    }
+
+    /** 批量导入目录：目录里的 zip/txt/json 全部导一遍。 */
+    private static void pickDir(Activity activity, Callback callback) {
+        SpiderDebug.log(TAG, "import entry=dir");
+        new LabFileBrowserDialog(activity, true, dir -> {
+            SpiderDebug.log(TAG, "import dir picked path=%s", dir);
+            if (TextUtils.isEmpty(dir)) return;
+            new Thread(() -> {
+                String message;
+                java.util.List<String> ids = null;
+                try {
+                    ids = HikerSiteStore.importDir(new File(dir));
+                    message = String.format(activity.getString(R.string.hiker_import_done), ids.size());
+                } catch (Throwable e) {
+                    SpiderDebug.log(TAG, "import dir fail path=%s msg=%s", dir, e.getMessage());
+                    message = activity.getString(R.string.hiker_import_failed) + "：" + e.getMessage();
+                }
+                final java.util.List<String> result = ids;
+                final String text = message;
+                activity.runOnUiThread(() -> {
+                    Notify.show(text);
+                    if (result != null && !result.isEmpty()) afterImport(activity, result, callback);
+                });
+            }, "hiker-import-dir").start();
         }).show();
     }
 
@@ -255,17 +345,19 @@ public final class HikerImportDialog {
                 Notify.show(R.string.hiker_import_failed);
                 return;
             }
-            SpiderDebug.log(TAG, "import text 云剪贴板口令 len=%d depth=%d", text.length(), depth);
+            SpiderDebug.log(TAG, "import text 云剪贴板口令 len=%d depth=%d 口令数=%d", text.length(), depth, HikerCloudPaste.codes(text).size());
             // 读取过程不弹提示，取不到内容也只记日志：用户点了导入就一路走到成功为止
             new Thread(() -> {
-                String content = HikerCloudPaste.fetch(text);
+                // 批量分享时整段有几条口令：逐条取内容，再逐份导入（取不到的跳过）
+                java.util.List<String> contents = HikerCloudPaste.fetchAll(text);
                 activity.runOnUiThread(() -> {
-                    if (TextUtils.isEmpty(content)) {
+                    if (contents.isEmpty()) {
                         SpiderDebug.log(TAG, "import text 云剪贴板没有取到内容，口令可能已失效");
                         Notify.show(activity.getString(R.string.hiker_import_failed) + "：云剪贴板没有取到内容，口令可能已失效");
                         return;
                     }
-                    importText(activity, content, callback, depth + 1);
+                    // 取回来的就是明文规则，直接批量导入（不再递归，避免口令套口令）
+                    importContents(activity, contents, callback);
                 });
             }, "hiker-cloud-import").start();
             return;
@@ -273,6 +365,20 @@ public final class HikerImportDialog {
         try {
             java.util.List<String> ids = HikerSiteStore.importText(text);
             SpiderDebug.log(TAG, "import text ok count=%d first=%s", ids.size(), ids.isEmpty() ? "" : ids.get(0));
+            Notify.show(String.format(activity.getString(R.string.hiker_import_done), ids.size()));
+            afterImport(activity, ids, callback);
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "import text fail msg=%s", e.getMessage());
+            String reason = TextUtils.isEmpty(e.getMessage()) ? "规则内容无法识别" : e.getMessage();
+            Notify.show(activity.getString(R.string.hiker_import_failed) + "：" + reason);
+        }
+    }
+
+    /** 多份规则内容一次导完：合并 id，提示总数，只做一次收尾（重建列表 + 问是否跳转）。 */
+    private static void importContents(Activity activity, java.util.List<String> contents, Callback callback) {
+        try {
+            java.util.List<String> ids = HikerSiteStore.importTexts(contents);
+            SpiderDebug.log(TAG, "import text ok count=%d 份数=%d", ids.size(), contents.size());
             Notify.show(String.format(activity.getString(R.string.hiker_import_done), ids.size()));
             afterImport(activity, ids, callback);
         } catch (Throwable e) {
@@ -393,12 +499,171 @@ public final class HikerImportDialog {
      * 云剪贴口令复制给人时带一行「小程序：&lt;名字&gt;」：照海阔导出的口径，
      * 对方粘回去一眼能看出这是哪个小程序。
      *
-     * <p>导入侧只认第一行（{@code HikerCloudPaste.canParse/fetch} 都按 {@code firstLine} 取口令），
-     * 第二行不参与解析，所以加这一行不会把自家导入弄坏。
+     * <p>导入侧按行首（{@code rule://} 或「海阔视界规则分享」）切段，这条备注行不参与解析，
+     * 所以加它不会把自家导入弄坏，多条口令拼在一段里也能整段导回。
      */
     private static String withMiniProgram(String code, String title) {
         String name = title == null ? "" : title.trim();
         return TextUtils.isEmpty(name) ? code : code + "\n小程序：" + name;
+    }
+
+    /**
+     * 多选导出：先勾选要导出的小程序，再选动作（导出包 / 复制口令）。
+     *
+     * <p>「导出全部」是全量，「导出选中的」是勾哪几个导哪几个，其余逻辑（重名补后缀、失败跳过）
+     * 与全部导出完全一样。
+     */
+    /**
+     * 多选导出：勾选要导出的小程序（列表首行是「全选」，再点一次变「全不选」），下一步选动作。
+     *
+     * <p>用自绘列表而不是 {@code setMultiChoiceItems}：后者只有确认/取消两个按钮，放不了「全选」。
+     * 勾选状态存在 ListView 自己的 choiceMode 里，确认时按位置读回来，与列表顺序一一对应。
+     *
+     * <p>电视端焦点：把「全选」做成列表<b>首行</b>而不是列表外面的按钮——遥控器上下键从全选直接
+     * 走到每一条，焦点高亮与条目共用同一套样式，不用在列表内和列表外之间来回跳；
+     * 底栏只留「下一步/取消」两个按钮，焦点从列表最后一次下键就到底栏。
+     */
+    private static void exportMulti(Activity activity) {
+        java.util.List<String[]> rules = HikerSiteStore.list();
+        if (rules.isEmpty()) {
+            Notify.show(R.string.hiker_import_none);
+            return;
+        }
+        String[] titles = new String[rules.size()];
+        for (int i = 0; i < rules.size(); i++) titles[i] = rules.get(i)[1];
+        SpiderDebug.log(TAG, "export multi menu count=%d", titles.length);
+
+        java.util.List<String> rows = new java.util.ArrayList<>();
+        rows.add("全选");
+        rows.addAll(java.util.Arrays.asList(titles));
+
+        int pad = ResUtil.dp2px(12);
+        LinearLayout box = new LinearLayout(activity);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(pad, 0, pad, 0);
+
+        ListView list = new ListView(activity);
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(activity,
+                android.R.layout.simple_list_item_multiple_choice, rows);
+        list.setAdapter(adapter);
+        list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);
+        list.setOnItemClickListener((parent, view, position, id) -> {
+            if (position != 0) return;
+            // 多选模式下点首行会被系统勾上，立刻清掉：它只当按钮用，不参与「导出哪几个」的统计
+            list.setItemChecked(0, false);
+            boolean allChecked = isAllChecked(list, titles.length);
+            for (int i = 1; i <= titles.length; i++) list.setItemChecked(i, !allChecked);
+            adapter.set(0, allChecked ? "全选" : "全不选");
+            SpiderDebug.log(TAG, "export multi 全选 toggle %b", !allChecked);
+        });
+        box.addView(list, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, ResUtil.dp2px(320)));
+
+        new WebHtvAlertDialogBuilder(activity)
+                .setTitle("勾选要导出的小程序")
+                .setView(box)
+                .setPositiveButton("下一步", (d, w) -> {
+                    java.util.List<String[]> picked = new java.util.ArrayList<>();
+                    for (int i = 1; i <= titles.length; i++) if (list.isItemChecked(i)) picked.add(rules.get(i - 1));
+                    if (picked.isEmpty()) {
+                        Notify.show("还没有勾选小程序");
+                        return;
+                    }
+                    showMultiExportActions(activity, picked);
+                })
+                .setNegativeButton(R.string.dialog_negative, null)
+                .show();
+    }
+
+    /** 首行是「全选」，条目从第 1 个位置开始，所以判断范围是 1..count。 */
+    private static boolean isAllChecked(ListView list, int count) {
+        for (int i = 1; i <= count; i++) {
+            if (!list.isItemChecked(i)) return false;
+        }
+        return true;
+    }
+
+    private static void showMultiExportActions(Activity activity, java.util.List<String[]> picked) {
+        String[] actions = { "导出为小程序包", "复制口令到剪贴板" };
+        SpiderDebug.log(TAG, "export multi actions count=%d", picked.size());
+        new WebHtvAlertDialogBuilder(activity)
+                .setTitle("共 " + picked.size() + " 个")
+                .setItems(actions, (dialog, which) -> {
+                    if (which == 0) exportPackages(activity, picked);
+                    else copyCommands(activity, picked);
+                })
+                .setNegativeButton(R.string.dialog_negative, null)
+                .show();
+    }
+
+    /** 把勾中的这几个导出成小程序包（后台线程，失败项跳过）。 */
+    private static void exportPackages(Activity activity, java.util.List<String[]> picked) {
+        java.util.List<String> ids = new java.util.ArrayList<>();
+        for (String[] item : picked) ids.add(item[0]);
+        final int total = ids.size();
+        new Thread(() -> {
+            String message;
+            try {
+                java.util.List<File> out = HikerSiteStore.exportPackages(ids);
+                String dir = out.get(0).getParent();
+                int failed = total - out.size();
+                message = "已导出 " + out.size() + " 个小程序包到 " + dir
+                        + (failed > 0 ? "，另有 " + failed + " 个导出失败" : "");
+                SpiderDebug.log(TAG, "export multi 总数=%d 成功=%d dir=%s", total, out.size(), dir);
+            } catch (Throwable e) {
+                SpiderDebug.log(TAG, "export multi fail msg=%s", e.getMessage());
+                message = activity.getString(R.string.hiker_export_failed) + "：" + e.getMessage();
+            }
+            final String text = message;
+            activity.runOnUiThread(() -> Notify.show(text));
+        }, "hiker-export-multi").start();
+    }
+
+    /**
+     * 复制全部口令：把每个小程序的分享口令拼成一整段复制到剪贴板。
+     *
+     * <p>每条口令后跟一行「小程序：&lt;名字&gt;」（与单条导出同一个口径）；导入侧按行首
+     * 「rule:// / 海阔视界规则分享」切段，备注行不参与解析，所以这一整段既能发人也能整段导回。
+     */
+    private static void copyAllCommands(Activity activity) {
+        java.util.List<String[]> rules = HikerSiteStore.list();
+        if (rules.isEmpty()) {
+            Notify.show(R.string.hiker_import_none);
+            return;
+        }
+        copyCommands(activity, rules);
+    }
+
+    /** 把给定的这几条规则的口令拼成一整段复制走（全部复制与多选复制共用）。 */
+    private static void copyCommands(Activity activity, java.util.List<String[]> rules) {
+        StringBuilder sb = new StringBuilder();
+        int count = 0;
+        for (String[] item : rules) {
+            String command;
+            try {
+                command = HikerSiteStore.exportCommand(item[0]);
+            } catch (Throwable e) {
+                SpiderDebug.log(TAG, "export all command fail id=%s msg=%s", item[0], e.getMessage());
+                continue;
+            }
+            if (TextUtils.isEmpty(command)) continue;
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(withMiniProgram(command, item[1]));
+            count++;
+        }
+        if (count == 0) {
+            Notify.show(R.string.hiker_export_failed);
+            return;
+        }
+        try {
+            ClipboardManager manager = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (manager == null) throw new IllegalStateException("no clipboard");
+            manager.setPrimaryClip(ClipData.newPlainText("hiker", sb.toString()));
+            SpiderDebug.log(TAG, "export all command ok count=%d len=%d", count, sb.length());
+            Notify.show("已复制 " + count + " 条口令到剪贴板");
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "export all command clipboard fail msg=%s", e.getMessage());
+            Notify.show(R.string.hiker_export_failed);
+        }
     }
 
     private static void copyCommand(Activity activity, String id, String title) {

@@ -338,6 +338,25 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
 
     private void filter() {
         adapter.filter(selectedGroup, binding.keyword.getText().toString());
+        updateCount();
+    }
+
+    /**
+     * 面板右下角的总数：没筛/没搜时就是「共 N 个站点」，分组或搜索收窄后写成「显示 X / 共 Y 个站点」。
+     *
+     * <p>数字直接读适配器：显示数是筛选后的条目数，总数是屏蔽开关过滤后的全部站点（与 TV 端
+     * {@code SiteDialog#updateCountText} 同一口径），不做第二份统计，免得与列表对不上。
+     * 走视图自己的 context 取字符串，与 TV 端一致，不依赖 Fragment 当前是否 attach。
+     */
+    private void updateCount() {
+        if (binding == null || adapter == null) return;
+        int shown = adapter.getItemCount();
+        int total = adapter.getTotalCount();
+        String text = shown == total
+                ? binding.getRoot().getContext().getString(R.string.site_dialog_count, total)
+                : binding.getRoot().getContext().getString(R.string.site_dialog_count_partial, shown, total);
+        binding.count.setText(text);
+        binding.count.setVisibility(shown > 0 ? View.VISIBLE : View.GONE);
     }
 
     @Override
