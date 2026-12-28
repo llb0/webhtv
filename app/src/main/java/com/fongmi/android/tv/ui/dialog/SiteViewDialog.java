@@ -29,6 +29,7 @@ import com.fongmi.android.tv.plugin.hiker.HikerSpider;
 import com.fongmi.android.tv.setting.SiteViewSetting;
 import com.fongmi.android.tv.theme.WebHtvAlertDialogBuilder;
 import com.fongmi.android.tv.utils.Notify;
+import com.fongmi.android.tv.web.WebExtractSpider;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -253,10 +254,15 @@ public final class SiteViewDialog {
         return labels;
     }
 
-    /** 当前源是不是海阔小程序（只有这类源才有「海阔视图」这一档）。 */
+    /**
+     * 当前源是不是海阔小程序（只有这类源才有「海阔视图」这一档）。
+     *
+     * <p>网址站/WebHome 抽取站点即使 api 形态变化也一律不给这一档：它们本来就不是海阔视图渲染的。
+     */
     private static boolean isHikerSite(String siteKey) {
         Site site = VodConfig.get().getSite(siteKey);
-        return site != null && HikerSpider.matches(site.getApi());
+        if (site == null || WebExtractSpider.matches(site.getApi())) return false;
+        return HikerSpider.matches(site.getApi());
     }
 
     private static ListView categoryList(Activity activity, Context themed, String siteKey,

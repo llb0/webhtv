@@ -423,9 +423,10 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         if (following != null) following.setVisible(FollowingSettings.isEnabled());
         MenuItem lab = menu.findItem(R.id.lab);
         if (lab != null) lab.setVisible(LabConfig.get().getNavEntry());
-        // 视图设置按源生效，没有首页源时没有意义；WebHome 整站由站点自己渲染，宿主那套视图设置对它没有作用。
+        // 视图设置按源生效，没有首页源时没有意义；网址站与 WebHome 站点也放开（不再按显隐撤掉），
+        // 但它的效果只落在原生列表上：网页态由站点整页渲染，这一档选了也不会有可见变化。
         MenuItem viewSetting = menu.findItem(R.id.view_setting);
-        if (viewSetting != null) viewSetting.setVisible(getHome() != null && !TextUtils.isEmpty(getHome().getKey()) && !isWebHomeVisible());
+        if (viewSetting != null) viewSetting.setVisible(getHome() != null && !TextUtils.isEmpty(getHome().getKey()));
         syncWebModeButton();
         updateFollowingBadge();
     }
