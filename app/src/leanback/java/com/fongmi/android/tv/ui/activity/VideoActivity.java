@@ -2171,6 +2171,7 @@ private boolean runtimeHasSourceBundle;
     @Override
     @SuppressLint("ClickableViewAccessibility")
     protected void initEvent() {
+        mBinding.webMode.setOnClickListener(v -> openSourcePage());
         initMetadataCommentsView();
         mBinding.keep.setOnClickListener(view -> onKeep());
         mBinding.following.setOnClickListener(view -> onFollowing());
@@ -8468,6 +8469,34 @@ private boolean runtimeHasSourceBundle;
         updateVod(item, false);
     }
 
+    /**
+     * 网址站的原生详情页留一个「回网页看」入口：图标与位置同首页列表左下角的两态浮层。
+     * 原生列表/详情不理想、或者这一部播不了时，从这里回原站页面自己找入口，不必退回首页再切。
+     */
+    private void syncWebModeButton() {
+        if (mBinding == null || mBinding.webMode == null) return;
+        mBinding.webMode.setVisibility(TextUtils.isEmpty(sourcePageUrl()) ? View.GONE : View.VISIBLE);
+    }
+
+    /** 回网页要打开的地址：优先这一部在原站的详情页（XBPQ 的 vod_id 就是它的地址），否则回站点首页。 */
+    private String sourcePageUrl() {
+        Site site = getSite();
+        if (site == null || !com.fongmi.android.tv.web.WebExtractSpider.matches(site.getApi())) return "";
+        String id = mVod == null ? "" : mVod.getId();
+        if (id.startsWith("http://") || id.startsWith("https://")) return id;
+        return site.getHomePage();
+    }
+
+    private void openSourcePage() {
+        String url = sourcePageUrl();
+        if (TextUtils.isEmpty(url)) return;
+        try {
+            startActivity(com.fongmi.android.tv.ui.web.CatWebActivity.browserIntent(this, url, mVod == null ? "" : mVod.getName(), ""));
+        } catch (Throwable e) {
+            SpiderDebug.log("webhome-extract", "open source page failed key=%s err=%s", getKey(), e.toString());
+        }
+    }
+
     private void updateVod(Vod item, boolean partial) {
         if (!partial) {
             mSourceEpisodeSeasonCache.clear();
@@ -8475,6 +8504,7 @@ private boolean runtimeHasSourceBundle;
             if (isSmbSource() && !TextUtils.isEmpty(getName())) item.setName(getName());
             mVod = item;
         }
+        if (!partial) syncWebModeButton();
         boolean id = !partial && !item.getId().isEmpty();
         boolean pic = !item.getPic().isEmpty() && (!partial || !shouldKeepPushArtwork());
         boolean name = !item.getName().isEmpty();

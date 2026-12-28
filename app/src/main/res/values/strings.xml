@@ -3792,6 +3792,7 @@
     <string name="webhome_mode_to_native">Browse as list</string>
     <string name="webhome_mode_to_web">Browse as web page</string>
     <string name="webhome_extract_failed">This page can\'t be turned into a list yet — staying on the web page</string>
+    <string name="webhome_extract_retry">Failed record cleared, retrying</string>
     <string name="web_site_entry">Web site</string>
     <string name="web_site_entry_desc">Add a web site</string>
     <string name="web_site_add_title">New web site</string>

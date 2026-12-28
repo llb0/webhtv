@@ -824,6 +824,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
             mWeb = new HomeWebController(this, webView, this);
             mWeb.setViewport(tvViewport(webChromeMode));
             mBinding.webMode.setOnClickListener(v -> toggleWebMode());
+            mBinding.webMode.setOnLongClickListener(v -> retryWebHomeExtract());
             SpiderDebug.log("startup", "webview create end cost=%sms", System.currentTimeMillis() - App.time());
         } catch (Throwable e) {
             SpiderDebug.log("startup", "webview init failed: %s", e.toString());
@@ -2288,7 +2289,10 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         // 只对网址站（api 就是抽取本身）动手：配置里的其它 WebHome 站点没有抽取链路
         if (home == null || !com.fongmi.android.tv.web.WebExtractSpider.matches(home.getApi())) return;
         if (extracting) return;
-        if (!manual && !WebHomeExtractMode.wantNative(home.getKey())) return;
+        if (!manual && !WebHomeExtractMode.wantNative(home.getKey())) {
+            SpiderDebug.log("webhome-extract", "skip reason=want-native-off key=%s failed=%s view=%s", home.getKey(), String.valueOf(WebHomeExtractMode.failed(home.getKey())), WebHomeExtractMode.lastView(home.getKey()));
+            return;
+        }
         final String key = home.getKey();
         extracting = true;
         new Thread(() -> {
@@ -2310,6 +2314,23 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
                 }
             });
         }, "webhome-extract").start();
+    }
+
+    /**
+     * 长按两态按钮：清掉这个站的「抽不成」记忆后立刻重试一次抽取（网页态才有效）。
+     * 失败记忆在 SharedPreferences 里，清缓存清不到，所以留这个显式的单站重试入口。
+     */
+    private boolean retryWebHomeExtract() {
+        Site home = getHome();
+        if (home == null || !com.fongmi.android.tv.web.WebExtractSpider.matches(home.getApi())) return false;
+        // 列表态长按不做事：吞掉这次长按，免得松手时又被当成普通点击切回网页
+        if (mWeb == null || mBinding.webOverlay.getVisibility() != View.VISIBLE) return true;
+        if (extracting) return true;
+        WebHomeExtractMode.clearFailed(home.getKey());
+        com.github.catvod.crawler.SpiderDebug.log("webhome-extract", "retry key=%s manual=true", home.getKey());
+        Notify.show(R.string.webhome_extract_retry);
+        maybeExtractHome(true);
+        return true;
     }
 
     /** 工具条上的两态按钮：网页→列表（试抽取）、列表→网页（原页恢复）。 */

@@ -28,16 +28,39 @@ public final class WebHomeExtractMode {
         return "webhome_extract_failed_" + (siteKey == null ? "" : siteKey);
     }
 
-    /** 这个站是否该先尝试抽成原生列表。 */
+    private static String viewKey(String siteKey) {
+        return "webhome_extract_view_" + (siteKey == null ? "" : siteKey);
+    }
+
+    /**
+     * 这个站最后停在哪个视图：{@code "web"} / {@code "native"}，空串表示用户还没选过。
+     * 只记「实际停留过」的视图 —— 自动抽成原生算 native，手动切回网页算 web。
+     */
+    public static String lastView(String siteKey) {
+        if (TextUtils.isEmpty(siteKey)) return "";
+        return Prefers.getString(viewKey(siteKey), "");
+    }
+
+    /**
+     * 这个站是否该先尝试抽成原生列表。
+     *
+     * <p>判据顺序：失败记忆 → 最后停留的视图 → 旧 want 键（默认 true）。
+     * 用户手动切回网页后，下次进站就不再自动尝试回列表：有些站的原生列表不理想、
+     * 或者进去播不了又回不到网页，每次进站都被自动拽回原生很折磨。
+     */
     public static boolean wantNative(String siteKey) {
         if (TextUtils.isEmpty(siteKey)) return false;
         if (failed(siteKey)) return false;
+        String view = lastView(siteKey);
+        if (TextUtils.equals(view, "web")) return false;
+        if (TextUtils.equals(view, "native")) return true;
         return Prefers.getBoolean(wantKey(siteKey), true);
     }
 
     public static void setWantNative(String siteKey, boolean value) {
         if (TextUtils.isEmpty(siteKey)) return;
         Prefers.put(wantKey(siteKey), value);
+        Prefers.put(viewKey(siteKey), value ? "native" : "web");
         if (value) setFailed(siteKey, false);
     }
 
@@ -63,10 +86,22 @@ public final class WebHomeExtractMode {
         setFailed(siteKey, true);
     }
 
+    /**
+     * 手动重试抽取：只清掉「抽不成」记忆，不动用户选的两态（want 保持原样）。
+     *
+     * <p>失败记忆的失效条件是「数据源版本变了」，jar 不换就一直作数；清缓存也清不到它
+     * （它在 SharedPreferences 里，不在缓存目录）。所以给用户一个显式的单站重试入口。
+     */
+    public static void clearFailed(String siteKey) {
+        if (TextUtils.isEmpty(siteKey)) return;
+        Prefers.put(failedKey(siteKey), "");
+    }
+
     /** 调试/排查用：清空这个站的两态记忆。 */
     public static void reset(String siteKey) {
         if (TextUtils.isEmpty(siteKey)) return;
         Prefers.put(wantKey(siteKey), true);
+        Prefers.put(viewKey(siteKey), "");
         Prefers.put(failedKey(siteKey), false);
     }
 }

@@ -167,6 +167,7 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         mBinding.filter.setOnLongClickListener(this::onLink);
         mBinding.toolbar.setOnMenuItemClickListener(this::onMenuItemClick);
         mBinding.webMode.setOnClickListener(v -> toggleWebMode());
+        mBinding.webMode.setOnLongClickListener(v -> retryWebHomeExtract());
         mBinding.toolbar.post(this::setSearchLongClick);
         mBinding.appBar.addOnOffsetChangedListener((appBarLayout, verticalOffset) -> {
             int range = appBarLayout.getTotalScrollRange();
@@ -1165,7 +1166,7 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
             return;
         }
         if (!manual && !WebHomeExtractMode.wantNative(home.getKey())) {
-            com.github.catvod.crawler.SpiderDebug.log("webhome-extract", "skip reason=want-native-off key=%s failed=%s", home.getKey(), String.valueOf(WebHomeExtractMode.failed(home.getKey())));
+            com.github.catvod.crawler.SpiderDebug.log("webhome-extract", "skip reason=want-native-off key=%s failed=%s view=%s", home.getKey(), String.valueOf(WebHomeExtractMode.failed(home.getKey())), WebHomeExtractMode.lastView(home.getKey()));
             return;
         }
         final String key = home.getKey();
@@ -1194,6 +1195,25 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
                 }
             });
         }, "webhome-extract").start();
+    }
+
+    /**
+     * 长按两态按钮：先清掉这个站的「抽不成」记忆，再立刻重试一次抽取。
+     *
+     * <p>只清 failed、不动 want —— 用户在网页态长按就是想再试一把；失败的记忆本来会
+     * 让下次进站直接停在网页，清掉后至少这一次是干净的重试。列表态长按没有意义，不处理。
+     */
+    private boolean retryWebHomeExtract() {
+        Site home = getHome();
+        if (home == null || !WebExtractSpider.matches(home.getApi())) return false;
+        // 列表态长按不做事：吞掉这次长按，免得松手时又被当成普通点击切回网页
+        if (!isWebHomeVisible()) return true;
+        if (mExtracting) return true;
+        WebHomeExtractMode.clearFailed(home.getKey());
+        com.github.catvod.crawler.SpiderDebug.log("webhome-extract", "retry key=%s manual=true", home.getKey());
+        Notify.show(R.string.webhome_extract_retry);
+        maybeExtract(true);
+        return true;
     }
 
     /** 工具条上的两态按钮：网页→列表（试抽取）、列表→网页（原页恢复，不重新加载）。 */

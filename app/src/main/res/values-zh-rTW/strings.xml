@@ -3607,6 +3607,7 @@
     <string name="webhome_mode_to_native">切換為列表</string>
     <string name="webhome_mode_to_web">切換為網頁</string>
     <string name="webhome_extract_failed">這一頁暫時抽取不成列表，留在網頁</string>
+    <string name="webhome_extract_retry">已清除失敗記錄，重新抽取</string>
     <string name="web_site_entry">網址站</string>
     <string name="web_site_entry_desc">新增網址站</string>
     <string name="web_site_add_title">新增網址站</string>
