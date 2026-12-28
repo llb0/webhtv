@@ -252,6 +252,19 @@ public class HomeClassicActivity extends BaseActivity implements CustomTitleView
         mBinding.webOverlay.setLayoutParams(params);
     }
 
+    /** 两态浮层跟着顶栏高度走：顶栏可见时压在它下面 8dp，隐藏时回到顶部。 */
+    private void syncWebModeMargin() {
+        if (mBinding == null || mBinding.webMode == null) return;
+        android.view.ViewGroup.LayoutParams params = mBinding.webMode.getLayoutParams();
+        if (!(params instanceof FrameLayout.LayoutParams)) return;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) params;
+        int top = (isToolbarVisible() ? toolbarHeight() : 0)
+                + Math.round(getResources().getDisplayMetrics().density * 8f);
+        if (lp.topMargin == top) return;
+        lp.topMargin = top;
+        mBinding.webMode.setLayoutParams(lp);
+    }
+
     private boolean constrainWebBelowToolbar() {
         return (TV_NORMAL.equals(webChromeMode) || TV_OVERLAY.equals(webChromeMode)) && isToolbarVisible();
     }
