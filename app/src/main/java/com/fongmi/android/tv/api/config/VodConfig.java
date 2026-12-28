@@ -944,9 +944,75 @@ public class VodConfig extends BaseConfig {
         return UrlUtil.convert(url);
     }
 
+    /** 内置 jar 在 assets 里的位置，以及它落到 tvbox/jars 后的相对地址。 */
+    private static final String XBPQ_BUILTIN_ASSET = "jars/XBPQ.jar";
+    private static final String XBPQ_BUILTIN_JAR = "./jars/XBPQ-builtin.jar";
+    /** 600KB 是正常量级；小到这个数以下的多半是下载截断的半个文件。 */
+    private static final long XBPQ_MIN_BYTES = 10 * 1024L;
+
+    /**
+     * 「可用」的 jar：存在、有起码的大小、而且开头确实是 zip（jar 就是 zip，512 字节里能见到 PK）。
+     *
+     * <p>只看 {@code exists()} 不够——上次被截断的半个文件照样存在，parseJar 一加载就整批站点归零。
+     */
+    private static boolean usableJar(File file) {
+        if (file == null || !file.isFile() || file.length() < XBPQ_MIN_BYTES) return false;
+        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(file, "r")) {
+            byte[] head = new byte[512];
+            int read = raf.read(head);
+            for (int i = 0; i + 1 < read; i++) if (head[i] == 'P' && head[i + 1] == 'K') return true;
+        } catch (Throwable e) {
+            return false;
+        }
+        return false;
+    }
+
+    /**
+     * 内置 jar 兜底：把 assets 里那份复制到 tvbox/jars/XBPQ-builtin.jar。
+     *
+     * <p>为什么不用 {@code assets://} 直接加载：jar 走了本地 HTTP 服务这条唯一通路（{@link UrlUtil} 只把
+     * {@code ./}、{@code file://}、{@code assets://} 换成服务地址，而 DexClassLoader 要的是落地文件），
+     * 落在 tvbox/jars 下才和用户自己放的那份走同一条读法。
+     *
+     * <p>只在内容大小与 assets 一致时复用旧文件，升级内置 jar 后不会被旧副本顶住。
+     */
+    private static File builtinJar() {
+        File dir = new File(CLAN_ROOT + "jars");
+        File target = new File(CLAN_ROOT + "jars/XBPQ-builtin.jar");
+        File temp = new File(CLAN_ROOT + "jars/XBPQ-builtin.tmp");
+        try {
+            if (!dir.exists() && !dir.mkdirs()) return null;
+            try (java.io.InputStream in = App.get().getAssets().open(XBPQ_BUILTIN_ASSET);
+                 java.io.OutputStream out = new java.io.FileOutputStream(temp)) {
+                byte[] buffer = new byte[8192];
+                int read;
+                while ((read = in.read(buffer)) > 0) out.write(buffer, 0, read);
+            }
+            if (usableJar(target) && target.length() == temp.length()) {
+                temp.delete();
+                return target;
+            }
+            if (!temp.renameTo(target)) {
+                target.delete();
+                if (!temp.renameTo(target)) return null;
+            }
+            return usableJar(target) ? target : null;
+        } catch (Throwable e) {
+            SpiderDebug.log("config-sites", "pq builtin jar error type=%s msg=%s", e.getClass().getSimpleName(), String.valueOf(e.getMessage()));
+            temp.delete();
+            return null;
+        }
+    }
+
     private static String xbpqJar() {
         File local = new File(CLAN_ROOT + "jars/XBPQ.jar");
-        if (local.exists()) return serveUrl("./jars/XBPQ.jar");
+        if (usableJar(local)) return serveUrl(XBPQ_JAR);
+        // 站点目录里没有可用的 XBPQ.jar：用内置那份，别让 PQ 站点整批归零
+        File builtin = builtinJar();
+        if (usableJar(builtin)) {
+            SpiderDebug.log("config-sites", "pq fallback reason=builtin-jar path=%s", builtin.getAbsolutePath());
+            return serveUrl(XBPQ_BUILTIN_JAR);
+        }
         SpiderDebug.log("config-sites", "pq warn reason=no-local-jar path=%s", local.getAbsolutePath());
         return null;
     }
@@ -1002,14 +1068,15 @@ public class VodConfig extends BaseConfig {
         }
         // jar 地址由调用方解析好传进来（本地文件走本地服务读，直读受分区存储限制）；
         // 万一为空就现算一次，仍然为空说明本地 jar 缺失，逐个文件照建但运行时会失败，留日志。
-        boolean localJar = new File(CLAN_ROOT + "jars/XBPQ.jar").exists();
+        boolean localJar = usableJar(new File(CLAN_ROOT + "jars/XBPQ.jar"));
+        boolean builtinJar = usableJar(new File(CLAN_ROOT + "jars/XBPQ-builtin.jar"));
         String jar = !TextUtils.isEmpty(globalSpider) ? globalSpider : xbpqJar();
         if (TextUtils.isEmpty(jar)) {
             // jar 地址都拿不到（本地 jar 缺失且没有全局 spider）：建出来的站点运行时也一定失败，直接留痕退出。
             SpiderDebug.log("config-sites", "pq skip reason=no-jar files=%s dir=%s", String.valueOf(files.size()), dir.getAbsolutePath());
             return result;
         }
-        SpiderDebug.log("config-sites", "pq scan files=%s dir=%s localJar=%s jar=%s", String.valueOf(files.size()), dir.getAbsolutePath(), String.valueOf(localJar), jar);
+        SpiderDebug.log("config-sites", "pq scan files=%s dir=%s localJar=%s builtinJar=%s jar=%s", String.valueOf(files.size()), dir.getAbsolutePath(), String.valueOf(localJar), String.valueOf(builtinJar), jar);
         BaseLoader.get().parseJar(jar, true);
         for (File file : files) {
             try {
