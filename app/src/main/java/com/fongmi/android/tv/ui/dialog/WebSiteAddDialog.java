@@ -51,8 +51,12 @@ import org.greenrobot.eventbus.ThreadMode;
 public final class WebSiteAddDialog extends DialogFragment {
 
     public interface Callback {
-        /** 新建或改名/改址成功，参数是刷回列表后应当高亮的站点。 */
-        void onSaved(Site site);
+        /**
+         * 新建或改名/改址成功，参数是刷回列表后应当高亮的站点。
+         *
+         * @param created 这一次是新建（不是编辑）：调用方据此决定要不要问「是否跳转到该站点」
+         */
+        void onSaved(Site site, boolean created);
 
         /** 删除成功。 */
         void onDeleted(Site site);
@@ -262,12 +266,15 @@ public final class WebSiteAddDialog extends DialogFragment {
             lastKey = created.getKey();
         }
         String key = isEditing() ? editing.getKey() : lastKey;
+        boolean created = !isEditing();
         // 开关先落盘，再重建站点清单：刷新是从目录读的，顺序反了会把旧开关带进列表。
         WebSiteStore.setFlags(key, adblockSwitch.isChecked(), snifferSwitch.isChecked());
         com.fongmi.android.tv.api.config.VodConfig.refreshWebSites();
-        if (callback != null) callback.onSaved(WebSiteStore.sites().stream()
-                .filter(item -> item.getKey().equals(key)).findFirst().orElse(null));
+        Site saved = WebSiteStore.sites().stream()
+                .filter(item -> item.getKey().equals(key)).findFirst().orElse(null);
+        // 先收掉本表单，再交给调用方：新建后的「是否跳转」不能压在一个正在关的表单上面。
         dismiss();
+        if (callback != null) callback.onSaved(saved, created);
     }
 
     private void onDelete() {

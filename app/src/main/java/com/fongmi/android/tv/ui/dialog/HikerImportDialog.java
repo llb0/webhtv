@@ -13,7 +13,6 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import androidx.appcompat.app.AlertDialog;
 
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.api.config.VodConfig;
@@ -473,27 +472,20 @@ public final class HikerImportDialog {
         }
         final Site target = site;
         SpiderDebug.log(TAG, "askJump ask key=%s name=%s", key, target.getName());
-        AlertDialog dialog = new WebHtvAlertDialogBuilder(activity)
-                .setTitle(R.string.hiker_import_jump_title)
-                .setMessage(String.format(activity.getString(R.string.hiker_import_jump_message), target.getName()))
-                .setPositiveButton(R.string.hiker_import_jump_positive, (d, which) -> {
-                    SpiderDebug.log(TAG, "askJump go key=%s", key);
-                    // setHome 内部会发一次首页刷新，这一次就是导入后的重载
-                    VodConfig.get().setHome(target);
-                    // 页面还停在增强功能里：由调用方把自己带回点播首页
-                    if (callback != null) {
-                        try {
-                            callback.onJumped();
-                        } catch (Throwable e) {
-                            SpiderDebug.log(TAG, "jump back fail msg=%s", e.getMessage());
-                        }
-                    }
-                })
-                .setNegativeButton(R.string.dialog_negative, (d, which) -> refreshHome())
-                .create();
+        SiteJumpDialog.ask(activity, target, R.string.hiker_import_jump_message, () -> {
+            SpiderDebug.log(TAG, "askJump go key=%s", key);
+            // setHome 内部会发一次首页刷新，这一次就是导入后的重载
+            VodConfig.get().setHome(target);
+            // 页面还停在增强功能里：由调用方把自己带回点播首页
+            if (callback != null) {
+                try {
+                    callback.onJumped();
+                } catch (Throwable e) {
+                    SpiderDebug.log(TAG, "jump back fail msg=%s", e.getMessage());
+                }
+            }
+        }, HikerImportDialog::refreshHome);
         // 点外部或系统收回也按「不跳转」处理：站点列表已经重建，总得把首页刷一次
-        dialog.setOnCancelListener(d -> refreshHome());
-        dialog.show();
         return true;
     }
 

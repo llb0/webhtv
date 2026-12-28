@@ -3626,5 +3626,6 @@
     <string name="web_site_save_failed">這個站點沒有儲存成功</string>
     <string name="web_site_push_info">手機開啟 %1$s 填寫名稱和網址，用「|」隔開</string>
     <string name="web_site_saved">已新增網址站</string>
+    <string name="web_site_jump_message">「%1$s」已建好，是否跳轉到該站點？</string>
     <string name="web_site_deleted">已刪除網址站</string>
 </resources>

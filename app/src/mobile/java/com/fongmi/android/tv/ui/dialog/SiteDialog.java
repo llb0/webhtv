@@ -218,8 +218,9 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         Util.hideKeyboard(binding.keyword);
         WebSiteAddDialog.create().show(requireActivity(), new WebSiteAddDialog.Callback() {
             @Override
-            public void onSaved(Site site) {
+            public void onSaved(Site site, boolean created) {
                 reloadSites(site);
+                if (created) askJump(site);
             }
 
             @Override
@@ -235,7 +236,7 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         Util.hideKeyboard(binding.keyword);
         WebSiteAddDialog.create().editing(item).show(requireActivity(), new WebSiteAddDialog.Callback() {
             @Override
-            public void onSaved(Site site) {
+            public void onSaved(Site site, boolean created) {
                 reloadSites(site);
             }
 
@@ -243,6 +244,23 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
             public void onDeleted(Site site) {
                 reloadSites(null);
             }
+        });
+    }
+
+    /**
+     * 新建网址站之后问一句要不要直接进站：弹窗与文案复用海阔小程序导入后的那一个，
+     * 选「跳转」就等同在面板里点中这个站点，面板收掉、首页换成它。
+     */
+    private void askJump(Site site) {
+        if (site == null || !isAdded() || binding == null) return;
+        // 时序：reloadSites 刚把面板换成刷过的清单，等这一轮布局落下去再问；
+        // 否则弹窗时列表还是旧的，点「跳转」是对着旧清单切站（海阔小程序踩过这个坑）。
+        binding.recycler.post(() -> {
+            if (!isAdded() || binding == null) return;
+            SiteJumpDialog.ask(requireActivity(), site, R.string.web_site_jump_message, () -> {
+                if (listener != null) listener.setSite(site);
+                if (isAdded()) dismiss();
+            }, null);
         });
     }
 

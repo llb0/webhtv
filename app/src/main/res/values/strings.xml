@@ -3811,5 +3811,6 @@
     <string name="web_site_save_failed">Failed to save this site</string>
     <string name="web_site_push_info">Open %1$s on your phone to type the name and URL, separated by “|”</string>
     <string name="web_site_saved">Web site added</string>
+    <string name="web_site_jump_message">\"%1$s\" is added. Jump to this site now?</string>
     <string name="web_site_deleted">Web site deleted</string>
 </resources>

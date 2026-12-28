@@ -443,14 +443,32 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         if (item != null) dialog.editing(item);
         dialog.show(activity, new WebSiteAddDialog.Callback() {
             @Override
-            public void onSaved(Site site) {
+            public void onSaved(Site site, boolean isNew) {
                 reloadSites(site);
+                if (isNew) askJump(activity, site);
             }
 
             @Override
             public void onDeleted(Site site) {
                 reloadSites(null);
             }
+        });
+    }
+
+    /**
+     * 新建网址站之后问一句要不要直接进站：弹窗与文案复用海阔小程序导入后的那一个，
+     * 选「跳转」就等同在面板里点中这个站点，面板收掉、首页换成它。
+     */
+    private void askJump(android.app.Activity activity, Site site) {
+        if (activity == null || site == null || binding == null) return;
+        // 时序：reloadSites 刚重建了 adapter 与清单，等列表落位后再问；
+        // 否则弹窗时列表还是旧的，点「跳转」是对着旧清单切站（海阔小程序踩过这个坑）。
+        binding.recycler.post(() -> {
+            if (binding == null || activity.isFinishing() || activity.isDestroyed()) return;
+            SiteJumpDialog.ask(activity, site, R.string.web_site_jump_message, () -> {
+                if (listener != null) listener.setSite(site);
+                dismissAllowingStateLoss();
+            }, null);
         });
     }
 

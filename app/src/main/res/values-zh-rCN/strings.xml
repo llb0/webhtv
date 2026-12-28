@@ -3786,5 +3786,6 @@
     <string name="web_site_save_failed">这个站点没保存成功</string>
     <string name="web_site_push_info">手机打开 %1$s 填写名称和网址，用“|”隔开</string>
     <string name="web_site_saved">已新增网址站</string>
+    <string name="web_site_jump_message">「%1$s」已建好，是否跳转到该站点？</string>
     <string name="web_site_deleted">已删除网址站</string>
 </resources>
