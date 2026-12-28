@@ -597,13 +597,18 @@ public class WebExtractSpider extends Spider {
             String link = item.optString("link");
             String title = item.optString("title");
             if (TextUtils.isEmpty(link) || TextUtils.isEmpty(title)) continue;
-            JSONObject vod = new JSONObject();
-            vod.put("vod_id", link);
-            vod.put("vod_name", title);
-            vod.put("vod_pic", item.optString("pic"));
-            vod.put("vod_remarks", item.optString("tag"));
-            vod.put("type_name", "");
-            list.put(vod);
+            // org.json 的 put 会抛受检的 JSONException：单条坏掉只丢这一条，不能连累整页。
+            try {
+                JSONObject vod = new JSONObject();
+                vod.put("vod_id", link);
+                vod.put("vod_name", title);
+                vod.put("vod_pic", item.optString("pic"));
+                vod.put("vod_remarks", item.optString("tag"));
+                vod.put("type_name", "");
+                list.put(vod);
+            } catch (Throwable e) {
+                SpiderDebug.log(TAG, "list item bad: %s", e.getMessage());
+            }
         }
         return list;
     }

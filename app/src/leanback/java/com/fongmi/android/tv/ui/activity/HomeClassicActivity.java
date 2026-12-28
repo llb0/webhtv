@@ -87,6 +87,8 @@ import com.fongmi.android.tv.web.HomeWebController;
 import com.fongmi.android.tv.web.WebHomeChrome;
 import com.fongmi.android.tv.web.WebHomeExtractMode;
 import com.fongmi.android.tv.web.WebHomeExtractSession;
+import com.fongmi.android.tv.web.WebExtractSpider;
+import com.fongmi.android.tv.web.WebSiteStore;
 import com.fongmi.android.tv.web.WebHomeChromeOptions;
 import com.github.catvod.utils.Prefers;
 import com.fongmi.android.tv.web.WebHomeViewport;
@@ -1132,6 +1134,15 @@ public class HomeClassicActivity extends BaseActivity implements CustomTitleView
      * <p>以前这里单独拼「本地SMB」「多仓」两个固定项，现在它们已并入首页按钮目录（id 10、11），
      * 由同一份配置决定显示与顺序，菜单与按钮行不会再各说各话。
      */
+
+    /** 视图设置能不能改：普通站点一直能改；WebHome 站点只对网址站放开（其余整站由网页渲染，没有海报形态可调）。 */
+    private boolean canEditViewSetting() {
+        Site home = getHome();
+        if (home == null || TextUtils.isEmpty(home.getKey())) return false;
+        if (!WebExtractSpider.matches(home.getApi())) return true;
+        return WebSiteStore.isWebKey(home.getKey());
+    }
+
     private void showHomeMenu() {
         String[] buttons = com.fongmi.android.tv.bean.HomeButton.labels();
         boolean hasRecommend = mHomeResult != null && !mHomeResult.getList().isEmpty();
@@ -1139,16 +1150,18 @@ public class HomeClassicActivity extends BaseActivity implements CustomTitleView
         List<String> items = new ArrayList<>();
         items.add(ResUtil.getString(R.string.home_switch));
         // 「视图设置」排在「设置」按钮前；本源的按钮配置里没有设置项时补在按钮区末尾。
+        // 只对能改的源插入：WebHome 站点整站由网页渲染（除网址站），没有海报形态可调。
+        boolean showViewSetting = canEditViewSetting();
         String settingLabel = ResUtil.getString(R.string.home_setting);
         mMenuViewSettingIndex = -1;
         for (String button : buttons) {
-            if (mMenuViewSettingIndex < 0 && settingLabel.equals(button)) {
+            if (showViewSetting && mMenuViewSettingIndex < 0 && settingLabel.equals(button)) {
                 mMenuViewSettingIndex = items.size();
                 items.add(ResUtil.getString(R.string.site_view));
             }
             items.add(button);
         }
-        if (mMenuViewSettingIndex < 0) {
+        if (showViewSetting && mMenuViewSettingIndex < 0) {
             mMenuViewSettingIndex = items.size();
             items.add(ResUtil.getString(R.string.site_view));
         }

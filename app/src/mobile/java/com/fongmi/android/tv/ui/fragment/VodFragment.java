@@ -83,6 +83,7 @@ import com.fongmi.android.tv.web.WebHomeExtractMode;
 import com.fongmi.android.tv.web.WebHomeExtractSession;
 import com.fongmi.android.tv.web.WebExtractSpider;
 import com.fongmi.android.tv.web.WebHomeViewport;
+import com.fongmi.android.tv.web.WebSiteStore;
 import com.google.android.material.badge.BadgeDrawable;
 import com.google.android.material.badge.BadgeUtils;
 import com.google.gson.JsonObject;
@@ -423,10 +424,11 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         if (following != null) following.setVisible(FollowingSettings.isEnabled());
         MenuItem lab = menu.findItem(R.id.lab);
         if (lab != null) lab.setVisible(LabConfig.get().getNavEntry());
-        // 视图设置按源生效，没有首页源时没有意义；网址站与 WebHome 站点也放开（不再按显隐撤掉），
-        // 但它的效果只落在原生列表上：网页态由站点整页渲染，这一档选了也不会有可见变化。
+        // 视图设置按源生效，没有首页源时没有意义。WebHome 站点整站由网页渲染、用户改不了海报形态，
+        // 原先一律不显示；只对「网址站」（用户自建、可能抽成原生列表的那类）放开，且它的效果只落在
+        // 原生列表上——网页态由站点整页渲染，这一档选了也不会有可见变化。
         MenuItem viewSetting = menu.findItem(R.id.view_setting);
-        if (viewSetting != null) viewSetting.setVisible(getHome() != null && !TextUtils.isEmpty(getHome().getKey()));
+        if (viewSetting != null) viewSetting.setVisible(canEditViewSetting());
         syncWebModeButton();
         updateFollowingBadge();
     }
@@ -616,6 +618,13 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     }
 
     /** WebHome 占着列表区域时的判据（海阔视图另有自己的判据）。 */
+    /** 视图设置能不能改：普通站点一直能改；WebHome 站点只对网址站放开（其余由网页整页渲染，没有海报形态可调）。 */
+    private boolean canEditViewSetting() {
+        if (getHome() == null || TextUtils.isEmpty(getHome().getKey())) return false;
+        if (!WebExtractSpider.matches(getHome().getApi())) return true;
+        return WebSiteStore.isWebKey(getHome().getKey());
+    }
+
     private boolean isWebHomeVisible() {
         return mWeb != null && mWeb.isVisible();
     }

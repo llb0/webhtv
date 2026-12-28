@@ -830,9 +830,10 @@ public final class WebHomeVodContract {
 
     private static JsonArray items(Site site, List<Vod> values, Style defaultStyle, MappingBudget budget) {
         JsonArray array = new JsonArray();
-        // 网页态不套用「视图设置」：那一档只对原生列表生效。网页由站点整页渲染，宿主按源设的海报比例
-        // 在这里没有意义；以前在这个契约里套用了，表现为「网页态也能改海报比例」，与「只对原生列表」冲突。
-        float siteRatio = 0f;
+        // 网址站在网页态不套用「视图设置」：那一档只对它的原生列表生效（网页由站点整页渲染，
+        // 宿主按源设的海报比例在这里没有意义，套上去只会让网页态也跟着变形）。其它站点保持原样。
+        float siteRatio = WebSiteStore.isWebKey(site == null ? null : site.getKey())
+                ? 0f : SiteViewSetting.getRatio(site == null ? "" : site.getKey());
         for (int index = 0; index < values.size() && index < MAX_REMOTE_ITEMS
                 && array.size() < MAX_REMOTE_ITEMS; index++) {
             Vod value = values.get(index);
