@@ -79,6 +79,9 @@ import com.fongmi.android.tv.utils.ConfigDownload;
 import com.fongmi.android.tv.utils.ResUtil;
 import com.fongmi.android.tv.web.HomeWebController;
 import com.fongmi.android.tv.web.WebHomeChrome;
+import com.fongmi.android.tv.web.WebHomeExtractMode;
+import com.fongmi.android.tv.web.WebHomeExtractSession;
+import com.fongmi.android.tv.web.WebExtractSpider;
 import com.fongmi.android.tv.web.WebHomeViewport;
 import com.google.android.material.badge.BadgeDrawable;
 import com.google.android.material.badge.BadgeUtils;
@@ -105,6 +108,8 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     /** 海阔视图的铺底色是否已生效；只在「铺过」时才去复位，免得把 WebHome 站点自己的 scrim 洗掉。 */
     private boolean mHikerBackdropApplied;
     private Device pendingApkDevice;
+    /** 网页抽取正在进行：一次只跑一份，免得切站/重进时叠出多个预算。 */
+    private boolean mExtracting;
     /** 海阔视图这一次进页面已经拉起过没有：避免 loadHome 被反复触发时叠出多个页面。 */
     /** 海阔视图内嵌面板：海阔源直接在列表区域渲染，不套宿主的顶栏与工具条。 */
     private HikerViewPanel mHiker;
@@ -160,6 +165,7 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         mBinding.filter.setOnClickListener(this::onFilter);
         mBinding.filter.setOnLongClickListener(this::onLink);
         mBinding.toolbar.setOnMenuItemClickListener(this::onMenuItemClick);
+        mBinding.webMode.setOnClickListener(v -> toggleWebMode());
         mBinding.toolbar.post(this::setSearchLongClick);
         mBinding.appBar.addOnOffsetChangedListener((appBarLayout, verticalOffset) -> {
             int range = appBarLayout.getTotalScrollRange();
@@ -420,6 +426,7 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         // 视图设置按源生效，没有首页源时没有意义；WebHome 整站由站点自己渲染，宿主那套视图设置对它没有作用。
         MenuItem viewSetting = menu.findItem(R.id.view_setting);
         if (viewSetting != null) viewSetting.setVisible(getHome() != null && !TextUtils.isEmpty(getHome().getKey()) && !isWebHomeVisible());
+        syncWebModeButton();
         updateFollowingBadge();
     }
 
@@ -543,6 +550,8 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
             clearPagerTypes();
             hideProgress();
             hideNativeContent();
+            // 页面已经在手里（没有重新加载，也就不会有 onWebReady）：这里补一次抽取判断
+            if (mWeb.isReady()) maybeExtract(false);
         } else {
             showNativeContent();
             homeContent();
@@ -1097,6 +1106,99 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         applyWebHomeBackdrop(true);
         // 菜单跟着 WebHome 显隐走：视图设置由站点自己管，这里要把它从工具条上撤掉。
         updateToolbarMenu();
+        // 页面就绪后试一次抽取：能抽成原生列表就切过去，抽不成留在网页（先网页、后列表）。
+        maybeExtract(false);
+    }
+
+    /**
+     * 右上角那个浮层按钮：只在网址站上出现，图标按当前是网页还是列表两态。
+     *
+     * <p>它和筛选漏斗一样是列表区域上的浮层，不占顶栏标题的位置；网页态下也浮在网页之上，
+     * 因为 WebView 在布局里排在浮层之前，浮层天然画在它上面。
+     */
+    private void syncWebModeButton() {
+        if (mBinding == null || mBinding.webMode == null) return;
+        Site home = getHome();
+        boolean show = home != null && WebExtractSpider.matches(home.getApi());
+        mBinding.webMode.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (!show) return;
+        boolean web = isWebHomeVisible();
+        mBinding.webMode.setImageResource(web ? R.drawable.ic_web_mode_list : R.drawable.ic_web_mode_web);
+        mBinding.webMode.setContentDescription(getString(
+                web ? R.string.webhome_mode_to_native : R.string.webhome_mode_to_web));
+    }
+
+    /**
+     * 网址站「网页 → 原生列表」提升：在同一个 WebView 上读页面结构，抽成就换原生列表。
+     *
+     * <p>三个不变量：
+     * <ol>
+     *   <li>WebView 不重建、不 reload —— 只显示/隐藏，回退时页面还停在原处（切换不回首页）；</li>
+     *   <li>抽取跑在后台线程，10 秒预算用尽就按当前结果收工，主线程不陪着等；</li>
+     *   <li>失败一律静默留在网页，同时把这个站记成「抽不成」，下次进站不再白等一遍。</li>
+     * </ol>
+     */
+    private void maybeExtract(boolean manual) {
+        Site home = getHome();
+        // 只对网址站（api 就是抽取本身）动手：配置里带的其它 WebHome 站点没有抽取链路，
+        // 抽成了也拿不到原生数据，切过去只会是一个空列表。
+        if (home == null || !WebExtractSpider.matches(home.getApi())) return;
+        if (!WebHomeExtractSession.available()) return;
+        if (mExtracting) return;
+        if (!manual && !WebHomeExtractMode.wantNative(home.getKey())) return;
+        final String key = home.getKey();
+        mExtracting = true;
+        // 抽取是阻塞等待主线程 WebView 的，必须开在真正的后台线程上（App.post 是主线程，会自锁）
+        new Thread(() -> {
+            String json = WebHomeExtractSession.request("list", "");
+            boolean usable = WebHomeExtractSession.usable(json);
+            App.post(() -> {
+                mExtracting = false;
+                if (!isAdded() || getHome() == null || !TextUtils.equals(key, getHome().getKey())) return;
+                if (usable) {
+                    WebHomeExtractMode.markUsable(key);
+                    WebHomeExtractMode.setWantNative(key, true);
+                    // 网页留在原处只是隐藏：用户按切换按钮回来时还是这一页
+                    if (mWeb != null) mWeb.hide();
+                    applyWebHomeBackdrop(false);
+                    showNativeContent();
+                    homeContent();
+                    updateToolbarMenu();
+                } else {
+                    WebHomeExtractMode.markFailed(key);
+                    if (manual) Notify.show(R.string.webhome_extract_failed);
+                }
+            });
+        }, "webhome-extract").start();
+    }
+
+    /** 工具条上的两态按钮：网页→列表（试抽取）、列表→网页（原页恢复，不重新加载）。 */
+    private void toggleWebMode() {
+        Site home = getHome();
+        if (home == null || !WebExtractSpider.matches(home.getApi())) return;
+        if (isWebHomeVisible()) {
+            maybeExtract(true);
+            return;
+        }
+        WebHomeExtractMode.setWantNative(home.getKey(), false);
+        if (mWeb == null) return;
+        hideNativeContent();
+        if (!TextUtils.isEmpty(mWeb.getCurrentUrl())) {
+            mWeb.show();
+            applyWebHomeBackdrop(true);
+            requestNormalChrome();
+            setTitle();
+            updateToolbarMenu();
+            return;
+        }
+        if (mWeb.load(home)) {
+            applyWebHomeBackdrop(true);
+            hideNativeContent();
+            updateToolbarMenu();
+        } else {
+            showNativeContent();
+            homeContent();
+        }
     }
 
     @Override

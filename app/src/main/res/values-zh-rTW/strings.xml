@@ -110,6 +110,7 @@
     <string name="play_ready">準備播放：<xliff:g name="name">%s</xliff:g></string>
     <string name="play_switch_flag">正在切換線路至「<xliff:g name="name">%s</xliff:g>」</string>
     <string name="play_switch_site">正在切換站源至「<xliff:g name="name">%s</xliff:g>」</string>
+    <string name="play_quality_downgrade">這一檔解不開，已降到「<xliff:g name="name">%s</xliff:g>」</string>
     <string name="play_switch_parse">正在切换解析至「<xliff:g name="name">%s</xliff:g>」</string>
     <string name="play_night_mode">夜間護眼</string>
     <string name="night_mode_off">護眼關閉</string>
@@ -3602,6 +3603,10 @@
 <string name="hiker_clipboard_import">匯入</string>
 
     <!-- 網址站：選擇站點介面裡使用者自建的、整站交給 WebHome 載入的站點 -->
+    <!-- 網址站兩態切換（繁體） -->
+    <string name="webhome_mode_to_native">切換為列表</string>
+    <string name="webhome_mode_to_web">切換為網頁</string>
+    <string name="webhome_extract_failed">這一頁暫時抽取不成列表，留在網頁</string>
     <string name="web_site_entry">網址站</string>
     <string name="web_site_entry_desc">新增網址站</string>
     <string name="web_site_add_title">新增網址站</string>

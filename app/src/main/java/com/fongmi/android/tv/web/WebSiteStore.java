@@ -221,6 +221,9 @@ public final class WebSiteStore {
         Site site = Site.get(key, displayName(name));
         site.setType(3);
         site.setHomePage(url);
+        // 同时记下抽取 api：网页与原生列表是同一个站点的两种呈现，进站先看网页，
+        // 抽成就切原生列表（宿主侧 promote），抽不成留在网页 —— api 只是让 homeContent 有路可走。
+        site.setApi(WebExtractSpider.apiOf(url));
         return site;
     }
 

@@ -30,6 +30,8 @@ public class BaseLoader {
     private volatile OwnerSet owners;
     private final java.util.concurrent.ConcurrentHashMap<String, Spider> catSpiders;
     private final java.util.concurrent.ConcurrentHashMap<String, Spider> hikerSpiders = new java.util.concurrent.ConcurrentHashMap<>();
+    /** 网址站/WebHome 站点的网页抽取 spider：进程内一个实例就够了，它只是在 WebView 上读数。 */
+    private final java.util.concurrent.ConcurrentHashMap<String, Spider> extractSpiders = new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.List<java.util.Set<String>> retiringKeys;
     private final java.util.ArrayDeque<Runnable> pendingClears;
     private boolean clearRunning;
@@ -105,6 +107,7 @@ public class BaseLoader {
         }
         catSpiders.clear();
         hikerSpiders.clear();
+        extractSpiders.clear();
         if (dispatchNow) Task.execute(future);
         return future;
     }
@@ -204,6 +207,10 @@ public class BaseLoader {
                     SpiderDebug.log("HikerSpider", "hiker spider init failed: key=%s api=%s", key, api);
                     SpiderDebug.log("HikerSpider", error);
                 });
+        // 网址站 / WebHome 站点：api 是 webhome://extract[?url=…]，由页面抽取还原成原生列表。
+        // 它不需要 init：会话（WebView）由 HomeWebController 在进站时挂上，抽不到就由宿主回退网页。
+        if (com.fongmi.android.tv.web.WebExtractSpider.matches(api))
+            return extractSpiders.computeIfAbsent(slot, k -> new com.fongmi.android.tv.web.WebExtractSpider(key, api));
         OwnerSet current = owners;
         if (isPy(api)) return current.py().getSpider(namespace, key, api, ext);
         else if (isJs(api)) return current.js().getSpider(namespace, key, api, ext, jar);

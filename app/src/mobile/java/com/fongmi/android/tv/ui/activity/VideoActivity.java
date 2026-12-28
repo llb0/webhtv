@@ -128,6 +128,7 @@ import com.fongmi.android.tv.player.PlaybackExperimentPolicy;
 import com.fongmi.android.tv.player.PlaybackResourceClassifier;
 import com.fongmi.android.tv.player.PlayerHelper;
 import com.fongmi.android.tv.player.PlayerManager;
+import com.fongmi.android.tv.player.QualityLineFallback;
 import com.fongmi.android.tv.player.TrickplayStore;
 import com.fongmi.android.tv.player.engine.PlayerEngine;
 import com.fongmi.android.tv.player.engine.PlaySpec;
@@ -684,6 +685,8 @@ private int mAudioBackgroundRandomNonce;
     private boolean mEpisodeGridMode = Setting.getTmdbEpisodeGridMode();
     private int playerKernelSwitchRequestId;
     private int decodeSwitchRequestId;
+    /** 本次起播已经因为「音质档解不开」降了几档，见 {@link QualityLineFallback}。 */
+    private int qualityDowngradeSteps;
     private int mPendingPlayerKernel = PlayerSetting.NONE;
     private boolean decodeSwitchRefreshing;
     private int deferredFullscreenOrientation = Configuration.ORIENTATION_UNDEFINED;
@@ -1642,7 +1645,16 @@ private final Task.Scope mPersonalRecommendationTasks = new Task.Scope(Task.reco
         syncHistory();
     }
 
+    /**
+     * 起播该停在哪条线路。历史/偏好定位出线路之后，再按这个站记住的最高可用音质档压一次：
+     * 无损被封装的站不再每次都先撞一遍解不开的档（见 {@link QualityLineFallback#applyCap}）。
+     * 压档只认「同名同集数」的档位线路，定位不到就照旧用解析出的线路。
+     */
     private Flag resolveHistoryPlaybackFlag(List<Flag> flags) {
+        return QualityLineFallback.applyCap(getKey(), flags, resolveHistoryPlaybackFlagRaw(flags));
+    }
+
+    private Flag resolveHistoryPlaybackFlagRaw(List<Flag> flags) {
         if (flags == null || flags.isEmpty()) return null;
         String flagKey = mHistory == null ? "" : mHistory.getSourceBindingKey();
         String flagName = mHistory == null ? "" : mHistory.getVodFlag();
@@ -4178,6 +4190,9 @@ private void setupSeekPreview() {
 
     private String prepareVodEpisodeUi(Flag flag, Episode episode) {
         invalidateAutoDanmaku();
+        // 每一次新的起播都从「还没降过档」开始计数：降档次数只约束同一首歌的连续失败，
+        // 不能跟着上一首的失败一路背下去，否则换一首后连一次降档机会都不给。
+        qualityDowngradeSteps = 0;
         mPendingPlayerResult = null;
         publishPluginEpisodeContext(episode);
         mBinding.control.title.setText(getPlaybackControlTitle(episode));
@@ -5097,6 +5112,11 @@ private void setupSeekPreview() {
         invalidateShortDramaQueue("line-switch");
         int position = mFlagAdapter.indexOf(item);
         Flag resolved = mFlagAdapter.get(position < 0 ? 0 : position);
+        // 用户亲手点了音质档：以用户为准，清掉「这个站降到某档」的自动记忆；
+        // 下一次真的解不开时，错误路径会重新记住当时能播的那一档。
+        if (!mProgrammaticFlagSwitch && QualityLineFallback.rank(resolved.getFlag()) > 0) {
+            QualityLineFallback.clearCap(getKey());
+        }
         boolean initialBinding = mEpisodeAdapter == null || mEpisodeAdapter.isEmpty();
         if (resolved.isSelected() && isPlaybackFlag(resolved) && !initialBinding && !hadPlayId) return;
         Flag previous = getFlag();
@@ -10200,6 +10220,8 @@ private void setupSeekPreview() {
 
     @Override
     protected void onError(String msg) {
+        // 失败地址要在清场之前取：reset() 之后 spec 就没了，无法再判断这次失败的是不是音频文件。
+        String failedUrl = player() == null ? "" : Objects.toString(player().getUrl(), "");
         if (NovelRouter.isPictureTextError(msg)) {
             // 图文帖：跟小说同形态——只在小窗预览里显示站点给的那句说明，点小窗/集标题才进全屏阅读器。
             // 绝不在这里直接开阅读器：阅读器一返回，播放器又会拿到同一个结果、报同一个错，
@@ -10226,8 +10248,60 @@ private void setupSeekPreview() {
         // Keep the remembered kernel, but recreate its engine so the next line cannot
         // inherit a decoder/Surface failure that audio-only playback can survive.
         applyHistoryPlayerKernel(true);
+        // 音质档解不开（无损给的是酷我加密封装 .mflac）不是线路/内核问题：换引擎、重试都救不回来，
+        // 只能降到下一档音质重播同一首。这里在错误页出来之前就接管，其余错误照旧走 showError→换源。
+        if (tryQualityDowngrade(failedUrl, msg)) return;
         showError(msg);
         startFlow();
+    }
+
+    /**
+     * 音质档解不开 → 降到下一档、重播同一首。
+     *
+     * <p>判据只用两个结构信号：<b>失败地址是音频文件</b>（{@link AudioUtil#isAudioUrl}，覆盖 .mflac/.flac/.mp3…）
+     * 且<b>错误是「媒体解析失败」</b>（{@code error_play_stage_media}，即 mpv {@code unknown_format(-17)}／
+     * Exo 容器不支持那一档）。这两条同时成立说明取址没问题、是封装本身解不开——日志里
+     * 206 + Content-Length 正常、位置恒 0、时长未知，正是这个形态；
+     * 而档位线路本来就是同一首歌的不同封装，降一档就是换一个能解的封装。
+     *
+     * <p>只碰音质档位线路：{@link QualityLineFallback#lower} 对非音质线路名返回 null，
+     * 所以影视的多线路、字幕线路、解析线路都不受影响。
+     *
+     * <p>降档后会按站点记住这次能播的最高档（{@link QualityLineFallback#capTo}），
+     * 下次进这个站的音乐直接按该档起播，不再每次都先撞一遍解不开的无损。
+     */
+    private boolean tryQualityDowngrade(String failedUrl, String msg) {
+        if (qualityDowngradeSteps >= QualityLineFallback.MAX_STEPS) return false;
+        if (mFlagAdapter == null || mFlagAdapter.isEmpty() || mEpisodeAdapter == null) return false;
+        if (!TextUtils.equals(msg, getString(R.string.error_play_stage_media))) return false;
+        if (!AudioUtil.isAudioUrl(failedUrl)) return false;
+        Flag current = getFlag();
+        if (current == null) return false;
+        Flag target = QualityLineFallback.lower(mFlagAdapter.getItems(), current.getFlag());
+        if (target == null) return false;
+        // 换档后要播的必须是同一首歌：按歌名在目标档位线路里核对，核对不到就放弃降档（宁可报错也不串歌）。
+        Episode playing = getEpisode();
+        Episode song = QualityLineFallback.locate(current, playing, target);
+        if (song == null) {
+            SpiderDebug.log("playback-action", "quality downgrade skip site=%s from=%s to=%s song=%s reason=name-not-found",
+                    getKey(), current.getFlag(), target.getFlag(), playing == null ? "" : playing.getName());
+            return false;
+        }
+        qualityDowngradeSteps++;
+        QualityLineFallback.capTo(getKey(), QualityLineFallback.rank(target.getFlag()));
+        Notify.show(getString(R.string.play_quality_downgrade, target.getFlag()));
+        selectFlag(target);
+        mFlagAdapter.toggle(song);
+        setEpisodeAdapter(target.getEpisodes());
+        scrollEpisodeToSelected();
+        // 核对结果：选中的是不是刚定位的那首（同歌名）。选错就当场能看出来，不必等用户听到串歌。
+        Episode picked = getEpisode();
+        SpiderDebug.log("playback-action", "quality downgrade site=%s from=%s to=%s step=%d song=%s picked=%s same=%b url=%s",
+                getKey(), current.getFlag(), target.getFlag(), qualityDowngradeSteps,
+                song.getName(), picked == null ? "" : picked.getName(),
+                picked != null && TextUtils.equals(song.getName(), picked.getName()), failedUrl);
+        onRefresh();
+        return true;
     }
 
     @Override

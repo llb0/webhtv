@@ -133,10 +133,29 @@
         android:layout_height="match_parent"
         android:visibility="gone" />
 
+    <!--
+        网址站两态切换：浮在列表区域右上角，与筛选漏斗同一种浮层，不占顶栏标题的位置。
+        网页态显示「列表」、列表态显示「地球」，只在网址站上出现。
+    -->
+    <com.google.android.material.floatingactionbutton.FloatingActionButton
+        android:id="@+id/webMode"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:alpha="0.72"
+        android:layout_margin="12dp"
+        android:visibility="gone"
+        app:backgroundTint="?attr/colorSecondaryContainer"
+        app:fabSize="mini"
+        app:layout_anchor="@id/pager"
+        app:layout_anchorGravity="end|top"
+        app:srcCompat="@drawable/ic_web_mode_list"
+        app:tint="?attr/colorOnSecondaryContainer" />
+
     <com.google.android.material.floatingactionbutton.FloatingActionButton
         android:id="@+id/filter"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
+        android:alpha="0.72"
         android:layout_margin="16dp"
         android:visibility="gone"
         app:backgroundTint="?attr/colorSecondaryContainer"
@@ -151,6 +170,7 @@
         android:id="@+id/link"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
+        android:alpha="0.72"
         android:layout_margin="16dp"
         app:backgroundTint="?attr/colorSecondaryContainer"
         app:layout_anchor="@id/pager"
@@ -164,6 +184,7 @@
         android:id="@+id/top"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
+        android:alpha="0.72"
         android:layout_margin="16dp"
         android:tag="top"
         android:visibility="invisible"

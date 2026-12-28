@@ -554,6 +554,8 @@ public class HomeWebController {
         if (site == null || resolved == null) return false;
         // 广告拦截/扩展注入/原生嗅探都按「这个站自己的脚本开关」判定，先登记当前站点。
         WebSiteStore.setActive(site);
+        // 网页抽取的会话就挂在这个实例上：抽取在后台 WebView 里读同一张页面，切换不回首页。
+        WebHomeExtractSession.attach(this);
         if (resolved.isManifest()) return loadManifestPage(site, resolved, WebThemePage.HOME, WebThemeRoute.EMPTY, force);
         manifestActivation = null;
         manifestRollbackInProgress = false;
@@ -1351,6 +1353,7 @@ public class HomeWebController {
         if (destroyed) return;
         destroyed = true;
         WebSiteStore.setActive(null);
+        WebHomeExtractSession.detach(this);
         bridgeReady = false;
         sdkReady = false;
         manifestLoadToken++;

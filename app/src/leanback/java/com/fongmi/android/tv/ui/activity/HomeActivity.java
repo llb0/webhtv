@@ -100,6 +100,8 @@ import com.fongmi.android.tv.utils.UrlUtil;
 import com.fongmi.android.tv.utils.Util;
 import com.fongmi.android.tv.web.HomeWebController;
 import com.fongmi.android.tv.web.WebHomeChrome;
+import com.fongmi.android.tv.web.WebHomeExtractMode;
+import com.fongmi.android.tv.web.WebHomeExtractSession;
 import com.fongmi.android.tv.web.WebHomeChromeOptions;
 import com.fongmi.android.tv.web.WebHomeTarget;
 
@@ -156,6 +158,8 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     private String webChromeMode = TV_NORMAL;
     private boolean webToolbarVisible = true;
     private boolean toolbarRequestedVisible = true;
+    /** 网页抽取进行中：一次只跑一份，避免切站/重进叠出多个预算。 */
+    private boolean extracting;
     private boolean loadingHomeCategory;
     /**
      * 上一次自动推进海阔视图的源 key。
@@ -347,6 +351,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         mBinding.toolbar.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             syncNativeContentInset();
             syncWebOverlayLayout();
+            syncWebModeMargin();
         });
         mBinding.typeRecycler.setOnFocusChangeListener((view, hasFocus) -> {
             if (!hasFocus) {
@@ -818,6 +823,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
             }
             mWeb = new HomeWebController(this, webView, this);
             mWeb.setViewport(tvViewport(webChromeMode));
+            mBinding.webMode.setOnClickListener(v -> toggleWebMode());
             SpiderDebug.log("startup", "webview create end cost=%sms", System.currentTimeMillis() - App.time());
         } catch (Throwable e) {
             SpiderDebug.log("startup", "webview init failed: %s", e.toString());
@@ -1086,15 +1092,18 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
             if (mWeb.isReady()) {
                 mBinding.progressLayout.showContent();
                 showWebOverlay();
+                maybeExtractHome(false);
             } else {
                 hideWebOverlay();
                 mBinding.progressLayout.showProgress();
             }
             applyWebHomeBackdrop();
+            syncWebModeButton();
             return;
         }
         if (mWeb != null) mWeb.hide();
         hideWebOverlay();
+        syncWebModeButton();
         applyWebHomeBackdrop();
         applyTvChrome(TV_NORMAL);
         mBinding.recycler.setVisibility(View.VISIBLE);
@@ -2254,6 +2263,97 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         mBinding.typeRecycler.setVisibility(View.GONE);
         mBinding.recycler.setVisibility(View.GONE);
         applyWebHomeBackdrop();
+        syncWebModeButton();
+        // 页面就绪后试一次抽取：抽成就切原生网格（getVideo(true)），抽不成留在网页
+        maybeExtractHome(false);
+    }
+
+    /**
+     * 网址站「网页 → 原生列表」：同一个 WebView 读结构，抽成走 {@link #getVideo(boolean) getVideo(true)}。
+     * 页面不重建、不 reload，回退时原页还在，切换不回首页。
+     */
+    private void maybeExtractHome(boolean manual) {
+        Site home = getHome();
+        // 只对网址站（api 就是抽取本身）动手：配置里的其它 WebHome 站点没有抽取链路
+        if (home == null || !com.fongmi.android.tv.web.WebExtractSpider.matches(home.getApi())) return;
+        if (!WebHomeExtractSession.available()) return;
+        if (extracting) return;
+        if (!manual && !WebHomeExtractMode.wantNative(home.getKey())) return;
+        final String key = home.getKey();
+        extracting = true;
+        new Thread(() -> {
+            String json = WebHomeExtractSession.request("list", "");
+            boolean usable = WebHomeExtractSession.usable(json);
+            runOnUiThread(() -> {
+                extracting = false;
+                Site current = getHome();
+                if (current == null || !TextUtils.equals(key, current.getKey())) return;
+                if (usable) {
+                    WebHomeExtractMode.markUsable(key);
+                    WebHomeExtractMode.setWantNative(key, true);
+                    // 页面只隐藏：按切换按钮回来还是这一页
+                    if (mWeb != null) mWeb.hide();
+                    getVideo(true);
+                    syncWebModeButton();
+                } else {
+                    WebHomeExtractMode.markFailed(key);
+                    if (manual) Notify.show(R.string.webhome_extract_failed);
+                }
+            });
+        }, "webhome-extract").start();
+    }
+
+    /** 工具条上的两态按钮：网页→列表（试抽取）、列表→网页（原页恢复）。 */
+    private void toggleWebMode() {
+        Site home = getHome();
+        // 只对网址站（api 就是抽取本身）动手：配置里的其它 WebHome 站点没有抽取链路
+        if (home == null || !com.fongmi.android.tv.web.WebExtractSpider.matches(home.getApi())) return;
+        boolean webShown = mWeb != null && mBinding.webOverlay.getVisibility() == View.VISIBLE;
+        if (webShown) {
+            maybeExtractHome(true);
+            return;
+        }
+        WebHomeExtractMode.setWantNative(home.getKey(), false);
+        if (mWeb != null && !TextUtils.isEmpty(mWeb.getCurrentUrl())) {
+            mWeb.show();
+            showWebOverlay();
+            mBinding.progressLayout.showContent();
+            mBinding.typeRecycler.setVisibility(View.GONE);
+            mBinding.recycler.setVisibility(View.GONE);
+            applyWebHomeBackdrop();
+            setTitle();
+            syncWebModeButton();
+            return;
+        }
+        getVideo(false);
+        syncWebModeButton();
+    }
+
+    /** 两态按钮浮在列表区域右上角：上边距跟着顶栏高度走，顶栏收起时贴到安全区。 */
+    private void syncWebModeMargin() {
+        if (mBinding == null || mBinding.webMode == null) return;
+        android.view.ViewGroup.LayoutParams params = mBinding.webMode.getLayoutParams();
+        if (!(params instanceof android.widget.FrameLayout.LayoutParams)) return;
+        android.widget.FrameLayout.LayoutParams lp = (android.widget.FrameLayout.LayoutParams) params;
+        int top = (isToolbarVisible() ? toolbarHeight() : 0)
+                + Math.round(getResources().getDisplayMetrics().density * 8f);
+        if (lp.topMargin == top) return;
+        lp.topMargin = top;
+        mBinding.webMode.setLayoutParams(lp);
+    }
+
+    /** 两态按钮跟着「当前站是否有首页页面 + 当前是网页还是列表」走。 */
+    private void syncWebModeButton() {
+        if (mBinding == null || mBinding.webMode == null) return;
+        Site home = getHome();
+        boolean show = home != null && com.fongmi.android.tv.web.WebExtractSpider.matches(home.getApi());
+        mBinding.webMode.setVisibility(show ? View.VISIBLE : View.GONE);
+        syncWebModeMargin();
+        if (!show) return;
+        boolean web = mBinding.webOverlay.getVisibility() == View.VISIBLE;
+        mBinding.webMode.setImageResource(web ? R.drawable.ic_web_mode_list : R.drawable.ic_web_mode_web);
+        mBinding.webMode.setContentDescription(getString(
+                web ? R.string.webhome_mode_to_native : R.string.webhome_mode_to_web));
     }
 
     @Override
@@ -2262,6 +2362,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         if (mWeb != null) mWeb.hide();
         hideWebOverlay();
         applyWebHomeBackdrop();
+        syncWebModeButton();
         mBinding.recycler.setVisibility(View.VISIBLE);
         getVideo(true);
     }

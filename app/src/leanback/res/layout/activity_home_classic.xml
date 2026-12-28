@@ -141,4 +141,23 @@
             tools:text="09:20:00" />
 
     </androidx.appcompat.widget.LinearLayoutCompat>
+
+    <!-- 网页/列表两态切换：浮在列表区域右上角，跟着顶栏高度走 -->
+    <androidx.appcompat.widget.AppCompatImageView
+        android:id="@+id/webMode"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="88dp"
+        android:layout_marginEnd="24dp"
+        android:background="@drawable/bg_web_mode"
+        android:contentDescription="@string/webhome_mode_to_native"
+        android:elevation="6dp"
+        android:focusable="true"
+        android:nextFocusDown="@id/typeRecycler"
+        android:padding="8dp"
+        android:scaleType="centerInside"
+        android:src="@drawable/ic_web_mode_list"
+        android:visibility="gone"
+        app:tint="@color/white" />
 </FrameLayout>
