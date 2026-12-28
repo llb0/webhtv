@@ -79,7 +79,6 @@ import com.fongmi.android.tv.utils.ConfigDownload;
 import com.fongmi.android.tv.utils.ResUtil;
 import com.fongmi.android.tv.web.HomeWebController;
 import com.fongmi.android.tv.web.WebHomeChrome;
-import com.fongmi.android.tv.web.WebHomeChromeStartup;
 import com.fongmi.android.tv.web.WebHomeViewport;
 import com.google.android.material.badge.BadgeDrawable;
 import com.google.android.material.badge.BadgeUtils;
@@ -370,7 +369,6 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         else if (item.getItemId() == R.id.lab) LabActivity.start(requireActivity());
         else if (item.getItemId() == R.id.view_setting)
             SiteViewDialog.show(requireActivity(), getHome().getKey(), getResult().getTypes(), RefreshEvent::home);
-        else if (item.getItemId() == R.id.web_home_fullscreen) onWebHomeFullscreen();
         else return false;
         return true;
     }
@@ -411,31 +409,17 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         });
     }
 
-    private void onWebHomeFullscreen() {
-        if (!Setting.isWebHomeFullscreen()) return;
-        if (mWeb == null || !mWeb.isVisible()) return;
-        JsonObject payload = new JsonObject();
-        payload.addProperty("mode", WebHomeChrome.EDGE);
-        setChrome(payload);
-    }
-
     private void updateToolbarMenu() {
         Menu menu = mBinding.toolbar.getMenu();
-        MenuItem fullscreen = menu.findItem(R.id.web_home_fullscreen);
-        if (fullscreen != null) {
-            // 全屏按钮只属于 WebHome；海阔视图不套宿主 chrome，也没有全屏这一档。
-            boolean webHome = Setting.isWebHomeFullscreen() && mWeb != null && mWeb.isVisible();
-            fullscreen.setVisible(webHome);
-        }
         MenuItem download = menu.findItem(R.id.download_config);
         if (download != null) download.setVisible(ConfigDownload.shouldShow(VodConfig.getUrl()));
         MenuItem following = menu.findItem(R.id.following);
         if (following != null) following.setVisible(FollowingSettings.isEnabled());
         MenuItem lab = menu.findItem(R.id.lab);
         if (lab != null) lab.setVisible(LabConfig.get().getNavEntry());
-        // 视图设置按源生效，没有首页源时没有意义。
+        // 视图设置按源生效，没有首页源时没有意义；WebHome 整站由站点自己渲染，宿主那套视图设置对它没有作用。
         MenuItem viewSetting = menu.findItem(R.id.view_setting);
-        if (viewSetting != null) viewSetting.setVisible(getHome() != null && !TextUtils.isEmpty(getHome().getKey()));
+        if (viewSetting != null) viewSetting.setVisible(getHome() != null && !TextUtils.isEmpty(getHome().getKey()) && !isWebHomeVisible());
         updateFollowingBadge();
     }
 
@@ -541,6 +525,7 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         requestNormalChrome();
         showProgress();
         if (mWeb != null) mWeb.hide();
+        applyWebHomeBackdrop(false);
         updateToolbarMenu();
         setCategories(Result.empty());
         mViewModel.homeContent();
@@ -548,7 +533,6 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
 
     private void loadHome() {
         Site home = getHome();
-        WebHomeChromeStartup.remember(getConfig(), home);
         setTitle();
         if (home != null && HikerViewEntry.enabled(home.getKey())) {
             showHikerPage(home);
@@ -585,6 +569,7 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         mBinding.state.setVisibility(View.GONE);
         mBinding.hikerView.setVisibility(View.VISIBLE);
         if (mWeb != null) mWeb.hide();
+        applyWebHomeBackdrop(false);
         hideNativeContent();
         applyHikerChrome();
         updateToolbarMenu();
@@ -620,6 +605,11 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         return mHiker != null && mBinding.hikerView.getVisibility() == View.VISIBLE;
     }
 
+    /** WebHome 占着列表区域时的判据（海阔视图另有自己的判据）。 */
+    private boolean isWebHomeVisible() {
+        return mWeb != null && mWeb.isVisible();
+    }
+
     /**
      * 海阔视图摆位：它占的是宿主列表区域，顶栏与底部导航照常显示。
      *
@@ -652,16 +642,30 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
      * 换源、切视图一律由 {@link #applyHikerBackdrop(boolean)} 的 false 一侧恢复透明。
      */
     private void applyHikerBackdrop(boolean on) {
-        int color = on ? hikerPageBackground() : android.graphics.Color.TRANSPARENT;
+        applyContentBackdrop(on);
+    }
+
+    /**
+     * WebHome 铺底色：和海阔视图同一套 —— 工具条那条带刷成页面底色，状态栏与底部导航条交给
+     * {@code HomeActivity.setHikerBackdrop}。底色优先用站点 chrome 里自己报的 scrim（那才是它
+     * 页面的底色），站点没报才退回宿主的深浅色（{@link #hikerPageBackground()}）。
+     */
+    private void applyWebHomeBackdrop(boolean on) {
+        applyContentBackdrop(on);
+    }
+
+    private void applyContentBackdrop(boolean on) {
+        int base = on ? hikerPageBackground() : android.graphics.Color.TRANSPARENT;
+        HomeActivity activity = homeActivity();
+        int color = on && activity != null ? activity.resolveBackdropColor(base) : base;
         if (mBinding != null) {
             mBinding.appBar.setBackgroundColor(color);
             applyHikerBarInk(color);
         }
-        // 没铺过就别去清系统栏：WebHome 的站点可以自己带 scrim，那是它的事，不是这里的。
+        // 没铺过就别去清系统栏：站点可以自己带 scrim，那是它的事，不是这里的。
         if (!on && !mHikerBackdropApplied) return;
         mHikerBackdropApplied = on;
-        HomeActivity activity = homeActivity();
-        if (activity != null) activity.setHikerBackdrop(on, color);
+        if (activity != null) activity.setHikerBackdrop(on, base);
     }
 
     /**
@@ -707,8 +711,7 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
      */
     public void syncHikerBackdrop() {
         if (mBinding == null) return;
-        boolean on = mHiker != null && mBinding.hikerView.getVisibility() == View.VISIBLE;
-        applyHikerBackdrop(on);
+        applyContentBackdrop(isHikerVisible() || isWebHomeVisible());
     }
 
     /**
@@ -901,7 +904,6 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
                     break;
                 }
                 if (mWeb != null && mWeb.isVisible()) {
-                    WebHomeChromeStartup.remember(getConfig(), home);
                     requestNormalChrome();
                     setTitle();
                     if (!mWeb.load(home, true)) {
@@ -1092,10 +1094,14 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     @Override
     public void onWebReady() {
         hideProgress();
+        applyWebHomeBackdrop(true);
+        // 菜单跟着 WebHome 显隐走：视图设置由站点自己管，这里要把它从工具条上撤掉。
+        updateToolbarMenu();
     }
 
     @Override
     public void onWebError() {
+        applyWebHomeBackdrop(false);
         requestNormalChrome();
         showNativeContent();
         homeContent();
@@ -1103,41 +1109,25 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
 
     @Override
     public void setToolbar(boolean visible) {
-        if (!Setting.isWebHomeFullscreen()) {
-            applyWebHomeChrome(WebHomeChrome.NORMAL);
-            return;
-        }
         HomeActivity activity = homeActivity();
         if (activity != null) activity.setWebHomeLegacyToolbar(visible);
-        else applyWebHomeChrome(visible ? WebHomeChrome.NORMAL : WebHomeChrome.IMMERSIVE);
+        else applyWebHomeChrome(WebHomeChrome.NORMAL);
     }
 
     @Override
     public void applyDefaultChrome(Site site) {
-        if (!Setting.isWebHomeFullscreen()) {
-            applyWebHomeChrome(WebHomeChrome.NORMAL);
-            return;
-        }
         HomeActivity activity = homeActivity();
         if (activity != null) activity.applyWebHomeDefaultChrome(site);
     }
 
     @Override
     public void setChrome(JsonObject payload) {
-        if (!Setting.isWebHomeFullscreen()) {
-            applyWebHomeChrome(WebHomeChrome.NORMAL);
-            return;
-        }
         HomeActivity activity = homeActivity();
         if (activity != null) activity.setWebHomeChrome(payload);
     }
 
     @Override
     public void restoreChrome() {
-        if (!Setting.isWebHomeFullscreen()) {
-            applyWebHomeChrome(WebHomeChrome.NORMAL);
-            return;
-        }
         HomeActivity activity = homeActivity();
         if (activity != null) activity.restoreWebHomeChrome();
     }
@@ -1185,6 +1175,7 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         updateTypeMoreVisible();
         mBinding.pager.setVisibility(View.VISIBLE);
         if (mWeb != null) mWeb.hide();
+        applyWebHomeBackdrop(false);
         updateToolbarMenu();
     }
 
@@ -1195,6 +1186,7 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         mBinding.appBar.setVisibility(hidden ? View.GONE : View.VISIBLE);
         setHomeWebTopMargin(hidden ? 0 : mHomeWebTopMargin);
         updateToolbarMenu();
+        if (isWebHomeVisible()) applyWebHomeBackdrop(true);
         if (hidden) {
             mBinding.type.setVisibility(View.GONE);
             mBinding.typeMore.setVisibility(View.GONE);

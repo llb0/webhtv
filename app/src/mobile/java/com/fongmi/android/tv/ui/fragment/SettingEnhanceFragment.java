@@ -61,7 +61,6 @@ import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.PermissionUtil;
 import com.github.catvod.crawler.SpiderDebug;
 import com.fongmi.android.tv.web.ext.WebHomeExtensionRegistry;
-import com.google.gson.JsonObject;
 
 public class SettingEnhanceFragment extends BaseFragment {
 
@@ -124,7 +123,6 @@ public class SettingEnhanceFragment extends BaseFragment {
         mBinding.webHomeExtension.setOnClickListener(view -> WebHomeExtensionDialog.show(this, this::setText));
         mBinding.webHomeExtension.setOnLongClickListener(this::clearWebHomeExtension);
         mBinding.webHomeTheme.setOnClickListener(view -> WebHomeThemeDialog.show(requireActivity(), this::setText));
-        mBinding.webHomeFullscreen.setOnClickListener(this::setWebHomeFullscreen);
         mBinding.cspWarmup.setOnClickListener(this::setCspWarmup);
         mBinding.playbackArtworkWall.setOnClickListener(this::setPlaybackArtworkWall);
         mBinding.playbackWebhook.setOnClickListener(view -> ViewingRecordSyncDialog.show(this, this::setText));
@@ -169,7 +167,6 @@ public class SettingEnhanceFragment extends BaseFragment {
                 mBinding.shellProxyConfig,
                 mBinding.managePage,
                 mBinding.webHomeTheme,
-                mBinding.webHomeFullscreen,
                 mBinding.cspWarmup,
                 mBinding.playbackArtworkWall,
                 mBinding.driveCheck,
@@ -207,7 +204,6 @@ public class SettingEnhanceFragment extends BaseFragment {
             return getSwitch(Setting.isWebHomeExtension()) + " · " + webHomeExtension.readyCount + "/" + webHomeExtension.installedCount;
         });
         safeSet("webHomeTheme", mBinding.webHomeThemeText, () -> WebHomeThemeDialog.summary(requireContext()));
-        safeSet("webHomeFullscreen", mBinding.webHomeFullscreenText, () -> getSwitch(Setting.isWebHomeFullscreen()));
         safeSet("cspWarmup", mBinding.cspWarmupText, this::getCspWarmupText);
         safeSet("playbackArtworkWall", mBinding.playbackArtworkWallText, () -> getSwitch(Setting.isPlaybackArtworkWall()));
         safeSet("playbackWebhook", mBinding.playbackWebhookText, () -> ViewingRecordSyncStore.summary(requireContext()));
@@ -357,19 +353,6 @@ public class SettingEnhanceFragment extends BaseFragment {
     private void setPlaybackArtworkWall(View view) {
         Setting.putPlaybackArtworkWall(!Setting.isPlaybackArtworkWall());
         setSummary(mBinding.playbackArtworkWallText, getSwitch(Setting.isPlaybackArtworkWall()));
-    }
-
-    private void setWebHomeFullscreen(View view) {
-        Setting.putWebHomeFullscreen(!Setting.isWebHomeFullscreen());
-        setSummary(mBinding.webHomeFullscreenText, getSwitch(Setting.isWebHomeFullscreen()));
-        if (requireActivity() instanceof HomeActivity activity) {
-            if (!Setting.isWebHomeFullscreen()) {
-                JsonObject object = new JsonObject();
-                object.addProperty("mode", "normal");
-                activity.setWebHomeChrome(object);
-            }
-            activity.refreshWebHomeChromeState();
-        }
     }
 
     private void setCspWarmup(View view) {

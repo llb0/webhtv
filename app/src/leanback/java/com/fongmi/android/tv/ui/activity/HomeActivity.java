@@ -99,6 +99,8 @@ import com.fongmi.android.tv.utils.Task;
 import com.fongmi.android.tv.utils.UrlUtil;
 import com.fongmi.android.tv.utils.Util;
 import com.fongmi.android.tv.web.HomeWebController;
+import com.fongmi.android.tv.web.WebHomeChrome;
+import com.fongmi.android.tv.web.WebHomeChromeOptions;
 import com.fongmi.android.tv.web.WebHomeTarget;
 
 import com.fongmi.android.tv.web.WebHomeViewport;
@@ -152,7 +154,6 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     private int mPendingTypePosition = -1;
     private String mCategorySiteKey = "";
     private String webChromeMode = TV_NORMAL;
-    private String webDefaultChromeMode = TV_FULL;
     private boolean webToolbarVisible = true;
     private boolean toolbarRequestedVisible = true;
     private boolean loadingHomeCategory;
@@ -1089,10 +1090,12 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
                 hideWebOverlay();
                 mBinding.progressLayout.showProgress();
             }
+            applyWebHomeBackdrop();
             return;
         }
         if (mWeb != null) mWeb.hide();
         hideWebOverlay();
+        applyWebHomeBackdrop();
         applyTvChrome(TV_NORMAL);
         mBinding.recycler.setVisibility(View.VISIBLE);
         mResult = Result.empty();
@@ -1126,6 +1129,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         mBinding.hikerOverlay.setVisibility(View.VISIBLE);
         if (mWeb != null) mWeb.hide();
         hideWebOverlay();
+        applyWebHomeBackdrop();
         mBinding.recycler.setDescendantFocusability(android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         applyHikerChrome();
         SpiderDebug.log("hiker", "hikerView 电视内嵌 key=%s", home.getKey());
@@ -1151,6 +1155,13 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         mBinding.hikerOverlay.setVisibility(View.GONE);
     }
 
+    /** WebHome 站点自己报的系统栏底色；0 表示没报，铺底色时退回宿主深浅色。 */
+    private int webHomeScrim;
+
+    private boolean isWebHomeVisible() {
+        return mWeb != null && mWeb.isVisible();
+    }
+
     private boolean isHikerVisible() {
         return mHiker != null && mBinding.hikerOverlay.getVisibility() == View.VISIBLE;
     }
@@ -1172,7 +1183,19 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
      * 不是海阔视图（换源、切视图、回原生列表）就恢复透明。
      */
     private void applyHikerBackdrop(boolean on) {
-        int color = on ? hikerPageBackground() : android.graphics.Color.TRANSPARENT;
+        applyContentBackdrop(on, 0);
+    }
+
+    /**
+     * WebHome 铺底色：和海阔视图同一条带（电视只有顶栏会露出壁纸），但底色优先取站点 chrome
+     * 自己报的 scrim——那才是它页面的底色；站点没报才退回 {@link #hikerPageBackground()}。
+     */
+    private void applyWebHomeBackdrop() {
+        applyContentBackdrop(isWebHomeVisible(), webHomeScrim);
+    }
+
+    private void applyContentBackdrop(boolean on, int scrim) {
+        int color = on ? (android.graphics.Color.alpha(scrim) != 0 ? scrim : hikerPageBackground()) : android.graphics.Color.TRANSPARENT;
         mBinding.toolbar.setBackgroundColor(color);
         // 顶栏的字（站点名、时钟）写死白色：浅色页面的底色是纯白，白底白字就看不见了。
         // 按底色算出来的亮度决定墨色，不按深浅色开关猜（底色可被规则改写）；透明时回到白色。
@@ -2230,6 +2253,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         mBinding.progressLayout.showContent();
         mBinding.typeRecycler.setVisibility(View.GONE);
         mBinding.recycler.setVisibility(View.GONE);
+        applyWebHomeBackdrop();
     }
 
     @Override
@@ -2237,46 +2261,36 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         applyTvChrome(TV_NORMAL);
         if (mWeb != null) mWeb.hide();
         hideWebOverlay();
+        applyWebHomeBackdrop();
         mBinding.recycler.setVisibility(View.VISIBLE);
         getVideo(true);
     }
 
     @Override
     public void setToolbar(boolean visible) {
-        if (!Setting.isWebHomeFullscreen()) {
-            applyTvChrome(TV_NORMAL);
-            return;
-        }
-        applyTvChrome(visible ? webDefaultChromeMode : TV_TOOLBAR_HIDDEN);
+        // 全屏档取消：工具条不再收起。
+        applyTvChrome(TV_NORMAL);
     }
 
     @Override
     public void applyDefaultChrome(Site site) {
-        if (!Setting.isWebHomeFullscreen()) {
-            webDefaultChromeMode = TV_NORMAL;
-            applyTvChrome(TV_NORMAL);
-            return;
-        }
-        webDefaultChromeMode = tvDefaultMode(site == null ? "" : site.getChromeMode());
-        applyTvChrome(webDefaultChromeMode);
+        // 全屏档取消：站点给的 mode 不再决定摆位，只取它的 scrim 作页面底色。
+        webHomeScrim = site == null ? 0 : WebHomeChromeOptions.fromSite(site).topScrim;
+        applyTvChrome(TV_NORMAL);
+        applyWebHomeBackdrop();
     }
 
     @Override
     public void setChrome(JsonObject payload) {
-        if (!Setting.isWebHomeFullscreen()) {
-            applyTvChrome(TV_NORMAL);
-            return;
-        }
-        applyTvChrome(tvRuntimeMode(Json.safeString(payload, "mode")));
+        // 同上：只取 scrim，摆位恒 normal。
+        webHomeScrim = WebHomeChromeOptions.from(payload, WebHomeChrome.NORMAL).topScrim;
+        applyTvChrome(TV_NORMAL);
+        applyWebHomeBackdrop();
     }
 
     @Override
     public void restoreChrome() {
-        if (!Setting.isWebHomeFullscreen()) {
-            applyTvChrome(TV_NORMAL);
-            return;
-        }
-        applyTvChrome(webDefaultChromeMode);
+        applyTvChrome(TV_NORMAL);
     }
 
     @Override
@@ -2288,6 +2302,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     public void openVod() {
         applyTvChrome(TV_NORMAL);
         if (mWeb != null) mWeb.hide();
+        applyWebHomeBackdrop();
         hideWebOverlay();
         getVideo(true);
     }
@@ -2310,22 +2325,8 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         if (mWeb != null) mWeb.setViewport(tvViewport(mode));
     }
 
-    private String tvDefaultMode(String mode) {
-        return tvMode(mode, TV_FULL);
-    }
 
-    private String tvRuntimeMode(String mode) {
-        return tvMode(mode, webChromeMode);
-    }
 
-    private String tvMode(String mode, String fallback) {
-        String value = TextUtils.isEmpty(mode) ? "" : mode.trim().toLowerCase(Locale.ROOT);
-        if (TV_NORMAL.equals(value) || "normal".equals(value)) return TV_NORMAL;
-        if (TV_TOOLBAR_HIDDEN.equals(value)) return TV_TOOLBAR_HIDDEN;
-        if (TV_OVERLAY.equals(value)) return TV_OVERLAY;
-        if (TV_FULL.equals(value) || "edge".equals(value) || "immersive".equals(value)) return TV_FULL;
-        return fallback;
-    }
 
     private WebHomeViewport tvViewport(String mode) {
         return WebHomeViewport.fixed(ResUtil.dp2px(28), ResUtil.dp2px(48), ResUtil.dp2px(28), ResUtil.dp2px(48), mode);

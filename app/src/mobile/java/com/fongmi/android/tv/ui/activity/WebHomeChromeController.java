@@ -16,7 +16,6 @@ import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.databinding.ActivityHomeBinding;
-import com.fongmi.android.tv.setting.Setting;
 import com.fongmi.android.tv.theme.ThemeController;
 import com.fongmi.android.tv.utils.Util;
 import com.fongmi.android.tv.web.WebHomeChrome;
@@ -27,7 +26,6 @@ import com.google.gson.JsonObject;
 final class WebHomeChromeController {
 
     private static final String STATE_MODE = "webHomeChromeMode";
-    private static final String STATE_PREVIOUS_MODE = "webHomeChromePreviousMode";
 
     interface Host {
 
@@ -46,28 +44,27 @@ final class WebHomeChromeController {
     private WebHomeChromeOptions options;
     private WebHomeViewport viewport;
     private String mode;
-    private String previousMode;
     private int safeBottomMax;
+    /**
+     * 铺底色时刷到系统栏上的颜色，与站点自己声明的 scrim 分开记：站点那份是「我页面底色是什么」，
+     * 铺底色这份是「宿主把外壳刷成了什么」。混成一个字段会互相污染——WebHome 站点换页重发
+     * chrome 时会把宿主刷过的颜色当成自己的底色再报一遍。
+     */
+    private int barScrim = Color.TRANSPARENT;
+    private boolean barScrimApplied;
 
     WebHomeChromeController(HomeActivity activity, ActivityHomeBinding binding, Host host, Bundle savedInstanceState, JsonObject startupChrome) {
         this.activity = activity;
         this.binding = binding;
         this.host = host;
         this.navigationBaseHeight = binding.navigation.getLayoutParams().height;
-        if (!Setting.isWebHomeFullscreen()) {
-            this.mode = WebHomeChrome.NORMAL;
-            this.previousMode = WebHomeChrome.NORMAL;
-            this.options = WebHomeChromeOptions.normal();
-        } else if (savedInstanceState == null && startupChrome != null) {
-            this.options = WebHomeChromeOptions.from(startupChrome, WebHomeChrome.EDGE);
-            this.mode = WebHomeChrome.normalize(options.mode, WebHomeChrome.EDGE);
-            this.previousMode = WebHomeChrome.IMMERSIVE.equals(mode) ? WebHomeChrome.NORMAL : mode;
-        } else {
-            this.mode = savedInstanceState == null ? WebHomeChrome.NORMAL : WebHomeChrome.normalize(savedInstanceState.getString(STATE_MODE), WebHomeChrome.NORMAL);
-            this.previousMode = savedInstanceState == null ? WebHomeChrome.NORMAL : WebHomeChrome.normalize(savedInstanceState.getString(STATE_PREVIOUS_MODE), WebHomeChrome.NORMAL);
-            this.options = WebHomeChromeOptions.from(null, mode);
-        }
-        this.viewport = WebHomeViewport.EMPTY.withChrome(mode, isImmersive());
+        // 「WebHome 主页全屏」已取消：模式恒为 normal，顶栏、状态栏、底部导航始终在位；
+        // 站点下发的 scrim 与系统栏图标深浅仍按原样保留（它们描述的是站点自己的页面底色）。
+        WebHomeChromeOptions startup = savedInstanceState == null && startupChrome != null
+                ? WebHomeChromeOptions.from(startupChrome, WebHomeChrome.NORMAL) : null;
+        this.options = (startup == null ? WebHomeChromeOptions.normal() : startup).withMode(WebHomeChrome.NORMAL);
+        this.mode = WebHomeChrome.NORMAL;
+        this.viewport = WebHomeViewport.EMPTY.withChrome(mode, false);
         init();
     }
 
@@ -85,7 +82,6 @@ final class WebHomeChromeController {
 
     void save(Bundle outState) {
         outState.putString(STATE_MODE, mode);
-        outState.putString(STATE_PREVIOUS_MODE, previousMode);
     }
 
     void applyDefault(Site site) {
@@ -93,7 +89,7 @@ final class WebHomeChromeController {
     }
 
     void applyDefault(JsonObject chrome) {
-        apply(WebHomeChromeOptions.from(chrome, WebHomeChrome.EDGE));
+        apply(WebHomeChromeOptions.from(chrome, WebHomeChrome.NORMAL));
     }
 
     void setChrome(JsonObject payload) {
@@ -109,18 +105,28 @@ final class WebHomeChromeController {
      * WebView 的尺寸一点不动，视觉上是同一块底色连着走。
      */
     void setBarScrim(int color) {
-        if (options == null) return;
-        if (options.topScrim == color && options.bottomScrim == color) return;
-        options = options.withScrim(color, color);
+        if (barScrimApplied && barScrim == color) return;
+        barScrim = color;
+        barScrimApplied = true;
         refreshLayout();
     }
 
+    /**
+     * 铺底色时系统栏该用哪个颜色：站点自己报过 scrim 就用它（那才是它页面的底色），
+     * 没报过才用调用方给的宿主深浅色兜底。
+     */
+    int backdropScrim(int fallback) {
+        if (options == null) return fallback;
+        return Color.alpha(options.topScrim) != 0 ? options.topScrim : fallback;
+    }
+
     void setLegacyToolbar(boolean visible) {
-        apply(visible ? WebHomeChromeOptions.normal() : WebHomeChromeOptions.legacyImmersive());
+        // 全屏档取消后，「收起工具条」这一语义没有了：无论站点/旧接口要什么，都回到 normal。
+        apply(WebHomeChromeOptions.normal());
     }
 
     void restore() {
-        apply(WebHomeChromeOptions.from(null, previousMode));
+        apply(options == null ? WebHomeChromeOptions.normal() : options);
     }
 
     void refreshLayout() {
@@ -131,14 +137,12 @@ final class WebHomeChromeController {
     }
 
     boolean consumeBack() {
-        if (!isActive() || !isImmersive()) return false;
-        if (WebHomeChromeOptions.RESTORE_NONE.equals(options.restoreAffordance)) return false;
-        restore();
-        return true;
+        // 全屏档取消后，返回键没有「先退出全屏」这一步可消费。
+        return false;
     }
 
     void onWindowFocusChanged(boolean hasFocus) {
-        if (hasFocus && isActive() && isImmersive()) Util.hideSystemUI(activity);
+        // 不再隐藏系统栏：拿回焦点时无需重新隐藏。
     }
 
     void onConfigurationChanged() {
@@ -148,7 +152,7 @@ final class WebHomeChromeController {
     }
 
     void destroy() {
-        if (isImmersive()) Util.showSystemUI(activity);
+        // 系统栏从未被隐藏，这里不需要收尾还原。
     }
 
     String getMode() {
@@ -160,33 +164,34 @@ final class WebHomeChromeController {
     }
 
     private void apply(WebHomeChromeOptions next) {
-        if (!Setting.isWebHomeFullscreen()) next = WebHomeChromeOptions.normal();
-        String nextMode = WebHomeChrome.normalize(next.mode, WebHomeChrome.NORMAL);
-        if (WebHomeChrome.IMMERSIVE.equals(nextMode) && !WebHomeChrome.IMMERSIVE.equals(mode)) previousMode = mode;
-        if (!WebHomeChrome.IMMERSIVE.equals(nextMode)) previousMode = nextMode;
-        mode = nextMode;
+        // 全屏档取消：任何来源（站点默认 chrome、运行时 chrome、restore）都规整成 normal。
+        next = next.withMode(WebHomeChrome.NORMAL);
+        mode = WebHomeChrome.NORMAL;
         options = next;
+        // 站点重新报了 chrome：外壳刷过的颜色作废，先按站点自己声明的 scrim 走。
+        barScrimApplied = false;
         refreshLayout();
         host.onWebHomeChromeChanged(mode);
     }
 
     private void applySystemBars() {
-        String effectiveMode = effectiveMode();
         WebHomeChromeOptions effectiveOptions = isActive() ? options : WebHomeChromeOptions.normal();
+        int top = barScrimApplied ? barScrim : effectiveOptions.topScrim;
+        int bottom = barScrimApplied ? barScrim : effectiveOptions.bottomScrim;
         Window window = activity.getWindow();
-        window.setStatusBarColor(effectiveOptions.topScrim);
-        window.setNavigationBarColor(effectiveOptions.bottomScrim);
+        window.setStatusBarColor(top);
+        window.setNavigationBarColor(bottom);
         WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, window.getDecorView());
-        controller.setAppearanceLightStatusBars(useDarkIcons(effectiveOptions.statusBarStyle, effectiveOptions.topScrim));
-        controller.setAppearanceLightNavigationBars(useDarkIcons(effectiveOptions.navigationBarStyle, effectiveOptions.bottomScrim));
-        if (WebHomeChrome.IMMERSIVE.equals(effectiveMode)) Util.hideSystemUI(activity);
-        else Util.showSystemUI(activity);
+        controller.setAppearanceLightStatusBars(useDarkIcons(effectiveOptions.statusBarStyle, top));
+        controller.setAppearanceLightNavigationBars(useDarkIcons(effectiveOptions.navigationBarStyle, bottom));
+        // 系统栏始终显示（不再有 immersive 一档）。
+        Util.showSystemUI(activity);
     }
 
     private void applyCutoutMode() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return;
         WindowManager.LayoutParams params = activity.getWindow().getAttributes();
-        params.layoutInDisplayCutoutMode = WebHomeChrome.hidesNativeChrome(effectiveMode()) ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+        params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
         activity.getWindow().setAttributes(params);
     }
 
@@ -229,10 +234,6 @@ final class WebHomeChromeController {
 
     private String effectiveMode() {
         return isActive() ? mode : WebHomeChrome.NORMAL;
-    }
-
-    private boolean isImmersive() {
-        return WebHomeChrome.IMMERSIVE.equals(mode);
     }
 
     /**

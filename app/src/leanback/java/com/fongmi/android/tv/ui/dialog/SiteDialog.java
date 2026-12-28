@@ -39,6 +39,7 @@ import com.fongmi.android.tv.theme.WebHtvAlertDialogBuilder;
 import com.fongmi.android.tv.ui.adapter.SiteAdapter;
 import com.fongmi.android.tv.ui.custom.SpaceItemDecoration;
 import com.fongmi.android.tv.ui.helper.SiteDialogTheme;
+import com.fongmi.android.tv.web.WebSiteStore;
 import com.fongmi.android.tv.ui.helper.TouchOptimizationHelper;
 import com.fongmi.android.tv.utils.KeyUtil;
 import com.fongmi.android.tv.utils.Notify;
@@ -142,6 +143,7 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         ThemeController.bindDialog(dialog);
         SiteDialogTheme.applyShell(binding.getRoot(), binding.keyword, binding.config, binding.search,
                 binding.change, binding.select, binding.cancel, binding.mode);
+        SiteDialogTheme.applyTextAction(binding.webSite);
         return dialog;
     }
 
@@ -199,10 +201,12 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         binding.search.setVisibility(action ? View.VISIBLE : View.GONE);
         binding.change.setVisibility(action ? View.VISIBLE : View.GONE);
         binding.select.setVisibility(action ? View.VISIBLE : View.GONE);
+        binding.webSite.setVisibility(action ? View.VISIBLE : View.GONE);
         binding.cancel.setVisibility(action ? View.VISIBLE : View.GONE);
         binding.mode.setVisibility(View.GONE);
         SiteDialogTheme.applyShell(binding.getRoot(), binding.keyword, binding.config, binding.search,
                 binding.change, binding.select, binding.cancel, binding.mode);
+        SiteDialogTheme.applyTextAction(binding.webSite);
         setActionEnabled(false);
         binding.recycler.setAdapter(null);
         binding.recycler.setItemAnimator(null);
@@ -276,6 +280,7 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         });
         binding.search.setOnClickListener(v -> setType(v.isSelected() ? 0 : 1));
         binding.change.setOnClickListener(v -> setType(v.isSelected() ? 0 : 2));
+        binding.webSite.setOnClickListener(v -> openWebSiteDialog(null));
         binding.keyword.addTextChangedListener(new com.fongmi.android.tv.ui.custom.CustomTextListener() {
             @Override
             public void onTextChanged(CharSequence s, int start, int before, int count) {
@@ -414,6 +419,11 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
 
     @Override
     public void onDelete(Site item) {
+        // 网址站的长按是「设置」（改名/改址、单独关脚本、删除都在弹窗里），不是删除确认。
+        if (WebSiteStore.isWebSite(item)) {
+            openWebSiteDialog(item);
+            return;
+        }
         if (!item.isFile() && !item.isIdjPlugin() && !item.isHikerSite()) return;
         FragmentActivity activity = host();
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
@@ -423,6 +433,44 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
                 .setPositiveButton(android.R.string.ok, (dialog, which) -> deleteFileSite(item))
                 .setNegativeButton(android.R.string.cancel, null)
                 .show();
+    }
+
+    /** 建站 / 改站同一个弹窗：传 null 是新建，传站点是编辑（含删除）。 */
+    private void openWebSiteDialog(Site item) {
+        FragmentActivity activity = host();
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+        WebSiteAddDialog dialog = WebSiteAddDialog.create();
+        if (item != null) dialog.editing(item);
+        dialog.show(activity, new WebSiteAddDialog.Callback() {
+            @Override
+            public void onSaved(Site site) {
+                reloadSites(site);
+            }
+
+            @Override
+            public void onDeleted(Site site) {
+                reloadSites(null);
+            }
+        });
+    }
+
+    /**
+     * 站点清单被重建后把面板跟着重读一遍。
+     * {@code loadList} 有「首次加载」闸门，且只在 recycler 没有 adapter 时才挂新 adapter，
+     * 所以这里必须把 adapter 与闸门一起复位，否则刷回来的还是旧列表。
+     */
+    private void reloadSites(Site highlight) {
+        if (adapter == null || binding == null) return;
+        adapter = null;
+        listLoaded = false;
+        binding.recycler.setAdapter(null);
+        binding.recycler.setItemAnimator(null);
+        loadList(true);
+        if (binding == null || adapter == null) return;
+        if (highlight != null) {
+            int index = adapter.getItems().indexOf(highlight);
+            if (index >= 0) binding.recycler.post(() -> binding.recycler.scrollToPosition(index));
+        }
     }
 
     /** 海阔小程序：删目录 + 目录重算站点列表，与文件源/idj 插件同一套删除入口。 */

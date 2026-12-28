@@ -173,7 +173,8 @@ public class SiteAdapter extends RecyclerView.Adapter<SiteAdapter.ViewHolder> {
     }
 
     private boolean setLongListener(Site item) {
-        if (type == 0 && (item.isFile() || item.isIdjPlugin() || item.isHikerSite()) && listener instanceof OnDeleteListener) {
+        // 网址站的长按也要进到这里：它复用同一个回调打开「站点设置」弹窗（见 SiteDialog.onDelete）。
+        if (type == 0 && (item.isFile() || item.isIdjPlugin() || item.isHikerSite() || com.fongmi.android.tv.web.WebSiteStore.isWebSite(item)) && listener instanceof OnDeleteListener) {
             ((OnDeleteListener) listener).onDelete(item);
             return true;
         }

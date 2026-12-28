@@ -552,6 +552,8 @@ public class HomeWebController {
     public boolean load(Site site, boolean force) {
         WebHomeTarget resolved = WebHomeTarget.resolve(site);
         if (site == null || resolved == null) return false;
+        // 广告拦截/扩展注入/原生嗅探都按「这个站自己的脚本开关」判定，先登记当前站点。
+        WebSiteStore.setActive(site);
         if (resolved.isManifest()) return loadManifestPage(site, resolved, WebThemePage.HOME, WebThemeRoute.EMPTY, force);
         manifestActivation = null;
         manifestRollbackInProgress = false;
@@ -630,8 +632,7 @@ public class HomeWebController {
         invalidateRemoteSession();
         webView.removeJavascriptInterface(BRIDGE);
         bridgeKey = "";
-        if (Setting.isWebHomeFullscreen()) listener.applyDefaultChrome(site);
-        else listener.setChrome(normalChrome());
+        listener.applyDefaultChrome(site);
         Server.get().start();
         int token = ++manifestLoadToken;
         int generation;
@@ -844,8 +845,7 @@ public class HomeWebController {
                 pageHost.updateContext(site, resolved, route);
             }
         }
-        if (Setting.isWebHomeFullscreen()) listener.applyDefaultChrome(site);
-        else listener.setChrome(normalChrome());
+        listener.applyDefaultChrome(site);
         Server.get().start();
         if (!configureBridge(resolved, reload)) {
             logRuntime(WebThemeRuntimeDiagnostics.Event.FALLBACK,
@@ -1171,33 +1171,15 @@ public class HomeWebController {
     }
 
     public void setToolbar(boolean visible) {
-        if (!Setting.isWebHomeFullscreen()) {
-            listener.setChrome(normalChrome());
-            return;
-        }
         listener.setToolbar(visible);
     }
 
     public void setChrome(JsonObject payload) {
-        if (!Setting.isWebHomeFullscreen()) {
-            listener.setChrome(normalChrome());
-            return;
-        }
         listener.setChrome(payload);
     }
 
     public void restoreChrome() {
-        if (!Setting.isWebHomeFullscreen()) {
-            listener.setChrome(normalChrome());
-            return;
-        }
         listener.restoreChrome();
-    }
-
-    private JsonObject normalChrome() {
-        JsonObject object = new JsonObject();
-        object.addProperty("mode", WebHomeChrome.NORMAL);
-        return object;
     }
 
     public String getViewportJson() {
@@ -1368,6 +1350,7 @@ public class HomeWebController {
     public void destroy() {
         if (destroyed) return;
         destroyed = true;
+        WebSiteStore.setActive(null);
         bridgeReady = false;
         sdkReady = false;
         manifestLoadToken++;
@@ -2030,7 +2013,7 @@ public class HomeWebController {
      * 只推送不拦截，对页面零副作用；JS 侧由 __fmNativeSniff / __fmNativeSniffQ 接收。
      */
     private void pushSniffedMedia(String url, String method, Map<String, String> requestHeaders) {
-        if (!Setting.isWebHomeSniffer()) return;
+        if (!WebSiteStore.activeSniffer(Setting.isWebHomeSniffer())) return;
         if (TextUtils.isEmpty(url) || !Sniffer.isVideoFormat(url)) return;
         // 先按请求排队，关键词命中在读取队列时判断；避免在拦截阶段漏掉随后才能判断的媒体。
         if (!sniffedUrls.add(url)) return;

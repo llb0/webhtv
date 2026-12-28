@@ -67,7 +67,6 @@ import com.fongmi.android.tv.utils.PermissionUtil;
 import com.fongmi.android.tv.utils.Task;
 import com.fongmi.android.tv.utils.UrlUtil;
 import com.fongmi.android.tv.utils.Util;
-import com.fongmi.android.tv.web.WebHomeChromeStartup;
 import com.fongmi.android.tv.web.WebHomeViewport;
 import com.github.catvod.net.OkHttp;
 import com.google.android.material.navigation.NavigationBarView;
@@ -131,7 +130,7 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
         returnVodFromEnhance = savedInstanceState != null && savedInstanceState.getBoolean(STATE_RETURN_VOD_FROM_ENHANCE);
         currentPosition = savedInstanceState == null ? 0 : savedInstanceState.getInt(STATE_CURRENT_POSITION, 0);
         mStartupConfig = Config.vod();
-        mChrome = new WebHomeChromeController(this, mBinding, this, savedInstanceState, WebHomeChromeStartup.restore(mStartupConfig));
+        mChrome = new WebHomeChromeController(this, mBinding, this, savedInstanceState, null);
         mBinding.getRoot().addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> checkWindowShape(right - left, bottom - top));
         mBinding.navigation.setOnItemSelectedListener(this);
         setNavigation();
@@ -439,43 +438,18 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
     }
 
     public void applyWebHomeDefaultChrome(Site site) {
-        if (!Setting.isWebHomeFullscreen()) {
-            if (mChrome != null) mChrome.setChrome(normalWebHomeChrome());
-            return;
-        }
-        if (mChrome != null) mChrome.applyDefault(WebHomeChromeStartup.resolve(VodConfig.get().getConfig(), site));
+        if (mChrome != null) mChrome.applyDefault(site);
     }
 
     public void setWebHomeChrome(JsonObject payload) {
-        if (!Setting.isWebHomeFullscreen()) {
-            if (mChrome != null) mChrome.setChrome(normalWebHomeChrome());
-            return;
-        }
-        if (isStartupChrome(payload)) WebHomeChromeStartup.remember(VodConfig.get().getConfig(), VodConfig.get().getHome(), payload);
         if (mChrome != null) mChrome.setChrome(payload);
     }
 
-    private boolean isStartupChrome(JsonObject payload) {
-        try {
-            return payload != null && payload.has("startup") && payload.get("startup").getAsBoolean();
-        } catch (Throwable e) {
-            return false;
-        }
-    }
-
     public void restoreWebHomeChrome() {
-        if (!Setting.isWebHomeFullscreen()) {
-            if (mChrome != null) mChrome.setChrome(normalWebHomeChrome());
-            return;
-        }
         if (mChrome != null) mChrome.restore();
     }
 
     public void setWebHomeLegacyToolbar(boolean visible) {
-        if (!Setting.isWebHomeFullscreen()) {
-            if (mChrome != null) mChrome.setChrome(normalWebHomeChrome());
-            return;
-        }
         if (mChrome != null) mChrome.setLegacyToolbar(visible);
     }
 
@@ -485,20 +459,27 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
      * <p>只有「点播选中 + 当前源是海阔视图」时才铺（{@link #isWebHomeChromeActive()}）。切到直播/书架/设置、
      * 换源、切回原生列表时一律按 {@code on=false} 恢复：底色是内容区的延伸，不是外壳主题。
      */
-    public void setHikerBackdrop(boolean on, int color) {
+    public void setHikerBackdrop(boolean on, int fallbackColor) {
         boolean paint = on && isWebHomeChromeActive();
         // 只在「自己铺过」时才去清：WebHome 站点可以自带 scrim，那不是这里该洗的。
         if (paint) hikerBackdropPainted = true;
         else if (!hikerBackdropPainted) return;
         else hikerBackdropPainted = false;
-        mBinding.navigation.setBackgroundColor(paint ? color : Color.TRANSPARENT);
+        // 站点自己报过系统栏底色就用它（那才是它页面的底色），没报过才用宿主深浅色兜底。
+        int color = paint ? resolveBackdropColor(fallbackColor) : Color.TRANSPARENT;
+        mBinding.navigation.setBackgroundColor(color);
         // 底栏的前景也得跟着底色走：selector_nav 把未选中项写死成白色，浅色页面底色（纯白）上等于看不见。
         // 只在底色确实浅的时候换，深色底色沿用原着色，收起时一律还原，不动别处的主题。
         boolean lightSurface = paint && Color.alpha(color) != 0 && ColorUtils.calculateLuminance(color) > 0.5;
         ColorStateList tint = lightSurface ? navLightInk() : navIconTint;
         mBinding.navigation.setItemIconTintList(tint);
         mBinding.navigation.setItemTextColor(lightSurface ? tint : navTextTint);
-        if (mChrome != null) mChrome.setBarScrim(paint ? color : Color.TRANSPARENT);
+        if (mChrome != null) mChrome.setBarScrim(color);
+    }
+
+    /** 铺底色时实际该用的颜色：站点 scrim 优先，没给就用调用方传进来的宿主深浅色。 */
+    public int resolveBackdropColor(int fallbackColor) {
+        return mChrome == null ? fallbackColor : mChrome.backdropScrim(fallbackColor);
     }
 
     /**
@@ -521,16 +502,6 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
     private void syncHikerBackdrop() {
         if (mManager == null) return;
         if (mManager.getFragment(0) instanceof VodFragment fragment) fragment.syncHikerBackdrop();
-    }
-
-    public void refreshWebHomeChromeState() {
-        onWebHomeChromeChanged(getWebHomeChromeMode());
-    }
-
-    private JsonObject normalWebHomeChrome() {
-        JsonObject object = new JsonObject();
-        object.addProperty("mode", "normal");
-        return object;
     }
 
     public void openVod() {

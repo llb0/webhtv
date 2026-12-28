@@ -843,15 +843,28 @@ public class VodConfig extends BaseConfig {
      *                   提示会被刷新压在下面，用户只能自己去站点栏选。
      */
     public static void refreshHikerSites(boolean notifyHome) {
-        get().refreshHikerSitesInternal(notifyHome);
+        get().refreshLocalSitesInternal(notifyHome);
     }
 
-    private void refreshHikerSitesInternal(boolean notifyHome) {
+    /** 建/删网址站后原地刷新站点列表，与海阔小程序同一条路径。 */
+    public static void refreshWebSites() {
+        get().refreshLocalSitesInternal(true);
+    }
+
+    private void refreshLocalSitesInternal(boolean notifyHome) {
         List<Site> current = sites;
         if (current == null) return;
         Site previousHome = home;
         List<Site> merged = new ArrayList<>();
         int hikerCount = 0;
+        int webCount = 0;
+        try {
+            List<Site> web = com.fongmi.android.tv.web.WebSiteStore.sites();
+            webCount = web.size();
+            merged.addAll(web);
+        } catch (Throwable e) {
+            SpiderDebug.log("config-sites", "refresh web sites fail: %s", String.valueOf(e.getMessage()));
+        }
         if (Setting.isHikerSitesEnabled()) {
             List<Site> hiker = new ArrayList<>();
             try {
@@ -866,6 +879,7 @@ public class VodConfig extends BaseConfig {
         for (Site site : current) {
             String api = site == null ? null : site.getApi();
             if (api != null && api.startsWith("hiker://site/")) continue;
+            if (site != null && com.fongmi.android.tv.web.WebSiteStore.isWebKey(site.getKey())) continue;
             merged.add(site);
         }
         sites = merged;
@@ -879,7 +893,7 @@ public class VodConfig extends BaseConfig {
         }
         if (resolved == null) resolved = previousHome;
         setHome(getConfig(), resolved, false);
-        SpiderDebug.log("config-sites", "refresh hiker sites total=%s hiker=%s", String.valueOf(merged.size()), String.valueOf(hikerCount));
+        SpiderDebug.log("config-sites", "refresh local sites total=%s hiker=%s web=%s", String.valueOf(merged.size()), String.valueOf(hikerCount), String.valueOf(webCount));
         if (!notifyHome) return;
         ConfigEvent.vod();
         RefreshEvent.home();
@@ -956,6 +970,13 @@ public class VodConfig extends BaseConfig {
         }
         if (Setting.isSourceAllowed(Setting.SOURCE_SITES_RAW)) {
             try { result.addAll(loadRawSites(globalSpider)); } catch (Throwable e) { logFileSites("raw", e); }
+        }
+        // 网址站是用户自己在选站界面建的，数量极少，且不受 sources-json/js/py/raw 开关约束：
+        // 关掉那几类是为了屏蔽别人的文件源，不是为了屏蔽自己建的站。
+        try {
+            result.addAll(com.fongmi.android.tv.web.WebSiteStore.sites());
+        } catch (Throwable e) {
+            logFileSites("web", e);
         }
         return result;
     }

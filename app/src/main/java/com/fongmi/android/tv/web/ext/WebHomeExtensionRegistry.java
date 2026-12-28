@@ -1,5 +1,7 @@
 package com.fongmi.android.tv.web.ext;
 
+import com.fongmi.android.tv.web.WebSiteStore;
+
 import android.content.SharedPreferences;
 import android.text.TextUtils;
 
@@ -42,7 +44,7 @@ public class WebHomeExtensionRegistry {
     private static final String BUILTIN_ADBLOCK_MARKER = "_FM_AD_KEYS";
     private static final String BUILTIN_SNIFFER_MARKER = "fm_sniffer_v3";
     private static final String BUILTIN_ADBLOCK_VERSION = "3.51.6";
-    private static final String BUILTIN_SNIFFER_VERSION = "3.11.0";
+    private static final String BUILTIN_SNIFFER_VERSION = "3.11.1";
 
     private final Map<String, List<WebHomeExtension>> ready;
     private final Map<String, WebHomeExtension> installed;
@@ -304,7 +306,7 @@ public class WebHomeExtensionRegistry {
      */
     private List<WebHomeExtension> loadBuiltinExtensions(List<WebHomeExtension> configured) {
         List<WebHomeExtension> result = new ArrayList<>();
-        if (Setting.isWebHomeAdblock() && !hasConfiguredExtension(configured, BUILTIN_ADBLOCK_ID, "adblock", BUILTIN_ADBLOCK_MARKER)) {
+        if (WebSiteStore.activeAdblock(Setting.isWebHomeAdblock()) && !hasConfiguredExtension(configured, BUILTIN_ADBLOCK_ID, "adblock", BUILTIN_ADBLOCK_MARKER)) {
             WebHomeExtension extension = WebHomeExtension.builtin(BUILTIN_ADBLOCK_ID, "WebHome 广告过滤（内置）", BUILTIN_ADBLOCK_VERSION, WebHomeExtension.RUN_AT_START, BUILTIN_ADBLOCK_ASSET);
             if (extension != null) {
                 result.add(extension);
@@ -334,7 +336,7 @@ public class WebHomeExtensionRegistry {
     }
 
     private boolean hasBuiltinExtensions() {
-        return Setting.isWebHomeAdblock() || Setting.isWebHomeSniffer();
+        return WebSiteStore.activeAdblock(Setting.isWebHomeAdblock()) || WebSiteStore.activeSniffer(Setting.isWebHomeSniffer());
     }
 
     private void loadElement(List<WebHomeExtension> result, JsonElement element, String siteKey, String baseUrl, boolean siteScoped, boolean defaultEnabled, Order order) {

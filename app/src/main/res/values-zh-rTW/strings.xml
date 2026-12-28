@@ -3600,4 +3600,26 @@
 <string name="hiker_clipboard_message">剪貼簿裡有「%1$s」，要現在匯入嗎？</string>
     <string name="hiker_clipboard_cloud_message">剪貼簿裡有海闊小程式口令，要現在匯入嗎？</string>
 <string name="hiker_clipboard_import">匯入</string>
+
+    <!-- 網址站：選擇站點介面裡使用者自建的、整站交給 WebHome 載入的站點 -->
+    <string name="web_site_entry">網址站</string>
+    <string name="web_site_entry_desc">新增網址站</string>
+    <string name="web_site_add_title">新增網址站</string>
+    <string name="web_site_edit_title">網址站設定</string>
+    <string name="web_site_name">站點名稱</string>
+    <string name="web_site_name_hint">列表裡顯示為「名稱 | web」</string>
+    <string name="web_site_url">網址</string>
+    <string name="web_site_url_hint">https://…</string>
+    <string name="web_site_adblock">廣告過濾</string>
+    <string name="web_site_adblock_summary">只對這個站生效，不改全域設定</string>
+    <string name="web_site_sniffer">嗅探腳本</string>
+    <string name="web_site_sniffer_summary">只對這個站生效，不改全域設定</string>
+    <string name="web_site_save">儲存</string>
+    <string name="web_site_delete">刪除站點</string>
+    <string name="web_site_name_empty">請填寫站點名稱</string>
+    <string name="web_site_url_empty">請填寫 http/https 開頭的網址</string>
+    <string name="web_site_save_failed">這個站點沒有儲存成功</string>
+    <string name="web_site_push_info">手機開啟 %1$s 填寫名稱和網址，用「|」隔開</string>
+    <string name="web_site_saved">已新增網址站</string>
+    <string name="web_site_deleted">已刪除網址站</string>
 </resources>

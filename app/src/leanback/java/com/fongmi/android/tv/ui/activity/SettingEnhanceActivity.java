@@ -116,7 +116,6 @@ public class SettingEnhanceActivity extends BaseActivity {
         mBinding.webHomeExtension.setOnClickListener(view -> WebHomeExtensionDialog.show(this, this::setText));
         mBinding.webHomeExtension.setOnLongClickListener(this::clearWebHomeExtension);
         mBinding.webHomeTheme.setOnClickListener(view -> WebHomeThemeDialog.show(this, this::setText));
-        mBinding.webHomeFullscreen.setOnClickListener(this::setWebHomeFullscreen);
         mBinding.cspWarmup.setOnClickListener(this::setCspWarmup);
         mBinding.playbackArtworkWall.setOnClickListener(this::setPlaybackArtworkWall);
         mBinding.playbackWebhook.setOnClickListener(view -> ViewingRecordSyncDialog.show(this, this::setText));
@@ -156,7 +155,6 @@ public class SettingEnhanceActivity extends BaseActivity {
                 mBinding.shellProxyConfig,
                 mBinding.managePage,
                 mBinding.webHomeTheme,
-                mBinding.webHomeFullscreen,
                 mBinding.cspWarmup,
                 mBinding.playbackArtworkWall,
                 mBinding.driveCheck,
@@ -185,7 +183,6 @@ public class SettingEnhanceActivity extends BaseActivity {
                 {mBinding.shellProxy.getId()},
                 {mBinding.managePage.getId()},
                 {mBinding.webHomeTheme.getId()},
-                {mBinding.webHomeFullscreen.getId()},
                 {mBinding.cspWarmup.getId()},
                 {mBinding.playbackArtworkWall.getId()},
                 {mBinding.driveCheck.getId()},
@@ -216,7 +213,6 @@ public class SettingEnhanceActivity extends BaseActivity {
             return getSwitch(Setting.isWebHomeExtension()) + " · " + webHomeExtension.readyCount + "/" + webHomeExtension.installedCount;
         });
         safeSet("webHomeTheme", mBinding.webHomeThemeText, () -> WebHomeThemeDialog.summary(this));
-        safeSet("webHomeFullscreen", mBinding.webHomeFullscreenText, () -> getSwitch(Setting.isWebHomeFullscreen()));
         safeSet("cspWarmup", mBinding.cspWarmupText, this::getCspWarmupText);
         safeSet("playbackArtworkWall", mBinding.playbackArtworkWallText, () -> getSwitch(Setting.isPlaybackArtworkWall()));
         safeSet("playbackWebhook", mBinding.playbackWebhookText, () -> ViewingRecordSyncStore.summary(this));
@@ -358,12 +354,6 @@ public class SettingEnhanceActivity extends BaseActivity {
         Setting.putPlaybackArtworkWall(!Setting.isPlaybackArtworkWall());
         setSummary(mBinding.playbackArtworkWallText, getSwitch(Setting.isPlaybackArtworkWall()));
     }
-
-    private void setWebHomeFullscreen(View view) {
-        Setting.putWebHomeFullscreen(!Setting.isWebHomeFullscreen());
-        setSummary(mBinding.webHomeFullscreenText, getSwitch(Setting.isWebHomeFullscreen()));
-    }
-
 
     private void setCspWarmup(View view) {
         CspWarmupDialog.show(this, this::setText);

@@ -729,12 +729,14 @@ public class Setting {
         Prefers.put("web_home_theme_trusted_url", url);
     }
 
-    public static boolean isWebHomeFullscreen() {
-        return Prefers.getBoolean("web_home_fullscreen", true);
-    }
-
-    public static void putWebHomeFullscreen(boolean fullscreen) {
-        Prefers.put("web_home_fullscreen", fullscreen);
+    /**
+     * 已下线的「WebHome 主页全屏」开关留下的键：启动时清一次。
+     *
+     * <p>全屏档（顶栏/系统栏隐藏、底栏收成悬浮）连同开关一起删了，WebHome 恒按 normal 摆位；
+     * 旧设备上这个值只会让人以为还能整站全屏。幂等，没有副作用。
+     */
+    public static void purgeWebHomeFullscreen() {
+        Prefers.remove("web_home_fullscreen");
     }
 
     /**

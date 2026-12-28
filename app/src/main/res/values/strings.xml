@@ -3785,4 +3785,26 @@
     <string name="hiker_clipboard_cloud_message">A hiker mini-program code is in the clipboard. Import it now?</string>
 <string name="hiker_clipboard_import">Import</string>
 <string name="player_audio_flag">Lines</string>
+
+    <!-- 网址站：选择站点界面里用户自建的、整站交给 WebHome 加载的站点 -->
+    <string name="web_site_entry">Web site</string>
+    <string name="web_site_entry_desc">Add a web site</string>
+    <string name="web_site_add_title">New web site</string>
+    <string name="web_site_edit_title">Web site settings</string>
+    <string name="web_site_name">Site name</string>
+    <string name="web_site_name_hint">Shown as “name | web” in the site list</string>
+    <string name="web_site_url">Site URL</string>
+    <string name="web_site_url_hint">https://…</string>
+    <string name="web_site_adblock">Ad filter</string>
+    <string name="web_site_adblock_summary">Only for this site; the global switch is untouched</string>
+    <string name="web_site_sniffer">Media sniffer</string>
+    <string name="web_site_sniffer_summary">Only for this site; the global switch is untouched</string>
+    <string name="web_site_save">Save</string>
+    <string name="web_site_delete">Delete site</string>
+    <string name="web_site_name_empty">Enter a site name</string>
+    <string name="web_site_url_empty">Enter an http/https URL</string>
+    <string name="web_site_save_failed">Failed to save this site</string>
+    <string name="web_site_push_info">Open %1$s on your phone to type the name and URL, separated by “|”</string>
+    <string name="web_site_saved">Web site added</string>
+    <string name="web_site_deleted">Web site deleted</string>
 </resources>

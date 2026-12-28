@@ -44,8 +44,6 @@ public class HttpHelper {
      * 连接 10s 超时），跟着 webhtv 走 30s，规则里显式写了 {@code timeout} 的仍按规则的来。
      */
     private static final long DEFAULT_TIMEOUT_SECONDS = 30;
-    private static volatile OkHttpClient redirectClient;
-    private static volatile OkHttpClient noRedirectClient;
 
     public interface HeadersInterceptor {
         /** 返回 false 表示已拦截：不再读 body。 */
@@ -118,9 +116,12 @@ public class HttpHelper {
     /**
      * 同一站点两次请求的最小间隔。海阔原实现没有节流，规则一被宿主多线程跑起来就会连发
      * （实测翻页时 30 秒内打了 11 个页面请求，之后就被站点按 IP 断连）；这里给每个 host 兜一个
-     * 最小间隔，把突发抹平，代价只是每页多几百毫秒。
+     * 最小间隔，把突发抹平。
+     *
+     * <p>降到 150ms：一次取址要串行连发 token/list/歌曲地址/歌词 4~6 个同域请求，400ms 的间隔
+     * 光排队就白等 2 秒（海阔本体同一段 10 秒内跑完）。150ms 仍足以把翻页突发拉开。</p>
      */
-    private static final long SITE_MIN_GAP_MS = 400L;
+    private static final long SITE_MIN_GAP_MS = 150L;
     /** 排队上限：并发请求多时不让某个请求等到天荒地老，超过就按上限等，剩下的靠调用方超时兜。 */
     private static final long MAX_THROTTLE_WAIT_MS = 1500L;
     private static final java.util.concurrent.ConcurrentHashMap<String, Long> LAST_HOST_FETCH = new java.util.concurrent.ConcurrentHashMap<>();
@@ -272,7 +273,11 @@ public class HttpHelper {
             int attempts = retryable ? 2 : 1;
             IOException lastError = null;
             for (int attempt = 1; attempt <= attempts; attempt++) {
+                long headerMs = 0;
+                long bodyMs = 0;
+                long attemptStart = System.currentTimeMillis();
                 try (Response response = client.newCall(request).execute()) {
+                    headerMs = System.currentTimeMillis() - attemptStart;
                     FetchResponse fetchResponse = new FetchResponse();
                     fetchResponse.realUrl = response.request().url().toString();
                     fetchResponse.statusCode = response.code();
@@ -283,6 +288,7 @@ public class HttpHelper {
                         ResponseBody responseBody = response.body();
                         if (responseBody != null) {
                             byte[] bytes = responseBody.bytes();
+                            bodyMs = System.currentTimeMillis() - attemptStart - headerMs;
                             fetchResponse.fetchResult = toHex ? bytesToHex(bytes) : decode(bytes, charset);
                         }
                     }
@@ -295,7 +301,10 @@ public class HttpHelper {
                         json.put("error", fetchResponse.error);
                         return json.toJSONString();
                     }
-                    HikerLog.d("fetch 用时 %dms：%s", System.currentTimeMillis() - start, url);
+                    // 分阶段耗时：响应头到手（含 DNS/建连/TLS/等首字节）与读正文分开记。
+                    // 慢在「头」和慢在「正文」的处置完全不同，只有这一行能区分，别再猜。
+                    HikerLog.d("fetch 用时 %dms（响应头 %dms + 正文 %dms + 第%d次）：%s",
+                            System.currentTimeMillis() - start, headerMs, bodyMs, attempt, url);
                     return fetchResponse.fetchResult == null ? "" : fetchResponse.fetchResult;
                 } catch (IOException e) {
                     lastError = e;
@@ -303,13 +312,9 @@ public class HttpHelper {
                     // 只会在中断状态上立刻抛 interrupted，把一次超时变成两条失败噪音。
                     if (Thread.currentThread().isInterrupted()) break;
                     if (attempt < attempts) {
+                        // 不再 sleep：OkHttp 已开着 retryOnConnectionFailure，断流会在同一次
+                        // execute 里自己换连接；这里多睡 300ms 只是白等。
                         HikerLog.w("fetch 连接失败，重试 1 次：%s %s", url, String.valueOf(e.getMessage()));
-                        try {
-                            Thread.sleep(300);
-                        } catch (InterruptedException interrupted) {
-                            Thread.currentThread().interrupt();
-                            break;
-                        }
                     }
                 }
             }
@@ -385,9 +390,22 @@ public class HttpHelper {
         return sb.toString();
     }
 
+    /**
+     * 连接池全局共享：以前不同 timeout 各建一个 client、各带一个连接池，规则一次取址要连发
+     * token → list → 歌曲地址 → 歌词四五个同域请求，等于次次冷 DNS/冷握手。海阔本体是单例
+     * okgo client，连接一直复用，这一段是它十秒能跑完、我们几十秒的差距之一。
+     */
+    private static final okhttp3.ConnectionPool SHARED_POOL =
+            new okhttp3.ConnectionPool(8, 5, TimeUnit.MINUTES);
+    /** 按「是否跟随跳转 + 超时秒数」缓存 client，别再每次 new。 */
+    private static final java.util.concurrent.ConcurrentHashMap<String, OkHttpClient> CLIENTS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     private static OkHttpClient client(boolean followRedirect, int timeoutSeconds) {
         long timeout = timeoutSeconds > 0 ? timeoutSeconds : DEFAULT_TIMEOUT_SECONDS;
-        if (followRedirect && timeoutSeconds <= 0 && redirectClient != null) return redirectClient;
+        String key = (followRedirect ? "r" : "n") + "|" + timeout;
+        OkHttpClient cached = CLIENTS.get(key);
+        if (cached != null) return cached;
         OkHttpClient client = new OkHttpClient.Builder()
                 // 只用 HTTP/1.1：这类片站大多挂在 Cloudflare 后面，ALPN 协商到 h2 后
                 // 服务端常不吐数据帧，客户端只能干等到读超时（实测同一地址
@@ -395,21 +413,24 @@ public class HttpHelper {
                 // 报 InterruptedIOException: Http2Stream.waitForIo）。禁用 h2 后
                 // 抓取耗时和「海阔视界里 1~2 秒」对齐。
                 .protocols(java.util.Collections.singletonList(okhttp3.Protocol.HTTP_1_1))
+                .connectionPool(SHARED_POOL)
                 .followRedirects(followRedirect)
                 .followSslRedirects(followRedirect)
                 .connectTimeout(timeout, TimeUnit.SECONDS)
                 .readTimeout(timeout, TimeUnit.SECONDS)
                 .writeTimeout(timeout, TimeUnit.SECONDS)
-                .retryOnConnectionFailure(false)
+                // 海阔（okgo 的 OkHttp 3.x）这里是默认的 true：服务端中途断流
+                // （日志里 kuwo 的 "unexpected end of stream"）会让 OkHttp 自己换一条连接
+                // 再试一次，往往几百毫秒就拿到；我们关掉后是直接判失败、再 sleep + 冷连重来，
+                // 一次断流就被放大成几十秒。已发出的 POST 不会被重放，只有连接阶段失败才重试。
+                .retryOnConnectionFailure(true)
                 .build();
-        if (followRedirect && timeoutSeconds <= 0) redirectClient = client;
-        if (!followRedirect) noRedirectClient = client;
-        return client;
+        OkHttpClient previous = CLIENTS.putIfAbsent(key, client);
+        return previous == null ? client : previous;
     }
 
     public static OkHttpClient getNoRedirectHttpClient() {
-        if (noRedirectClient == null) client(false, 0);
-        return noRedirectClient;
+        return client(false, 0);
     }
 
     public static void addTagForThread(Object tag) {

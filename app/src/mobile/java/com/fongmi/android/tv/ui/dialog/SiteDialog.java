@@ -97,6 +97,7 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         TextViewCompat.setCompoundDrawableTintList(binding.keyword, theme.accent());
         theme.tint(binding.block);
         theme.tint(binding.search);
+        theme.tint(binding.webSite);
         adapter = new SiteAdapter(this, theme);
         groupAdapter = new SiteGroupAdapter(this::onGroupClick, theme);
         groups = getGroups();
@@ -197,6 +198,7 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         });
         binding.block.setOnClickListener(this::onBlockToggle);
         binding.search.setOnClickListener(this::onColumnToggle);
+        binding.webSite.setOnClickListener(this::onWebSiteAdd);
     }
 
     private void onBlockToggle(View view) {
@@ -209,6 +211,55 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         setGroupView();
         filter();
         binding.recycler.scrollToPosition(0);
+    }
+
+    /** 新建网址站：填名称 + 网址，整站交给 WebHome 加载。 */
+    private void onWebSiteAdd(View view) {
+        Util.hideKeyboard(binding.keyword);
+        WebSiteAddDialog.create().show(requireActivity(), new WebSiteAddDialog.Callback() {
+            @Override
+            public void onSaved(Site site) {
+                reloadSites(site);
+            }
+
+            @Override
+            public void onDeleted(Site site) {
+                reloadSites(null);
+            }
+        });
+    }
+
+    /** 网址站的设置入口：与新建同一个对话框（预填当前值），删除也收在里面。 */
+    @Override
+    public void onWebSiteClick(int position, Site item) {
+        Util.hideKeyboard(binding.keyword);
+        WebSiteAddDialog.create().editing(item).show(requireActivity(), new WebSiteAddDialog.Callback() {
+            @Override
+            public void onSaved(Site site) {
+                reloadSites(site);
+            }
+
+            @Override
+            public void onDeleted(Site site) {
+                reloadSites(null);
+            }
+        });
+    }
+
+    /**
+     * 站点清单已经被 {@code VodConfig.refreshWebSites()} 重建，这里把面板跟着重读一遍：
+     * 分组、搜索结果、列数都不动，只换数据，并把刚建/刚改的那一条滚进视野。
+     */
+    private void reloadSites(Site highlight) {
+        groups = getGroups();
+        setGroupView();
+        adapter.reloadSites();
+        filter();
+        if (highlight != null) {
+            int index = adapter.getItems().indexOf(highlight);
+            if (index < 0) index = adapter.getSelectedPosition();
+            binding.recycler.post(() -> binding.recycler.scrollToPosition(Math.max(0, index)));
+        }
     }
 
     private void onColumnToggle(View view) {
