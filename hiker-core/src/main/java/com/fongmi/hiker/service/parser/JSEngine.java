@@ -44,6 +44,7 @@ import org.mozilla.javascript.JavaScriptException;
 import org.mozilla.javascript.NativeArray;
 import org.mozilla.javascript.NativeJavaObject;
 import org.mozilla.javascript.NativeObject;
+import org.mozilla.javascript.NativeJSON;
 import org.mozilla.javascript.RhinoException;
 import org.mozilla.javascript.Scriptable;
 import org.mozilla.javascript.ScriptableObject;
@@ -331,6 +332,25 @@ public class JSEngine {
                 return (String) re;
             } else if (re instanceof Undefined) {
                 return "undefined";
+            } else if (re instanceof Scriptable) {
+                // 脚本直接 `return {urls:[…],names:[…],headers:[…]}` 时，`re + ""` 只会给出
+                // "[object Object]"。海阔的末层解析就是这种写法（咸鱼影视 的集地址
+                // `…/index.m3u8@lazyRule=function(u,n){return {urls:[u],names:[n],headers:[{Referer,User-Agent}]}}`），
+                // 本体拿到的是这段播放数据、按 urls/names/headers 起播；转成 "[object Object]"
+                // 就成了一条非法地址，播放器只能报「播放地址加载失败」（日志实证：
+                // player lazyRule 解析出地址 url=[object Object]）。
+                // 所以对象/数组一律序列化成 JSON 再交出去，上层的播放数据解析（PlayListParser）
+                // 本来就会按 urls/names/headers 拆。
+                try {
+                    Object json = NativeJSON.stringify(rhino, scope, re, null, null);
+                    if (json != null && !(json instanceof Undefined)) {
+                        String text = String.valueOf(json);
+                        if (!TextUtils.isEmpty(text) && !"null".equals(text)) return text;
+                    }
+                } catch (Exception ignored) {
+                    // 序列化不了（含 Java 对象、循环引用等）就退回老做法，不影响别的规则
+                }
+                return re + "";
             } else {
                 return re + "";
             }

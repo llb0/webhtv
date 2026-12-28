@@ -10,6 +10,7 @@ import com.fongmi.hiker.service.parser.JSEngine;
 import com.fongmi.hiker.service.parser.HttpHelper;
 import com.fongmi.hiker.service.parser.JsEngineBridge;
 import com.fongmi.hiker.ui.base.BaseCallback;
+import com.fongmi.hiker.ui.home.enums.HomeActionEnum;
 import com.fongmi.hiker.ui.home.model.ArticleList;
 import com.fongmi.hiker.ui.home.model.ArticleListPageRule;
 import com.fongmi.hiker.ui.home.model.ArticleListRule;
@@ -168,11 +169,21 @@ public final class HikerEngine {
         final CountDownLatch latch = new CountDownLatch(1);
         final List<ArticleList> holder = new ArrayList<>();
         final int refreshBefore = JSEngine.getInstance().refreshPageCount();
+        // 页面脚本可以多次下发：setResult 先交框架，之后每次 addItemAfter/deleteItem 都会把
+        // <b>整张条目表</b>再回推一次（id 语义是「改当前这一页」，不是「往列表尾部追加一条」）。
+        // 以前这里无条件 addAll，把「框架」和「每次改动后的整表」叠在一起：青花瓷影视 首页
+        // 302 条原始条目里有 110 条是同一批影片的拷贝，筛选条上两排一模一样的分类，
+        // 详情页「播放列表 6」显示两遍，规则用来占位的 LOADING 大图删了还在。
+        // 海阔本体对整表下发是替换：这里按 action 区分——整页新表（ARTICLE_LIST_NEW）替换，
+        // 其余（翻页 ARTICLE_LIST 追加）仍按累加。
+        final long[] lastCallbackAt = {0L};
         lastRunRefreshed = false;
         BaseCallback<ArticleList> callback = new BaseCallback<ArticleList>() {
             @Override
             public void bindArrayToView(String action, List<ArticleList> data) {
+                if (HomeActionEnum.ARTICLE_LIST_NEW.equals(action)) holder.clear();
                 if (data != null) holder.addAll(data);
+                lastCallbackAt[0] = System.currentTimeMillis();
                 latch.countDown();
             }
 
@@ -193,10 +204,13 @@ public final class HikerEngine {
             JsEngineBridge.parseHomeCallBack(target, rule.getCol_type(), rule, findRule, html, true, callback);
         }
         // 不干等整个超时：规则一旦调 refreshPage，本轮就不会再有回调，立刻收手去重跑。
+        // 收到一次结果也不能马上收手：整表还会在后续 addItem/deleteItem 里继续刷新，
+        // 收到后要静一小会儿（SETTLE_MS）确认没有新下发，才把最后那份整表交出去。
         long deadline = System.currentTimeMillis() + TIMEOUT_SECONDS * 1000L;
         while (System.currentTimeMillis() < deadline) {
             try {
-                if (latch.await(200, TimeUnit.MILLISECONDS)) break;
+                if (latch.getCount() == 0 && System.currentTimeMillis() - lastCallbackAt[0] >= SETTLE_MS) break;
+                latch.await(100, TimeUnit.MILLISECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 break;
@@ -209,6 +223,9 @@ public final class HikerEngine {
         }
         return holder;
     }
+
+    /** 页面结果下发后，等这么久没有新下发就认为这张页已经给完了（整表刷新是同步连续的）。 */
+    private static final long SETTLE_MS = 200L;
 
     /**
      * 取页面源码。hiker 的 ua 字段是枚举（pc / mobile / auto），不是真 UA 串，

@@ -1162,9 +1162,19 @@ public class HikerPageSession {
         JSONArray episodes = new JSONArray();
         java.util.List<com.fongmi.hiker.engine.PlayListParser.Episode> episodeList = new java.util.ArrayList<>();
         java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
+        // 详情页底部的「相关推荐 / 猜你喜欢」和选集用同一种海报卡片，isEpisodeItem 分不出：
+        // 青花瓷影视 6 集的详情页后面跟了 12 条推荐，交给播放页就成了 18 集（集名全是别的片）。
+        // 按片 id 认：地址指向另一部片的详情页（hiker://page/…?vid=<别的>）的条目不属于这一页的集。
+        String pageVid = HikerSpider.vidOfDetailUrl(page.url);
+        int skippedOther = 0;
         for (ArticleList item : page.raw) {
             if (!HikerSpider.isEpisodeItem(item)) continue;
             String link = item.getUrl() == null ? "" : item.getUrl().trim();
+            String otherVid = HikerSpider.otherVodVid(link, pageVid);
+            if (!TextUtils.isEmpty(otherVid)) {
+                skippedOther++;
+                continue;
+            }
             // 图集条目（pics://）不是一集：海阔视图自己出图集浮层，塞进播放器只会是一集播不出来的空白。
             if (link.isEmpty() || link.startsWith("pics://") || !seen.add(link)) continue;
             JSONObject ep = new JSONObject();
@@ -1173,6 +1183,10 @@ public class HikerPageSession {
             episodes.put(ep);
             episodeList.add(com.fongmi.hiker.engine.PlayListParser.newEpisode(
                     HikerSpider.stripHtml(item.getTitle()), link));
+        }
+        if (skippedOther > 0) {
+            SpiderDebug.log(TAG, "hikerView 选集跳过别的片的推荐条目 %d 条 本页vid=%s 片名=%s",
+                    skippedOther, pageVid, brief(page.title));
         }
         if (episodes.length() < 2) {
             // 为什么会退化成「只推一集」：这一页能被认成剧集的条目不足两条。

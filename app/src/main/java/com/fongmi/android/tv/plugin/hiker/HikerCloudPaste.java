@@ -126,16 +126,34 @@ public final class HikerCloudPaste {
     private HikerCloudPaste() {
     }
 
-    /** 这条文本是不是云剪贴板口令。 */
+    /** 这条文本是不是云剪贴板口令（整段里任意一行认得出就算：海阔导出还会再跟一行「小程序：xxx」）。 */
     public static boolean canParse(String text) {
-        String first = firstLine(text);
-        return isBailan(first) || isNetcut(first) || isCmd(first) || isNotes(first) || isHaste(first)
-                || isPaste(first) || isTxtpad(first);
+        return !firstCode(text).isEmpty();
+    }
+
+    private static boolean matchesAny(String value) {
+        return isBailan(value) || isNetcut(value) || isCmd(value) || isNotes(value) || isHaste(value)
+                || isPaste(value) || isTxtpad(value);
+    }
+
+    /**
+     * 从整段文本里挑出第一行口令。
+     *
+     * <p>不能只看第一行：海阔导出的分享文本可能口令在前、{@code 小程序：xxx} 在后（也可能反过来
+     * 夹着别的说明），所以逐行扫，认得出哪行就用哪行。
+     */
+    private static String firstCode(String text) {
+        if (text == null) return "";
+        for (String line : text.replace("\r", "").split("\n")) {
+            String value = line.trim();
+            if (!value.isEmpty() && matchesAny(value)) return value;
+        }
+        return "";
     }
 
     /** 口令属于哪个云剪贴板，用于询问用户「要不要联网取内容」时把服务说清楚。 */
     public static String serviceName(String text) {
-        String first = firstLine(text);
+        String first = firstCode(text);
         if (isBailan(first)) return "云6 pasteme";
         if (isNetcut(first)) return "云2 netcut";
         if (isPaste(first)) return "云1 pastebin";
@@ -152,7 +170,7 @@ public final class HikerCloudPaste {
      * @return 取到的内容；口令不合法、网络失败、服务端没有内容时返回空串
      */
     public static String fetch(String text) {
-        String first = firstLine(text);
+        String first = firstCode(text);
         if (isBailan(first)) return fetchBailan(first);
         if (isNetcut(first)) return fetchNetcut(first);
         if (isCmd(first)) return fetchDom(first.replace(CMD, CMD_HOST), CMD_DOM, CMD_HOST);
@@ -201,9 +219,9 @@ public final class HikerCloudPaste {
     }
 
     private static String fetchBailan(String first) {
+        // 「@密码」是口令的一部分，必须原样留在地址上：服务端按它鉴权，
+        // 截掉后 GET /api/getContent/<path> 会回 4001 鉴权失败（实测保留 @ 才返回 SUCCESS）。
         String url = first.replace(BAILAN, BAILAN_HOST);
-        int at = url.indexOf('@');
-        if (at >= 0) url = url.substring(0, at);
         if (!url.contains(BAILAN_TAG)) return "";
         url = url.replace(BAILAN_TAG, BAILAN_GET);
         String body = get(url, BAILAN_HOST + "/");
@@ -526,13 +544,6 @@ public final class HikerCloudPaste {
     }
 
     /** 海阔只认第一行（口令后面可能跟一段说明文字）。 */
-    private static String firstLine(String text) {
-        if (text == null) return "";
-        String value = text.trim();
-        int index = value.indexOf('\n');
-        return index >= 0 ? value.substring(0, index).trim() : value;
-    }
-
     private static String brief(String text) {
         if (text == null) return "";
         return text.length() > 120 ? text.substring(0, 120) + "…" : text;

@@ -377,8 +377,9 @@ public final class HikerImportDialog {
                 if (!TextUtils.isEmpty(value)) {
                     try {
                         ClipboardManager manager = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
-                        if (manager != null) manager.setPrimaryClip(ClipData.newPlainText("hiker", value));
-                        SpiderDebug.log(TAG, "export cloud ok id=%s title=%s len=%d", id, title, value.length());
+                        String clip = withMiniProgram(value, title);
+                        if (manager != null) manager.setPrimaryClip(ClipData.newPlainText("hiker", clip));
+                        SpiderDebug.log(TAG, "export cloud ok id=%s title=%s len=%d", id, title, clip.length());
                     } catch (Throwable e) {
                         SpiderDebug.log(TAG, "export cloud clipboard fail id=%s msg=%s", id, e.getMessage());
                     }
@@ -386,6 +387,18 @@ public final class HikerImportDialog {
                 Notify.show(text);
             });
         }, "hiker-cloud-export").start();
+    }
+
+    /**
+     * 云剪贴口令复制给人时带一行「小程序：&lt;名字&gt;」：照海阔导出的口径，
+     * 对方粘回去一眼能看出这是哪个小程序。
+     *
+     * <p>导入侧只认第一行（{@code HikerCloudPaste.canParse/fetch} 都按 {@code firstLine} 取口令），
+     * 第二行不参与解析，所以加这一行不会把自家导入弄坏。
+     */
+    private static String withMiniProgram(String code, String title) {
+        String name = title == null ? "" : title.trim();
+        return TextUtils.isEmpty(name) ? code : code + "\n小程序：" + name;
     }
 
     private static void copyCommand(Activity activity, String id, String title) {

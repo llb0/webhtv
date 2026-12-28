@@ -2435,6 +2435,14 @@ public class HikerSpider extends Spider {
                     SpiderDebug.log(TAG, "player lazyRule 返回提示「%s」，仍按原地址嗅探 base=%s",
                             resolved.substring("toast://".length()), base);
                     url = base;
+                } else if (resolved.trim().startsWith("{")) {
+                    // 规则末层直接给整段播放数据（`{urls:[…],names:[…],headers:[…]}`，咸鱼影视的集地址就是这种）。
+                    // 这段不是地址：里面的 urls 值可能自带 # 片段、names 里也可能有 #，
+                    // 按地址标记去剥会把它割断，所以原样交给下面的播放数据解析（它自己取 urls[0] 并带走 headers）。
+                    url = resolved.trim();
+                    fromRule = true;
+                    SpiderDebug.log(TAG, "player lazyRule 解析出播放数据 json len=%d head=%s",
+                            url.length(), url.substring(0, Math.min(160, url.length())));
                 } else {
                     url = stripMarks(resolved);
                     fromRule = true;
@@ -4823,6 +4831,29 @@ public class HikerSpider extends Spider {
         // 判据只用「名字是否被分类栏那一排覆盖」，不看具体类名 —— 聚合大全V2 的 影视/音乐/听书/短剧
         // 才是大类，电影/剧集/综艺/动漫 是「影视」下面的子类，不在这排里，所以照旧保留。
         java.util.Set<String> barNames = classBarNames(classRow);
+        // 大类模式（module-classes）走的是 moduleFilters(items) → chipFilterGroups(items, null)，
+        // 这里的 classRow 是 null，barNames 就是空集 —— 于是下面两条「与顶部分类栏同集的组不重复挂」
+        // 在这种站上从来没生效过：咸鱼影视 顶部一排 电影/连续剧/综艺/动漫/电影解说 已经在分类栏，
+        // 筛选条上又挂了一份一模一样的（截图实证）。大类模式下顶部那一排由 moduleRow 给出，
+        // 用它兜底取名：判据仍然是「组里所有选项名都被这一排覆盖」，不按类名写死，
+        // 子类（聚合大全V2 电影/剧集… 在「影视」之下）不在这排里，照旧保留。
+        if (barNames.isEmpty()) barNames = classBarNames(moduleRow(items));
+        // 第三种来源：本页既没有大类行、调用方也没给分类栏（动态分类页 / 分类页传的就是 null），
+        // 但**整页除了这一排 chip 之外没有任何「带组名的维度行」**（没有「类型：」「地区：」「年份：」
+        // 这类筛选维度）。这种页面里那排 chip 本身就是分类栏 —— 咸鱼影视 的规则原文就是这种：
+        // renderHome 只 push 7 个 flex_button（电影/连续剧/综艺/动漫/电影解说/体育/短剧，点击
+        // putMyVar('xy_cat',k)+refreshPage）加一个搜索框，没有任何 filter_tag 行。
+        // 宿主已经把这一排当分类栏交给顶部，筛选条上再挂一份「站点」组就是同一层出现两次
+        // （日志实证：filters=1 站点:7，与截图那排重名完全一致）。
+        // 判据刻意收窄：必须有维度组的站（短剧的 七猫/河马 ⇄ 之下还有「类型：」）不触发，
+        // 它的站点层仍然挂在筛选条上 —— 那是「分类栏之下的站点/档位」，不是分类栏的拷贝。
+        if (barNames.isEmpty() && classRow == null && !hasLabeledDimRow(items)) {
+            barNames = classBarNames(pickClassRow(items));
+            if (!barNames.isEmpty()) {
+                SpiderDebug.log(TAG, "筛选 本页只有分类栏这一排、没有维度行 → 按它取顶部名字 项=%d（站点层同集不再重复挂）",
+                        barNames.size());
+            }
+        }
         for (java.util.Iterator<java.util.Map.Entry<String, JSONArray>> it = groups.entrySet().iterator(); it.hasNext(); ) {
             java.util.Map.Entry<String, JSONArray> entry = it.next();
             if ("分类".equals(entry.getKey())) continue;
@@ -4897,6 +4928,26 @@ public class HikerSpider extends Spider {
             if (!TextUtils.isEmpty(name)) names.add(name);
         }
         return names;
+    }
+
+    /**
+     * 本页有没有「带组名的筛选维度行」（「类型：」「地区：」「年份：」「排序：」这类）。
+     *
+     * <p>用来区分「这排 chip 就是分类栏」和「这排 chip 是分类栏之下的站点/档位层」：
+     * 有维度行的站点（短剧的 七猫/河马 ⇄ 之下还挂着「类型：」）属于后者，分类栏与站点层是两层，
+     * 筛选条上的站点组必须留着；整页只有这一排 chip 的站点（咸鱼影视 这种 renderHome 只 push
+     * 一排 flex_button + 搜索框）属于前者，那排就是分类栏本身，条上再来一份就是重复。
+     *
+     * <p>站点层自己的组名（「站点：」「平台：」）不算维度行 —— 那是分类栏这一层的名字。
+     */
+    private boolean hasLabeledDimRow(List<ArticleList> items) {
+        if (items == null) return false;
+        for (List<ArticleList> row : controlRows(items)) {
+            if (filterTagIndex(row) < 0) continue;
+            if (isSiteLayerLabel(rowLabel(row))) continue;
+            return true;
+        }
+        return false;
     }
 
     /** 这一组的选项名字是否全在给定集合里（即「跟顶部分类栏是同一批」）。单项组不算同集（那只是普通按钮）。 */
@@ -5671,10 +5722,14 @@ public class HikerSpider extends Spider {
         logItemShapes(rule, items);
         JSONArray list = new JSONArray();
         if (items == null) return list;
+        // 本规则 pages 表里每个子页的规则体（path → js 规则）。用来判断「hiker://page/xx」这一条
+        // 点开是详情页还是一层列表 —— 见 isDetailPageItem。
+        java.util.Map<String, String> pageRules = pageRulesOf(rule);
         // 解析出来的条目有多少因为「没标题 / 空对象」被丢掉，必须留痕：
         // 之前这类条目静默消失，页面上只表现为「少了几条」，查不出是规则给空了还是我们丢了。
         int emptyItems = 0;
         int skippedNoUrl = 0;
+        int skippedClickCard = 0;
         for (ArticleList item : items) {
             if (item == null || TextUtils.isEmpty(item.getTitle())) {
                 emptyItems++;
@@ -5695,6 +5750,17 @@ public class HikerSpider extends Spider {
                 list.put(vod);
                 continue;
             }
+            // 纯点击卡（河豚首页的「热门电影/热门剧集/热门动漫」这类快捷入口）：
+            // 地址只有宿主标记 #noLoading##noHistory# + 一段 @lazyRule 脚本，脚本干的事就是
+            // putMyVar('jj_cls46','movie') 再 refreshPage()，也就是「点一下把首页切到这个分类」。
+            // 它没有可抓的页面地址（detailPageUrl 剥完只剩空标记，fetch 直接报 no scheme），
+            // 以前被当成普通条目走详情，于是首页第一格出现一张点了播不了的「热门电影」卡片。
+            // 分类栏里本来就有同名分类，这里整条剔掉；播放脚本不会 refreshPage，不会误伤。
+            if (isClickOnlyCard(url)) {
+                skippedClickCard++;
+                SpiderDebug.log(TAG, "toVodList 剔除纯点击卡（点了只是切分类/刷新，无可抓地址） name=%s url=%s", title, url);
+                continue;
+            }
             // 阅读规则的「章节」也是 hiker://page/xx，但它点开是正文、不是又一层列表：
             // 直接当正文条目（text_id）走详情→阅读，别把它变成目录再多套一层。
             boolean readLeaf = isReadRule(rule) && isTextCol(item.getType()) && !isBlankUrl(url);
@@ -5704,7 +5770,7 @@ public class HikerSpider extends Spider {
                 skippedNoUrl++;
                 continue;
             }
-            if (com.fongmi.hiker.engine.HikerEngine.isDirUrl(url) && !readLeaf) {
+            if (com.fongmi.hiker.engine.HikerEngine.isDirUrl(url) && !readLeaf && !isDetailPageItem(url, pageRules)) {
                 // 目录条目：点开是下一层列表（hiker 的 FilmListActivity / 二级列表），
                 // webhtv 里用 vod_tag=folder 走现有的 openFolder 逐层下潜，返回键自然退回上一层。
                 vod.put("vod_id", encode(DIR_ID, title, url, item.getExtra(), null, null));
@@ -5731,12 +5797,138 @@ public class HikerSpider extends Spider {
         if (skippedNoUrl > 0) {
             SpiderDebug.log(TAG, "toVodList 跳过阅读类分区标题/无地址文本行 %d 条，入列表 %d 条", skippedNoUrl, list.length());
         }
+        if (skippedClickCard > 0) {
+            SpiderDebug.log(TAG, "toVodList 剔除纯点击卡 %d 条（首页快捷分类入口），入列表 %d 条", skippedClickCard, list.length());
+        }
         return list;
     }
 
     /** 没有可点地址的行（分区标题、纯排版行）。hiker://empty 是海阔的占位页。 */
     private boolean isBlankUrl(String url) {
         return TextUtils.isEmpty(url) || url.startsWith("hiker://empty");
+    }
+
+    /**
+     * 剥掉 {@code @lazyRule=}/{@code @rule=} 脚本与 {@code #noLoading#} 这类宿主标记后，
+     * 还剩下的页面地址。纯点击卡（{@code #noLoading##noHistory#@lazyRule=…}）返回空串。
+     */
+    private String clickCardPage(String url) {
+        int cut = url.indexOf("@lazyRule=");
+        int rule = url.indexOf("@rule=");
+        if (rule >= 0 && (cut < 0 || rule < cut)) cut = rule;
+        String page = cut < 0 ? url : url.substring(0, cut);
+        page = page.replaceAll("#[^#]*#", "").replaceAll("#[^#]*$", "");
+        return page.trim();
+    }
+
+    /**
+     * 详情页地址里的片 id（{@code vid=…}）。规则没把片 id 放在 query 上时返回空串。
+     */
+    public static String vidOfDetailUrl(String url) {
+        if (TextUtils.isEmpty(url)) return "";
+        int at = url.indexOf("vid=");
+        if (at < 0) return "";
+        String rest = url.substring(at + 4);
+        int end = rest.length();
+        for (int i = 0; i < rest.length(); i++) {
+            char c = rest.charAt(i);
+            if (c == '&' || c == '#' || c == '?' || c == '/' || c == '@') {
+                end = i;
+                break;
+            }
+        }
+        return rest.substring(0, end).trim();
+    }
+
+    /**
+     * 这个条目是不是「别的片」——详情页底部的相关推荐 / 猜你喜欢。
+     *
+     * <p>它们和选集用同一种海报卡片，{@link #isEpisodeItem} 分不出来：青花瓷影视 6 集的详情页后面
+     * 跟了 12 条推荐，一起交给播放页就成 18 集，集名全是别的片。
+     * 两条同时成立才认定：① 条目地址是 {@code hiker://page/} 页面地址（点开能进另一页）；
+     * ② 该地址的 {@code vid} 与本页 {@code vid} 不同。本页取不到 vid 时不判，维持原样。
+     *
+     * @return 别的片的 vid；是这一页自己的条目时返回空串
+     */
+    public static String otherVodVid(String itemUrl, String pageVid) {
+        if (TextUtils.isEmpty(itemUrl) || TextUtils.isEmpty(pageVid)) return "";
+        if (!itemUrl.startsWith("hiker://page/")) return "";
+        String vid = vidOfDetailUrl(itemUrl);
+        if (TextUtils.isEmpty(vid) || vid.equals(pageVid)) return "";
+        return vid;
+    }
+
+    /**
+     * 这条 {@code hiker://page/<path>?…} 打开的是不是「详情页」。
+     *
+     * <p>{@link com.fongmi.hiker.engine.HikerEngine#isDirUrl} 把 {@code hiker://page/} 一律当目录，
+     * 那是按「点开是下一层列表」的常见写法定的。但海阔的 page 只是「打开规则里的这一页」，
+     * 页面是详情还是列表由页规则自己决定 —— 青花瓷影视 的每张海报地址是
+     * {@code hiker://page/erji?rule=青花瓷影视&vid=149063#…}，而 pages 表里的 erji 页是**详情页**
+     * （详情头 + 选集 + 播放解析 + 相关推荐）。按目录处理时点海报会去跑这一页再把它渲染成一层列表，
+     * 页面上就是「点海报只是刷新列表、列表变来变去」（日志实证：dirContent 跑出的是该页的 12 条相关推荐）。
+     *
+     * <p>判据只用规则事实：该页规则里有没有「把取流地址交回播放器」的写法 ——
+     * 选集项的 {@code hiker://empty$}（本体点一条就执行脚本）、直链标记 {@code isVideo=true}、
+     * 播放数据包 {@code {urls:…}}。列表页不会有这些。判不出来的照旧按目录走，不猜。
+     */
+    private boolean isDetailPageItem(String url, java.util.Map<String, String> pageRules) {
+        if (pageRules == null || pageRules.isEmpty() || TextUtils.isEmpty(url)) return false;
+        if (!url.startsWith("hiker://page/")) return false;
+        String rest = url.substring("hiker://page/".length());
+        int cut = rest.length();
+        for (int i = 0; i < rest.length(); i++) {
+            char c = rest.charAt(i);
+            if (c == '?' || c == '#' || c == '@') {
+                cut = i;
+                break;
+            }
+        }
+        String path = rest.substring(0, cut);
+        if (TextUtils.isEmpty(path)) return false;
+        String pageRule = pageRules.get(path);
+        if (TextUtils.isEmpty(pageRule)) return false;
+        boolean detail = pageRule.contains("hiker://empty$") || pageRule.contains("isVideo=true")
+                || pageRule.contains("{ urls:") || pageRule.contains("{urls:");
+        if (detail) {
+            SpiderDebug.log(TAG, "条目地址指向详情页（pages[%s] 自带取流解析），按详情交付 url=%s",
+                    path, briefUrl(url));
+        }
+        return detail;
+    }
+
+    /** 本规则 pages 表：path → 该页规则体。解析失败返回空表（判定退化为原来的目录语义）。 */
+    private java.util.Map<String, String> pageRulesOf(ArticleListRule rule) {
+        java.util.Map<String, String> out = new java.util.HashMap<>();
+        if (rule == null) return out;
+        String pages = rule.getPages();
+        if (TextUtils.isEmpty(pages)) return out;
+        try {
+            JSONArray array = new JSONArray(pages);
+            for (int i = 0; i < array.length(); i++) {
+                JSONObject one = array.optJSONObject(i);
+                if (one == null) continue;
+                String path = one.optString("path");
+                if (!TextUtils.isEmpty(path)) out.put(path, one.optString("rule"));
+            }
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "pages 表解析失败，按目录语义处理 err=%s", e.toString());
+        }
+        return out;
+    }
+
+    /**
+     * 纯点击卡：没有页面地址、点一下只是刷新页面。
+     *
+     * <p>河豚 首页的「热门电影 / 热门剧集 / 热门动漫」这类快捷入口就是它：地址只有宿主标记，
+     * 脚本是 {@code putMyVar('jj_cls46','movie') + refreshPage()}，等于「点击分类栏切到该分类」。
+     * 判据必须两条同时满足：① 剥完没有页面地址；② 脚本里有 {@code refreshPage}——
+     * 播放解析脚本不会刷新页面，所以真正的条目不会被这条规则吃掉。
+     */
+    private boolean isClickOnlyCard(String url) {
+        if (TextUtils.isEmpty(url) || url.indexOf("@lazyRule=") < 0) return false;
+        if (!TextUtils.isEmpty(clickCardPage(url))) return false;
+        return url.contains("refreshPage");
     }
 
     /**
