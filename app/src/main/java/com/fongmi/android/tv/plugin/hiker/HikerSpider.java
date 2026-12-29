@@ -3345,7 +3345,7 @@ public class HikerSpider extends Spider {
             // 毫秒。以前这里写的是 8（按「秒」理解），HttpHelper 改成毫秒口径后这行会变成
             // 8ms 的连接超时，等于把播放列表探测直接废掉（永远超时 → 永远按「探不出来」原样播放）。
             op.put("timeout", 8000);
-            String body = com.fongmi.hiker.service.parser.HttpHelper.fetch(url, op, null, (path, toHex) -> false);
+            String body = com.fongmi.hiker.service.parser.HttpHelper.fetch(url, op, null, (path, toHex, stream) -> false);
             String text = body == null ? "" : body.trim();
             boolean alive = text.startsWith("#EXTM3U") || text.startsWith("#EXT-X") || text.contains("#EXTINF");
             SpiderDebug.log(TAG, "播放列表探测 len=%d alive=%s url=%s", text.length(), String.valueOf(alive), url);

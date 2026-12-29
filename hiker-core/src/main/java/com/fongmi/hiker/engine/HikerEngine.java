@@ -333,7 +333,7 @@ public final class HikerEngine {
         }
         long start = System.currentTimeMillis();
         try {
-            String text = HttpHelper.fetch(target, op, null, (path, toHex) -> false);
+            String text = HttpHelper.fetch(target, op, null, (path, toHex, stream) -> false);
             HikerLog.d("fetchText url=%s len=%d cost=%dms", target, text == null ? 0 : text.length(), System.currentTimeMillis() - start);
             return text == null ? "" : text;
         } catch (Throwable e) {
@@ -357,7 +357,7 @@ public final class HikerEngine {
         }
         long start = System.currentTimeMillis();
         HikerLog.d("fetch start url=%s ua=%s", url, StringUtil.isEmpty(ua) ? "auto" : rule.getUa());
-        String html = HttpHelper.fetch(url, op, null, (path, toHex) -> false);
+        String html = HttpHelper.fetch(url, op, null, (path, toHex, stream) -> false);
         HikerLog.d("fetch done url=%s len=%d cost=%dms", url, html == null ? 0 : html.length(), System.currentTimeMillis() - start);
         return html;
     }

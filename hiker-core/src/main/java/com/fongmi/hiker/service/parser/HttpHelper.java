@@ -5,7 +5,9 @@ import com.alibaba.fastjson.JSONObject;
 import com.fongmi.hiker.compat.HikerLog;
 import com.fongmi.hiker.utils.StringUtil;
 
+import java.io.FilterInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URLEncoder;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -31,8 +33,9 @@ import okhttp3.ResponseBody;
  * <p>原实现基于 okgo，这里换成 webhtv 已在用的 OkHttp，但**选项语义保持原样**：
  * {@code headers/header}、{@code method}（GET/POST/PUT/HEAD）、{@code body}（String 原样 / 对象转 JSON，
  * 非 PUT/GET/HEAD 时自动升级为 POST）、{@code charset}（从 content-type 的 charset= 或 charst= 取）、
- * {@code redirect}、{@code timeout}、{@code toHex}、{@code withHeaders}、{@code onlyHeaders}、
- * {@code withStatusCode}；hiker:// 等私有协议先交给 {@link RuleFetchDelegate}，由它返回内容或 false。
+ * {@code redirect}、{@code timeout}、{@code toHex}、{@code inputStream}、{@code withHeaders}、
+ * {@code onlyHeaders}、{@code withStatusCode}；hiker:// 等私有协议先交给 {@link RuleFetchDelegate}，
+ * 由它返回内容、一个打开的流或 false（{@code inputStream} 时结果本身可能就是流）。
  */
 public class HttpHelper {
 
@@ -54,7 +57,14 @@ public class HttpHelper {
     }
 
     public interface RuleFetchDelegate {
-        Object fetch(String path, boolean toHex);
+        /**
+         * 处理私有协议/本地文件。返回 String 或 InputStream 即最终结果，返回 false 表示「不是我的，正常发请求」。
+         *
+         * <p>{@code inputStream} 对应本体 {@code fetch(url, {inputStream:true})}：本体把
+         * {@code fetchByHiker} 的流旗标直接透给这个委托，本地文件分支据此返回
+         * {@code FileUtil.fileToInputStream}，而不是把文件读成文本。
+         */
+        Object fetch(String path, boolean toHex, boolean inputStream);
     }
 
     public static final class FetchResponse {
@@ -112,7 +122,7 @@ public class HttpHelper {
     }
 
     public static String fetch(String url, Map<String, Object> op) {
-        return fetch(url, op, null, (path, toHex) -> false);
+        return fetch(url, op, null, (path, toHex, stream) -> false);
     }
 
     @SuppressWarnings("unchecked")
@@ -162,7 +172,21 @@ public class HttpHelper {
         }
     }
 
+    /** 文本口径的 {@link #fetchObject}：非文本结果（{@code inputStream:true} 拿到的流）给空串。 */
     public static String fetch(String url, Map<String, Object> op, HeadersInterceptor headersInterceptor, RuleFetchDelegate ruleFetchDelegate) {
+        return text(fetchObject(url, op, headersInterceptor, ruleFetchDelegate));
+    }
+
+    private static String text(Object result) {
+        return result instanceof String ? (String) result : "";
+    }
+
+    /**
+     * 与本体 {@code JSEngine.fetch} 同一口径的入口：结果可能是 String，也可能是一个打开的
+     * InputStream（{@code options.inputStream == true}）。本体对 {@code hiker://} 委托与 http 响应
+     * 都走这条路，所以调用方必须能接住流，而不能再无条件转成文本。
+     */
+    public static Object fetchObject(String url, Map<String, Object> op, HeadersInterceptor headersInterceptor, RuleFetchDelegate ruleFetchDelegate) {
         if (isEmpty(url)) return "";
         // 链接后缀：http://x/a?b=1;POST;gbk;{User-Agent@…}
         // 方法、编码、头表都要真的生效，不能当成地址的一部分发出去（见 LinkOptions 说明）。
@@ -185,6 +209,7 @@ public class HttpHelper {
             boolean withStatusCode = false;
             boolean redirect = true;
             boolean toHex = false;
+            boolean inputStream = false;
             boolean onlyHeaders = false;
             boolean followRedirect = true;
             long timeoutMillis = -1;
@@ -200,6 +225,8 @@ public class HttpHelper {
                 withStatusCode = readBool(op, "withStatusCode", false);
                 redirect = readBool(op, "redirect", true);
                 toHex = readBool(op, "toHex", false);
+                // 本体 HttpHelper：toHex 与 inputStream 是两个独立开关（tryGetBool(map,"inputStream",false)）。
+                inputStream = readBool(op, "inputStream", false);
                 // 本体把 timeout 当毫秒直接交给 okhttp。这里直接按数字取，不再「先转成文本再 parseInt」：
                 // JS 的 10000 到 Java 是 Double，转文本会变成 "10000.0"，parseInt 抛异常后选项被静默忽略。
                 Object timeoutOption = op.get("timeout");
@@ -218,9 +245,10 @@ public class HttpHelper {
             }
             if (onlyHeaders) withHeaders = true;
 
-            // hiker:// 等私有协议：交给调用方的委托，返回 String 即最终结果
-            Object hiker = ruleFetchDelegate == null ? false : ruleFetchDelegate.fetch(url, toHex);
-            if (hiker instanceof String) return (String) hiker;
+            // hiker:// 等私有协议：交给调用方的委托，返回 String（内容）或 InputStream（流）即最终结果
+            Object hiker = ruleFetchDelegate == null ? false : ruleFetchDelegate.fetch(url, toHex, inputStream);
+            if (hiker instanceof String) return hiker;
+            if (hiker instanceof InputStream) return hiker;
 
             if (op != null) {
                 if (headerMap != null) {
@@ -288,7 +316,10 @@ public class HttpHelper {
                 long headerMs = 0;
                 long bodyMs = 0;
                 long attemptStart = System.currentTimeMillis();
-                try (Response response = client.newCall(request).execute()) {
+                Response response = null;
+                boolean keepOpen = false;
+                try {
+                    response = client.newCall(request).execute();
                     headerMs = System.currentTimeMillis() - attemptStart;
                     FetchResponse fetchResponse = new FetchResponse();
                     fetchResponse.realUrl = response.request().url().toString();
@@ -296,6 +327,28 @@ public class HttpHelper {
                     fetchResponse.headers = response.headers().toMultimap();
                     boolean blocked = false;
                     if (headersInterceptor != null) blocked = !headersInterceptor.intercept(fetchResponse.headers);
+                    if (inputStream && !onlyHeaders && !blocked) {
+                        // 与本体一致：{inputStream:true} 交给调用方一个流（response.body().byteStream()），
+                        // 不在这里读成文本。流还没被读完，response 就不能关——包装成
+                        // ResponseStream，由规则 closeMe 关流时连带关掉连接，否则连接池会被占死。
+                        ResponseBody responseBody = response.body();
+                        if (responseBody == null) return "";
+                        InputStream stream = new ResponseStream(responseBody.byteStream(), response);
+                        keepOpen = true;
+                        HikerLog.d("fetch 返回流（inputStream）：%dms %s", System.currentTimeMillis() - start, url);
+                        if (withHeaders || withStatusCode) {
+                            // 本体这一分支返回的是把流塞进 body 的 JSON 对象（不转文本），照抄；
+                            // 规则同时要头又要流的情况极少，能用头就行。
+                            JSONObject json = new JSONObject();
+                            json.put("body", stream);
+                            json.put("headers", fetchResponse.headers);
+                            json.put("url", fetchResponse.realUrl);
+                            json.put("statusCode", fetchResponse.statusCode);
+                            json.put("error", fetchResponse.error);
+                            return json;
+                        }
+                        return stream;
+                    }
                     if (!onlyHeaders && !blocked) {
                         ResponseBody responseBody = response.body();
                         if (responseBody != null) {
@@ -335,6 +388,9 @@ public class HttpHelper {
                         // execute 里自己换连接；这里多睡 300ms 只是白等。
                         HikerLog.w("fetch 连接失败，重试 1 次：%s %s", url, String.valueOf(e.getMessage()));
                     }
+                } finally {
+                    // 流交出去的那次不能关（关了调用方就读不到数据），其余情况在这里收尾。
+                    if (response != null && !keepOpen) response.close();
                 }
             }
             HikerLog.e(lastError, "fetch failed url=%s", url);
@@ -597,5 +653,33 @@ public class HttpHelper {
         List<String> list = new ArrayList<>();
         for (String v : values) list.add(v);
         return list;
+    }
+
+    /**
+     * {@code fetch(url,{inputStream:true})} 交出去的流。
+     *
+     * <p>本体这里是 okgo 的 {@code response.body().byteStream()}，配规则里的 {@code closeMe(...)} 关闭。
+     * 我们直接返回 okhttp 的流，但 okhttp 的流只有在 {@code Response} 被关闭时才真正释放连接，
+     * 所以把 response 挂在流上：关流就连带关连接（这正是 closeMe 的语义）。规则漏关时，
+     * 连接会在下一次同 host 请求重新建，不会永久占住连接池。
+     */
+    private static final class ResponseStream extends FilterInputStream {
+        private Response response;
+
+        ResponseStream(InputStream in, Response response) {
+            super(in);
+            this.response = response;
+        }
+
+        @Override
+        public void close() throws IOException {
+            try {
+                super.close();
+            } finally {
+                Response r = response;
+                response = null;
+                if (r != null) r.close();
+            }
+        }
     }
 }

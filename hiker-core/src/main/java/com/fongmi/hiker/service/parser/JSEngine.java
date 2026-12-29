@@ -1,5 +1,6 @@
 package com.fongmi.hiker.service.parser;
 
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.text.TextUtils;
 import android.util.Base64;
@@ -1121,7 +1122,7 @@ public class JSEngine {
     @JSAnnotation(returnType = ReturnType.STRING)
     public String request(@Parameter("url") String url, @Parameter("options") Object options, @Parameter("ruleKey") Object ruleKey) {
         Object op = generateRequestOptions(options);
-        return fetch(url, op, ruleKey);
+        return text(fetch(url, op, ruleKey));
     }
 
     private Object generateRequestOptions(Object options) {
@@ -1197,15 +1198,15 @@ public class JSEngine {
     }
 
     public String fetchWithHeaders(String url, Object options, Object ruleKey) {
-        return fetch(url, generateHeadersOptions(options), ruleKey);
+        return text(fetch(url, generateHeadersOptions(options), ruleKey));
     }
 
     public String fetchOnlyHeaders(String url, Object options, Object ruleKey) {
-        return fetch(url, generateOnlyHeadersOptions(options), ruleKey);
+        return text(fetch(url, generateOnlyHeadersOptions(options), ruleKey));
     }
 
     public String fetchWithHeadersInterceptor(String url, Object options, Object ruleKey, HttpHelper.HeadersInterceptor interceptor) {
-        return fetch0(url, generateHeadersOptions(options), ruleKey, interceptor);
+        return text(fetch0(url, generateHeadersOptions(options), ruleKey, interceptor));
     }
 
     @JSAnnotation(returnType = ReturnType.STRING)
@@ -1239,17 +1240,28 @@ public class JSEngine {
             op = HttpHelper.generatePostOps((Map<String, Object>) options);
         }
         if (request) {
-            return fetch(url, generateRequestOptions(op), ruleKey);
+            return text(fetch(url, generateRequestOptions(op), ruleKey));
         }
-        return fetch(url, op, ruleKey);
+        return text(fetch(url, op, ruleKey));
     }
 
+    /**
+     * 手册 $.fetch：本体对 {@code options.inputStream == true} 时返回 InputStream，
+     * 因此这个入口的返回类型是 Object（字符串仍是字符串）。
+     * 本体 JS 包装层对 STRING 类型做了 {@code retStr instanceof java.io.InputStream} 的特判，
+     * 否则流会被 {@code retStr + ''} 变成 "[object …]"——这里同样在 getFunctionStr 里补上。
+     */
     @JSAnnotation(returnType = ReturnType.STRING)
-    public String fetch(@Parameter("url") String url, @Parameter("options") Object options, @Parameter("ruleKey") Object ruleKey) {
+    public Object fetch(@Parameter("url") String url, @Parameter("options") Object options, @Parameter("ruleKey") Object ruleKey) {
         return fetch0(url, options, ruleKey, null);
     }
 
-    private String fetch0(@Parameter("url") String url, @Parameter("options") Object options,
+    /** 文本口径：拿不到字符串（例如 inputStream 出来的流）就是空串，给 fetchWith* / post 系列用。 */
+    private static String text(Object result) {
+        return result instanceof String ? (String) result : "";
+    }
+
+    private Object fetch0(@Parameter("url") String url, @Parameter("options") Object options,
                           @Parameter("ruleKey") Object ruleKey, HttpHelper.HeadersInterceptor headersInterceptor) {
         try {
             if (StringUtil.isEmpty(url)) {
@@ -1276,15 +1288,18 @@ public class JSEngine {
                     }
                 }
             }
-            String result = HttpHelper.fetch(target, op, headers -> {
+            Object result = HttpHelper.fetchObject(target, op, headers -> {
                 storeCookie(target, headers);
                 return headersInterceptor == null || headersInterceptor.intercept(headers);
-            }, (path, toHex) -> {
+            }, (path, toHex, inputStream) -> {
                 Object rule = argsNativeObjectAdjust(ruleKey);
-                return fetchByHiker(path, rule, toHex);
+                return fetchByHiker(path, rule, toHex, inputStream);
             });
             // 失败（空串）不缓存：让规则自己的兜底请求有机会真去抓一次。
-            if (reuseKey != null && !StringUtil.isEmpty(result)) sourceReuse.put(reuseKey, result);
+            // 流（inputStream）不缓存：流是一次性的，复用给第二次调用只会读到已消费的空内容。
+            if (reuseKey != null && result instanceof String && !StringUtil.isEmpty((String) result)) {
+                sourceReuse.put(reuseKey, (String) result);
+            }
             return result;
         } catch (Throwable e) {
             HikerLog.e(e);
@@ -1424,7 +1439,7 @@ public class JSEngine {
                 op = (Map) argsNativeObjectAdjust(options);
             }
             op.put("withHeaders", true);
-            String result = fetch(url, op, ruleKey);
+            String result = text(fetch(url, op, ruleKey));
             JSONObject jsonObject = JSON.parseObject(result);
             if (jsonObject.containsKey("headers")) {
                 JSONObject jsonObject1 = jsonObject.getJSONObject("headers");
@@ -1628,7 +1643,11 @@ public class JSEngine {
                     }
                     int defaultInt = parameter.defaultInt();
                     if (defaultInt >= 0) {
-                        paramCheck.append("param").append(i).append(" = ").append("param").append(i).append(" || ").append(defaultInt).append(";\n");
+                        // 与本体一致：paramN = paramN != null ? paramN : defaultInt。
+                        // 用 `||` 会把规则显式传的 0 顶成默认值（readFile/saveFile 的 mode=0 就是明文语义），
+                        // 那样规则写 mode:0 等于没写。
+                        paramCheck.append("param").append(i).append(" = param").append(i)
+                                .append(" != null ? param").append(i).append(" : ").append(defaultInt).append(";\n");
                     }
                 }
             }
@@ -1641,10 +1660,15 @@ public class JSEngine {
         String functionStr = "";
         if (type == ReturnType.STRING) {
             //返回字符串
+            // 与本体一致的例外：fetch(url,{inputStream:true}) 交回来的是 InputStream，
+            // 必须原样交给脚本（否则 retStr + '' 会把它变成 "[object …]"）。
             functionStr = String.format(
                     " function %s(%s){\n" +
                             paramCheck.toString() +
                             "    var retStr = method_%s.invoke(javaContext%s);\n" +
+                            "    try {\n" +
+                            "       if(retStr instanceof java.io.InputStream) return retStr;\n" +
+                            "    } catch(e){}\n" +
                             "    return retStr == null ? retStr : retStr + '';\n" +
                             " }\n", functionName, paramsNameString, functionName, paramsNameInvokeString);
         } else if (type == ReturnType.JSON) {
@@ -1727,7 +1751,7 @@ public class JSEngine {
             Map<String, Object> op = null;
             Object adjusted = argsNativeObjectAdjust(options);
             if (adjusted instanceof Map) op = (Map<String, Object>) adjusted;
-            code = HttpHelper.fetch(url, op, null, (path, toHex) -> false);
+            code = HttpHelper.fetch(url, op, null, (path, toHex, stream) -> false);
         } else if (url.indexOf("://") < 0) {
             // 手册「$.require」：支持不写 hiker://page/，直接传子页面名称。
             // 规则里大量写成 $.require("gz70").home()，按地址处理会直接抛「地址不支持」，
@@ -1901,6 +1925,15 @@ public class JSEngine {
     }
 
     private Object fetchByHiker(String url, Object rule, boolean toHex) {
+        return fetchByHiker(url, rule, toHex, false);
+    }
+
+    /**
+     * 本体 {@code fetchByHiker(url, rule, toHex, inputStream)}：
+     * 本地文件在 {@code inputStream} 时先返回 FileInputStream（顺序也是先流、后 hex、最后文本），
+     * hiker://page 与 assets 依然给字符串（本体同样忽略 stream 旗标）。
+     */
+    private Object fetchByHiker(String url, Object rule, boolean toHex, boolean inputStream) {
         if (url.startsWith("hiker://page/")) {
             // 对应 hiker PageParser.parsePageRule：页面规则以 JSON 返回（{rule, name, path, col_type}），
             // 规则里普遍写 JSON.parse(fetch('hiker://page/xx')).rule，返回裸代码会直接抛 JSON 解析错误。
@@ -1910,8 +1943,11 @@ public class JSEngine {
             String filePath = getFilePath(url);
             File file = new File(filePath);
             if (!file.exists()) return "";
+            if (inputStream) return FileUtil.fileToInputStream(filePath);
             if (toHex) return StringUtil.bytesToHexString(HikerFiles.bytesOf(filePath));
-            return HikerFiles.read(filePath);
+            // 与本体 fetchByHiker 一致：走 fileToString(file, null, true)，即「公开读」，
+            // 私有目录（rules/files）里的文件对 fetch 也不可见，非 .js/.json 走编码探测。
+            return fileToString(file, null, true);
         }
         if (url.startsWith("hiker://assets/")) return HikerEnv.assetString(url.substring("hiker://assets/".length()));
         // hiker://empty 等私有协议由 JS 侧自行处理；这里返回 false 让 fetch 正常发请求
@@ -1922,16 +1958,76 @@ public class JSEngine {
         return HikerFiles.path(filePath);
     }
 
+    /**
+     * hiker 的「私有文件根」：本体是 {@code rootDir/rules/files/}（JSEngine.getFilesDir），
+     * 对应到本宿主的虚拟路径就是 {@code hiker://files/rules/files/}。
+     *
+     * <p>这里以前错接成公开根 {@code HikerEnv.filesRoot()} 本身，于是 stringToFile / fileToString
+     * 里那条「私有目录不许公开读写」的守卫把整片 {@code hiker://files} 都判成私有区：
+     * 任何 {@code writeFile('hiker://files/…')} 都被静默丢弃（不落盘、不打日志），
+     * 规则「存模块/缓存」写了等于没写，随后 require/fetch 读回空串，页面就没数据。
+     * 本体能把公开区和私有区分开，靠的正是私有根是 {@code files} 下的 {@code rules/files} 子目录。
+     */
     public static String getFilesDir() {
-        return HikerEnv.filesRoot().getAbsolutePath() + File.separator;
+        return new File(HikerEnv.filesRoot(), "rules" + File.separator + "files").getAbsolutePath() + File.separator;
     }
 
+    /** JS 插件根：本体 {@code rootDir/rules/js/}，本宿主 {@code hiker://files/rules/js/}。 */
     public static String getJsDir() {
-        return new File(HikerEnv.rulesRoot(), "js").getAbsolutePath() + File.separator;
+        return new File(HikerEnv.filesRoot(), "rules" + File.separator + "js").getAbsolutePath() + File.separator;
     }
 
+    /**
+     * 与本体 inJsDir 一致：只拦插件目录里「带扩展名」或 {@code global} 开头的文件，
+     * 不是把插件目录里所有文件都当禁写——本体允许规则写无扩展名的临时文件进去。
+     */
     public static boolean inJsDir(String path) {
-        return path != null && path.contains(getJsDir());
+        if (path == null || !path.contains(getJsDir())) return false;
+        String name = com.fongmi.hiker.utils.FileUtil.getName(new File(path).getName());
+        return name.contains(".") || name.startsWith("global");
+    }
+
+    /**
+     * 规则私有文件（saveFile/readFile/fileExist/deleteFile 的短名写法）的真实落点。
+     *
+     * <p>私有根修正到 {@code rules/files} 之前，这些文件落在公开根的 {@code <filesRoot>/<标题>/} 下；
+     * 读取时若新位置没有、老位置有，就地把老文件搬到新位置，既保住规则已存的登录态/令牌，
+     * 也不留下两条并存的路径。
+     */
+    private File privateFile(String rule, String name) {
+        File target = new File(getFilesDir() + rule + File.separator + name);
+        File legacy = new File(HikerEnv.filesRoot(), rule + File.separator + name);
+        // 只在「老位置确实是规则私有文件区」时才搬：老位置若落在公开的 rules/（插件/公开数据）下，
+        // 说明那是别的规则公开写的东西，不能抢过来当自己的私有文件。
+        String publicRules = new File(HikerEnv.filesRoot(), "rules").getAbsolutePath() + File.separator;
+        if (!target.exists() && legacy.isFile() && !legacy.getAbsolutePath().startsWith(publicRules)) {
+            File parent = target.getParentFile();
+            try {
+                if (parent != null && !parent.exists() && !parent.mkdirs()) return target;
+                if (!legacy.renameTo(target)) {
+                    HikerLog.w("私有文件迁移失败 %s -> %s", legacy.getAbsolutePath(), target.getAbsolutePath());
+                }
+            } catch (Throwable e) {
+                HikerLog.w("私有文件迁移异常 %s", e.toString());
+            }
+        }
+        return target;
+    }
+
+    /** 本体 getIntValue(obj)：缺省 1；{@code mode} 入参语义就是「1=AES、0=明文」。 */
+    private boolean modeEncrypt(Object mode) {
+        Object value = argsNativeObjectAdjust(mode);
+        int result = 1;
+        if (value instanceof Number) {
+            result = ((Number) value).intValue();
+        } else if (value instanceof String) {
+            try {
+                result = Integer.parseInt(((String) value).trim());
+            } catch (Throwable ignored) {
+                result = 1;
+            }
+        }
+        return result == 1;
     }
 
     private String getString(Object input) {
@@ -2355,8 +2451,7 @@ public class JSEngine {
         if (StringUtil.isNotEmpty(path) && !"undefined".equalsIgnoreCase(path)) {
             String rule = getRuleTitle(getString(r));
             if (StringUtil.isNotEmpty(rule) && !path.contains(File.separator)) {
-                path = getFilesDir() + rule + File.separator + path;
-                return new File(path).exists() ? "true" : "false";
+                return privateFile(rule, path).exists() ? "true" : "false";
             }
             path = FileUtil.getExistFilePath(path);
             if (path != null) {
@@ -2633,8 +2728,11 @@ public class JSEngine {
     }
 
     @JSAnnotation
-    public void writeFile(@Parameter("filePath") String filePath, @Parameter("content") String content) {
-        stringToFile(content, getFilePath(filePath), null);
+    public void writeFile(@Parameter("filePath") String filePath, @Parameter("content") String content,
+                          @Parameter(defaultInt = 1, value = "mode") Object mode) {
+        // 本体 writeFile(filePath, content, mode)：公开写，mode 只在有规则私有根时才有意义，
+        // 这里照本体把 mode 传下去（公开写那段不读它），保证签名与入参位次完全一致。
+        stringToFile(content, getFilePath(filePath), null, modeEncrypt(mode));
     }
 
     @JSAnnotation(returnType = ReturnType.STRING)
@@ -2643,30 +2741,33 @@ public class JSEngine {
     }
 
     @JSAnnotation
-    public void saveFile(@Parameter("filePath") String filePath, @Parameter("content") String content, @Parameter("ruleTitleKey") Object r) {
+    public void saveFile(@Parameter("filePath") String filePath, @Parameter("content") String content,
+                         @Parameter(defaultInt = 1, value = "mode") Object mode,
+                         @Parameter("ruleTitleKey") Object r) {
         String rule = getRuleTitle(getString(r));
+        boolean encrypt = modeEncrypt(mode);
         if (filePath.startsWith("hiker://files/")) {
-            stringToFile(content, getFilePath(filePath), null);
+            stringToFile(content, getFilePath(filePath), null, encrypt);
             return;
         }
         String[] split = filePath.split(File.separator);
         filePath = split[split.length - 1];
-        filePath = getFilesDir() + rule + File.separator + filePath;
-        stringToFile(content, filePath, rule);
+        stringToFile(content, privateFile(rule, filePath).getAbsolutePath(), rule, encrypt);
     }
 
     @JSAnnotation(returnType = ReturnType.STRING)
-    public String readFile(@Parameter("filePath") String filePath, @Parameter("ruleTitleKey") Object r) {
+    public String readFile(@Parameter("filePath") String filePath,
+                           @Parameter(defaultInt = 1, value = "mode") Object mode,
+                           @Parameter("ruleTitleKey") Object r) {
         String rule = getRuleTitle(getString(r));
+        boolean decrypt = modeEncrypt(mode);
         if (filePath.contains(File.separator)) {
             //公开读
-            return fileToString(new File(getFilePath(filePath)), null);
+            return fileToString(new File(getFilePath(filePath)), null, decrypt);
         }
         //私有读
         String[] split = filePath.split(File.separator);
-        filePath = split[split.length - 1];
-        filePath = getFilesDir() + rule + File.separator + filePath;
-        return fileToString(new File(filePath), rule);
+        return fileToString(privateFile(rule, split[split.length - 1]), rule, decrypt);
     }
 
     @JSAnnotation
@@ -2680,17 +2781,20 @@ public class JSEngine {
             }
         }
         String[] split = filePath.split(File.separator);
-        filePath = split[split.length - 1];
-        filePath = getFilesDir() + rule + File.separator + filePath;
-        File file = new File(filePath);
+        File file = privateFile(rule, split[split.length - 1]);
         if (file.exists()) {
             //noinspection ResultOfMethodCallIgnored
             file.delete();
         }
     }
 
-    private String fileToString(File file, String rule) {
-        if (!file.exists()) return "";
+    /**
+     * 读文件，口径与本体 {@code fileToString(File, ruleTitle, decrypt)} 对齐：
+     * 二进制类扩展名直接当不可读；有规则私有根时 {@code decrypt=false} 明文读、{@code true} 走 AES；
+     * 公开读时私有根下的文件返回空串（私有区不可公开读）。
+     */
+    private String fileToString(File file, String rule, boolean decrypt) {
+        if (file == null || !file.exists()) return "";
         String path = file.getAbsolutePath();
         if (path.endsWith(".zip") || path.endsWith(".db") || path.endsWith(".apk")
                 || path.endsWith(".mp4") || path.endsWith(".png") || path.endsWith(".jpg")
@@ -2698,27 +2802,41 @@ public class JSEngine {
             return "";
         }
         if (StringUtil.isNotEmpty(rule)) {
+            if (!decrypt) return getContentByCharsetDetect(path);
             String key = getItemNow("i--", "", rule);
             if (StringUtil.isNotEmpty(key)) {
                 return aesDecode(key, FileUtil.fileToString(path));
             }
-        } else {
-            String filesDir = getFilesDir();
-            if (path.contains(filesDir)) {
-                return "";
-            }
+        } else if (path.contains(getFilesDir())) {
+            return "";
         }
-        return FileUtil.fileToString(path);
+        return getContentByCharsetDetect(path);
     }
 
-    private void stringToFile(String content, String path, String rule) {
+    /** 本体 getContentByCharsetDetect：脚本/JSON 按 UTF-8 直读，其它文本按编码探测读。 */
+    private String getContentByCharsetDetect(String path) {
+        if (path.endsWith(".js") || path.endsWith(".json")) return FileUtil.fileToString(path);
+        return FileUtil.getContentByCharsetDetect(path);
+    }
+
+    /**
+     * 写文件，口径与本体 {@code stringToFile(content, path, ruleTitle, encrypt)} 对齐：
+     * 二进制类扩展名不写；有规则私有根时 {@code encrypt=false} 明文写、{@code true} 走 AES；
+     * 公开写只拦私有根与 JS 插件目录，其余路径照写。
+     */
+    private void stringToFile(String content, String path, String rule, boolean encrypt) {
         try {
+            if (StringUtil.isEmpty(path)) return;
             if (path.endsWith(".zip") || path.endsWith(".db") || path.endsWith(".apk")
                     || path.endsWith(".mp4") || path.endsWith(".png") || path.endsWith(".jpg")
                     || path.contains(File.separator + "backup" + File.separator)) {
                 return;
             }
             if (StringUtil.isNotEmpty(rule)) {
+                if (!encrypt) {
+                    FileUtil.stringToFile(content, path);
+                    return;
+                }
                 String defaultKey = String.valueOf(System.currentTimeMillis());
                 String key = getItemNow("i--", defaultKey, rule);
                 if (StringUtil.isNotEmpty(key)) {
@@ -2728,16 +2846,13 @@ public class JSEngine {
                     FileUtil.stringToFile(aesEncode(key, content), path);
                     return;
                 }
-            } else {
-                String filesDir = getFilesDir();
-                if (path.contains(filesDir) || inJsDir(path)) {
-                    //私有文件目录或者JS插件目录且文件名包含点的不允许写入
-                    return;
-                }
+            } else if (path.contains(getFilesDir()) || inJsDir(path)) {
+                //私有文件目录、或 JS 插件目录下带扩展名/global 的文件不允许公开写
+                return;
             }
             FileUtil.stringToFile(content, path);
         } catch (IOException e) {
-            e.printStackTrace();
+            HikerLog.w("写文件失败 %s：%s", path, e.toString());
         }
     }
 
@@ -3152,6 +3267,14 @@ public class JSEngine {
             JSONObject storage;
             JSONObject rule = JSON.parseObject(ruleJson);
             String old = rule.getString("storage");
+            // 本体的容量守卫（setItemNow）：storage 总内容超 1MB、或键/值单项超 512K 就抛，
+            // 规则会看到明确的异常而不是「写进去了但其实被拒」。阈值与文案都照抄本体。
+            if (old != null && old.getBytes().length > 1048576) {
+                throw new RuntimeException("私有存储内容过大（1MB），无法继续使用setItem写入");
+            }
+            if ((value != null && value.getBytes().length > 524288) || key.getBytes().length > 524288) {
+                throw new RuntimeException("内容过大（512K），无法使用setItem写入");
+            }
             storage = StringUtil.isEmpty(old) ? new JSONObject() : JSON.parseObject(old);
             storage.put(key, value);
             if (bridge.saveStorage(r, storage.toJSONString())) {
@@ -3698,13 +3821,83 @@ public class JSEngine {
     }
 
     // —— 公开存储：对所有规则可见，删规则也不清（手册「公开存储和读取」）——
+    // 与本体同一份存储：getFilePath("hiker://files/rules/_item00.json") 这个文件，
+    // 直接 FileUtil.stringToFile / fileToString 读写（本体也不经 stringToFile 的私有/公开守卫），
+    // 表体就是一张 {key: value} 的 JSON。以前宿主存在 SharedPreferences（hiker_public@ 前缀），
+    // 文件里还没有内容时先把老值迁过来，迁完清掉，之后一切以文件为准。
+
+    private static final String PUBLIC_ITEM_URL = "hiker://files/rules/_item00.json";
+    private static final Object PUBLIC_ITEM_LOCK = new Object();
+
+    private JSONObject readPublicItemTable() {
+        String path = getFilePath(PUBLIC_ITEM_URL);
+        String content = new File(path).exists() ? FileUtil.fileToString(path) : "";
+        if (StringUtil.isEmpty(content)) content = migratePublicItemToFile(path);
+        if (StringUtil.isEmpty(content)) return new JSONObject();
+        try {
+            JSONObject table = JSON.parseObject(content);
+            return table == null ? new JSONObject() : table;
+        } catch (Throwable e) {
+            HikerLog.w("公共条目表损坏，按空表处理 %s：%s", path, e.toString());
+            return new JSONObject();
+        }
+    }
+
+    private void writePublicItemTable(JSONObject table) {
+        String path = getFilePath(PUBLIC_ITEM_URL);
+        try {
+            FileUtil.stringToFile(table.toJSONString(), path);
+        } catch (Throwable e) {
+            HikerLog.e(e, "公共条目表写入失败 %s", path);
+        }
+    }
+
+    /** 老 prefs 里的 hiker_public@ 条目迁进 _item00.json（迁移完就把老键删掉，免得两处不一致）。 */
+    private String migratePublicItemToFile(String path) {
+        SharedPreferences prefs = HikerEnv.prefs();
+        Map<String, ?> all;
+        try {
+            if (prefs == null) return "";
+            all = prefs.getAll();
+        } catch (Throwable e) {
+            return "";
+        }
+        if (all == null) return "";
+        JSONObject table = new JSONObject();
+        List<String> old = new ArrayList<>();
+        for (Map.Entry<String, ?> entry : all.entrySet()) {
+            String key = entry.getKey();
+            if (key == null || !key.startsWith(KEY_PUBLIC_PREFIX)) continue;
+            Object value = entry.getValue();
+            table.put(key.substring(KEY_PUBLIC_PREFIX.length()), value == null ? "" : String.valueOf(value));
+            old.add(key);
+        }
+        if (table.isEmpty()) return "";
+        try {
+            FileUtil.stringToFile(table.toJSONString(), path);
+        } catch (Throwable e) {
+            HikerLog.e(e, "公共条目迁移写入失败 %s", path);
+            return "";
+        }
+        SharedPreferences.Editor editor = HikerEnv.prefs() == null ? null : HikerEnv.prefs().edit();
+        if (editor != null) {
+            for (String key : old) editor.remove(key);
+            editor.apply();
+        }
+        HikerLog.d("公共条目迁移 %d 条 → %s", old.size(), path);
+        return table.toJSONString();
+    }
 
     @JSAnnotation
     public void setPublicItem(@Parameter("key") Object k, @Parameter("value") Object v) {
         String key = getString(k);
         if (StringUtil.isEmpty(key)) return;
         String value = getString(v);
-        HikerEnv.kvPut(KEY_PUBLIC_PREFIX + key, value == null ? "" : value);
+        synchronized (PUBLIC_ITEM_LOCK) {
+            JSONObject table = readPublicItemTable();
+            table.put(key, value == null ? "" : value);
+            writePublicItemTable(table);
+        }
     }
 
     @JSAnnotation(returnType = ReturnType.STRING)
@@ -3712,14 +3905,21 @@ public class JSEngine {
         String key = getString(k);
         String fallback = getString(def);
         if (StringUtil.isEmpty(key)) return fallback == null ? "" : fallback;
-        return HikerEnv.kvGet(KEY_PUBLIC_PREFIX + key, fallback == null ? "" : fallback);
+        synchronized (PUBLIC_ITEM_LOCK) {
+            String value = readPublicItemTable().getString(key);
+            return value == null ? (fallback == null ? "" : fallback) : value;
+        }
     }
 
     @JSAnnotation
     public void clearPublicItem(@Parameter("key") Object k) {
         String key = getString(k);
         if (StringUtil.isEmpty(key)) return;
-        HikerEnv.kvPut(KEY_PUBLIC_PREFIX + key, "");
+        synchronized (PUBLIC_ITEM_LOCK) {
+            JSONObject table = readPublicItemTable();
+            table.remove(key);
+            writePublicItemTable(table);
+        }
     }
 
     /** 修改页面附加参数（手册「修改页面附加参数」）。 */
@@ -3796,12 +3996,13 @@ public class JSEngine {
 
     /** 配合 fetch(url, {toHex:true}) 把 16 进制落成二进制文件。 */
     @JSAnnotation
-    public void writeHexFile(@Parameter("path") Object p, @Parameter("hex") Object h) {
-        String path = getString(p);
+    public void writeHexFile(@Parameter("filePath") Object p, @Parameter("content") Object h) {
+        String path = getFilePath(getString(p));
         byte[] bytes = hexToByteArray(getString(h));
-        if (StringUtil.isEmpty(path) || bytes == null) return;
+        // 与本体一致：私有根、JS 插件目录下的文件不允许规则用 hex 方式改写
+        if (StringUtil.isEmpty(path) || bytes == null || path.contains(getFilesDir()) || inJsDir(path)) return;
         try {
-            File file = new File(getFilePath(path));
+            File file = new File(path);
             File parent = file.getParentFile();
             if (parent != null && !parent.exists()) parent.mkdirs();
             java.io.FileOutputStream out = new java.io.FileOutputStream(file);
@@ -3856,7 +4057,7 @@ public class JSEngine {
         try {
             java.util.Map<String, Object> op = new java.util.HashMap<>();
             op.put("toHex", true);
-            String hex = fetch(url, op, ruleKey);
+            String hex = text(fetch(url, op, ruleKey));
             String base64 = hexToBase64(hex);
             if (StringUtil.isEmpty(base64)) return "";
             String lower = url.toLowerCase();
@@ -4421,7 +4622,7 @@ public class JSEngine {
     /** 海阔 {@code fetchPC}：和 {@code fetch} 一样，只是没指定 UA 时按 PC UA 发。 */
     @JSAnnotation(returnType = ReturnType.STRING)
     public String fetchPC(@Parameter("url") String url, @Parameter("options") Object options, @Parameter("ruleKey") Object ruleKey) {
-        return fetch(url, withPcUa(options), ruleKey);
+        return text(fetch(url, withPcUa(options), ruleKey));
     }
 
     /** 海阔 {@code postPC}：POST 版 {@link #fetchPC}。 */
