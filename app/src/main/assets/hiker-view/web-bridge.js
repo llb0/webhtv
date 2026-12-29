@@ -162,19 +162,33 @@
         }
     };
 
-    /** 调试上报：iframe 里没有可用控制台，借主页面的 /webplayer/log 落一条，排查排版/链接问题都靠它。
-     *  手机端的海阔视图走 file://，这条请求必然失败，所以要有 catch：宁可丢日志，不能留 unhandled rejection。 */
+    /** 调试上报：手机端走宿主桥（hikerHost.log → 宿主调试日志），网页端退回 /webplayer/log。
+     *  控制台只当最后兜底：实测 WebView 的 console 消息一条都没落进调试日志，不能拿它当取证通道。 */
     global.hikerLog = function (message) {
-        // 先走控制台：App 内的海阔视图是 file://，/webplayer/log 那条必然 404，
-        // 宿主的 WebChromeClient 会把 console 消息记进调试日志，所以这条才真的能留痕。
+        var text = String(message || '');
+        if (!text) return;
+        // 1) 走宿主桥：手机端 hikerHost 是 Java 注入的，log() 会直接写进宿主的调试日志。
+        //    不能指望 console：实测整份日志里 WebView 的 console 消息一条都没有落地。
         try {
-            if (global.console && global.console.log) global.console.log(String(message || ''));
+            if (global.hikerHost && global.hikerHost.log) {
+                global.hikerHost.log(text);
+                return;
+            }
         } catch (e) {
         }
+        // 2) 网页端（http/https）没有桥，退回 /webplayer/log 上报。
+        //    file:// 下的海阔视图没有这个接口，发了也必然 404，所以只按协议判断。
+        if (global.location && global.location.protocol !== 'file:') {
+            try {
+                var p = global.fetch('/webplayer/log?k=' + encodeURIComponent(token) + '&m=' + encodeURIComponent(text),
+                    {credentials: 'same-origin'});
+                if (p && p.catch) p.catch(function () {});
+            } catch (e) {
+            }
+        }
+        // 3) 兜底留给控制台（实测不产出，但留着不占成本）。
         try {
-            var p = global.fetch('/webplayer/log?k=' + encodeURIComponent(token) + '&m=' + encodeURIComponent(String(message || '')),
-                {credentials: 'same-origin'});
-            if (p && p.catch) p.catch(function () {});
+            if (global.console && global.console.log) global.console.log(text);
         } catch (e) {
         }
     };

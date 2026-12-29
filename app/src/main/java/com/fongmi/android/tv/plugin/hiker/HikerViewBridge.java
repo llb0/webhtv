@@ -143,6 +143,19 @@ public class HikerViewBridge {
         return chunk;
     }
 
+    /**
+     * 页面自己上报的调试行（条目类型序列、简介取材这些取证）。
+     *
+     * <p>不能靠 WebView 的 {@code onConsoleMessage}：实测整份调试日志里 console 消息一条都没有
+     * （页面 console.log 与其它 WebView 的 console 都没落地），所以取证行改走这条桥——
+     * {@link #invoke} / {@link #take} / {@link #action} 都在用的同一条通道，确定会执行。
+     */
+    @JavascriptInterface
+    public void log(String message) {
+        if (message == null || message.isEmpty()) return;
+        SpiderDebug.log(TAG, "hikerView js %s", message.length() > 2000 ? message.substring(0, 2000) : message);
+    }
+
     @JavascriptInterface
     public void action(String name, String arg) {
         if (TextUtils.isEmpty(name)) return;
