@@ -1942,12 +1942,22 @@ public class JSEngine {
         if (url.startsWith("hiker://files/") || url.startsWith("file://")) {
             String filePath = getFilePath(url);
             File file = new File(filePath);
-            if (!file.exists()) return "";
+            if (!file.exists()) {
+                // 规则普遍先 fetch 模块文件再 eval，文件不存在时只能拿到空串，看上去就是「页面没数据」。
+                // 打印解析后的真实路径，才能区分「没下载」和「下到别的地方」。
+                HikerLog.w("fetch 本地文件不存在 url=%s path=%s", url, filePath);
+                return "";
+            }
             if (inputStream) return FileUtil.fileToInputStream(filePath);
             if (toHex) return StringUtil.bytesToHexString(HikerFiles.bytesOf(filePath));
             // 与本体 fetchByHiker 一致：走 fileToString(file, null, true)，即「公开读」，
             // 私有目录（rules/files）里的文件对 fetch 也不可见，非 .js/.json 走编码探测。
-            return fileToString(file, null, true);
+            String text = fileToString(file, null, true);
+            if (StringUtil.isEmpty(text) && file.length() > 0) {
+                HikerLog.w("fetch 本地文件读成空串 path=%s size=%d（文件落在私有区或被当成二进制）",
+                        filePath, file.length());
+            }
+            return text;
         }
         if (url.startsWith("hiker://assets/")) return HikerEnv.assetString(url.substring("hiker://assets/".length()));
         // hiker://empty 等私有协议由 JS 侧自行处理；这里返回 false 让 fetch 正常发请求
@@ -2826,15 +2836,19 @@ public class JSEngine {
      */
     private void stringToFile(String content, String path, String rule, boolean encrypt) {
         try {
-            if (StringUtil.isEmpty(path)) return;
+            if (StringUtil.isEmpty(path)) {
+                HikerLog.w("写文件被丢弃：路径为空");
+                return;
+            }
             if (path.endsWith(".zip") || path.endsWith(".db") || path.endsWith(".apk")
                     || path.endsWith(".mp4") || path.endsWith(".png") || path.endsWith(".jpg")
                     || path.contains(File.separator + "backup" + File.separator)) {
+                HikerLog.w("写文件被丢弃：二进制/备份类路径不写 path=%s", path);
                 return;
             }
             if (StringUtil.isNotEmpty(rule)) {
                 if (!encrypt) {
-                    FileUtil.stringToFile(content, path);
+                    writeAndLog(content, path, "私有明文");
                     return;
                 }
                 String defaultKey = String.valueOf(System.currentTimeMillis());
@@ -2843,17 +2857,28 @@ public class JSEngine {
                     if (defaultKey.equals(key)) {
                         setItemNow("i--", defaultKey, rule);
                     }
-                    FileUtil.stringToFile(aesEncode(key, content), path);
+                    writeAndLog(aesEncode(key, content), path, "私有加密");
                     return;
                 }
             } else if (path.contains(getFilesDir()) || inJsDir(path)) {
-                //私有文件目录、或 JS 插件目录下带扩展名/global 的文件不允许公开写
+                //私有文件目录、或 JS 插件目录下带扩展名/global 的文件不允许公开写。
+                // 这条守卫以前静默 return，规则「存模块/缓存」写了等于没写，排查时无从下手，所以必须留痕。
+                HikerLog.w("写文件被拒：私有区/插件区不接受公开写 path=%s bytes=%d", path,
+                        content == null ? 0 : content.length());
                 return;
             }
-            FileUtil.stringToFile(content, path);
+            writeAndLog(content, path, "公开");
         } catch (IOException e) {
             HikerLog.w("写文件失败 %s：%s", path, e.toString());
         }
+    }
+
+    /** 真正落盘：写完回读一次大小，只认磁盘上的结果，不相信「调了就当写了」。 */
+    private void writeAndLog(String content, String path, String kind) throws IOException {
+        FileUtil.stringToFile(content, path);
+        File file = new File(path);
+        HikerLog.d("写文件 %s file=%s bytes=%d exists=%s size=%d", kind, path,
+                content == null ? 0 : content.length(), String.valueOf(file.exists()), file.length());
     }
 
     // ---------------- 条目增删改查（手册「动态刷新界面元素」） ----------------

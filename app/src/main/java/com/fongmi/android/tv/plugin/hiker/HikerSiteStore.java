@@ -560,6 +560,15 @@ public final class HikerSiteStore {
     }
 
     private static String save(JSONObject json) throws Exception {
+        // 导入把 storage 丢掉：本体分享出去的规则 JSON 本来就没有 storage（见 JSONPreFilter.getShareFilter），
+        // 保留它等于把发送方的私有状态搬进来——最典型的是「今天已更新」这类时间戳，
+        // 会让接收方的 preRule 一整天都不去下载模块，表现为该源一直无数据。
+        if (json.has("storage")) {
+            Object dropped = json.opt("storage");
+            json.remove("storage");
+            SpiderDebug.log(TAG, "导入丢弃 storage title=%s len=%d", json.optString("title"),
+                    dropped == null ? 0 : String.valueOf(dropped).length());
+        }
         String title = json.optString("title");
         String id = safeId(TextUtils.isEmpty(title) ? com.github.catvod.utils.Util.md5(json.toString()) : title);
         File dir = dirOf(id);
@@ -588,6 +597,26 @@ public final class HikerSiteStore {
             result.add(new String[]{item.getName(), title});
         }
         return result;
+    }
+
+    /**
+     * 导出用的规则 JSON：按本体 {@code JSONPreFilter.getShareFilter()} 的排除名单去掉私有字段。
+     *
+     * <p>排除名单只认 hiker-core 那一份（filter0 + storage + pageList），这里不另起一份清单，
+     * 免得下次本体加一项又漏。装的是 {@code org.json.JSONObject}，fastjson 的
+     * {@code SimplePropertyPreFilter} 走不进 Map 序列化，所以按键遍历自己过滤一遍。
+     */
+    private static JSONObject shareJson(JSONObject json) {
+        if (json == null) return new JSONObject();
+        java.util.Set<String> excludes = com.fongmi.hiker.constants.JSONPreFilter.getShareFilter().getExcludes();
+        JSONObject copy = new JSONObject();
+        java.util.Iterator<String> keys = json.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            if (excludes.contains(key)) continue;
+            copy.put(key, json.opt(key));
+        }
+        return copy;
     }
 
     /** 导出成海阔的分享口令（{@code rule://…￥home_rule￥<JSON>}）：海阔本体粘进导入即可用。 */
@@ -625,7 +654,7 @@ public final class HikerSiteStore {
         if (out.exists() && !out.delete()) throw new IllegalArgumentException("旧的导出文件删不掉");
         File source = dirOf(id);
         try (java.util.zip.ZipOutputStream zip = new java.util.zip.ZipOutputStream(new java.io.FileOutputStream(out))) {
-            writeEntry(zip, "rule.json", json.toString(2).getBytes(StandardCharsets.UTF_8));
+            writeEntry(zip, "rule.json", shareJson(json).toString(2).getBytes(StandardCharsets.UTF_8));
             File[] files = source.listFiles();
             if (files != null) {
                 Arrays.sort(files, Comparator.comparing(File::getName));
@@ -702,7 +731,7 @@ public final class HikerSiteStore {
         if (json == null || json.length() == 0) return "";
         String title = json.optString("title").trim();
         if (TextUtils.isEmpty(title)) title = id == null ? "" : id;
-        String body = Base64.getEncoder().encodeToString(json.toString().getBytes(StandardCharsets.UTF_8));
+        String body = Base64.getEncoder().encodeToString(shareJson(json).toString().getBytes(StandardCharsets.UTF_8));
         return "海阔视界规则分享，当前分享的是：小程序" + MARK + T_HOME_V2 + MARK
                 + "base64://@" + title + "@" + body;
     }

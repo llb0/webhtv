@@ -84,7 +84,42 @@ public class HikerFileStorageParityTest {
         String source = readCoreSource(ENGINE);
         // 真正读文件的是带 inputStream 的四个参数版本（三参数只是转发）
         String fetch = methodBody(source, "private Object fetchByHiker(String url, Object rule, boolean toHex, boolean inputStream)");
-        assertTrue(fetch.contains("return fileToString(file, null, true);"));
+        assertTrue(fetch.contains("fileToString(file, null, true)"));
+        // 未命中/读成空都要留痕：规则拿到的只是空串，界面表现就是「0 条」，没有日志就无从判断
+        assertTrue(fetch.contains("fetch 本地文件不存在"));
+        assertTrue(fetch.contains("fetch 本地文件读成空串"));
+        // 写盘同理：被私有区/插件区守卫拦下时必须打 WARN，成功时按磁盘实际大小回读落日志
+        String write = methodBody(source, "private void stringToFile(String content, String path, String rule, boolean encrypt)");
+        assertTrue(write.contains("写文件被拒：私有区/插件区不接受公开写"));
+        assertTrue(write.contains("writeAndLog("));
+        String writeAndLog = methodBody(source, "private void writeAndLog(String content, String path, String kind)");
+        assertTrue(writeAndLog.contains("file.length()"));
+    }
+
+    @Test
+    public void shareAndImportDropPrivateStorage() throws Exception {
+        String filter = readCoreSource("com/fongmi/hiker/constants/JSONPreFilter.java");
+        // 本体 getShareFilter = filter0 + storage + pageList；getSimpleFilter = filter0 + storage
+        String share = methodBody(filter, "public static SimplePropertyPreFilter getShareFilter()");
+        assertTrue(share.contains("\"storage\""));
+        assertTrue(share.contains("\"pageList\""));
+        String simple = methodBody(filter, "public static SimplePropertyPreFilter getSimpleFilter()");
+        assertTrue(simple.contains("\"storage\""));
+        String filter0 = methodBody(filter, "private static SimplePropertyPreFilter filter0()");
+        assertTrue(filter0.contains("\"lastUseTime\""));
+        assertTrue(filter0.contains("\"displayName\""));
+
+        String store = readStoreSource();
+        // 分享口令与小程序包都必须按排除名单过滤，不能原样把 storage 带出去
+        assertTrue(methodBody(store, "public static String toCommand(String id)").contains("shareJson(json)"));
+        assertTrue(methodBody(store, "private static JSONObject shareJson(JSONObject json)")
+                .contains("getShareFilter().getExcludes()"));
+        assertTrue(methodBody(store, "private static String save(JSONObject json)").contains("json.remove(\"storage\")"));
+    }
+
+    private static String readStoreSource() throws Exception {
+        return Files.readString(Path.of("src", "main", "java", "com", "fongmi", "android", "tv",
+                "plugin", "hiker", "HikerSiteStore.java"), StandardCharsets.UTF_8).replace("\r\n", "\n");
     }
 
     @Test
