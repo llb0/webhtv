@@ -219,6 +219,7 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         listLoaded = true;
         long start = System.currentTimeMillis();
         adapter = new SiteAdapter(this);
+        adapter.attachRecycler(binding.recycler);
         adapter.setDisplayLimit(INITIAL_BATCH);
         groups = getGroups();
         normalizeSelectedGroup();
@@ -1017,6 +1018,17 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
     }
 
     private void selectGroup(String group, View view) {
+        // 焦点回调可能是系统在 RecyclerView 布局里替用户移焦过来的（删除站点后被删条目让出焦点，
+        // 系统就把它交给分组 chip：removeDetachedView → clearFocus → requestFocus → onFocusChange）。
+        // 这时候改数据 + notify 会直接抛 IllegalStateException: Cannot call this method while
+        // RecyclerView is computing a layout or scrolling（电视端删小程序必崩）。
+        // 整段动作排到布局之后再做，与用户自己按方向键移焦的结果一致。
+        if (binding != null && binding.recycler.isComputingLayout()) {
+            binding.recycler.post(() -> {
+                if (binding != null) selectGroup(group, view);
+            });
+            return;
+        }
         if (groupReordering && !TextUtils.equals(group, reorderingGroup)) {
             View active = findGroupView(reorderingGroup);
             if (active != null) active.post(active::requestFocus);

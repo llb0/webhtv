@@ -662,7 +662,7 @@ public class HikerSpider extends Spider {
                         java.util.Collections.singletonList(PlayListParser.newEpisode(
                                 TextUtils.isEmpty(name) ? "正文" : name, id)));
                 if (readLine != null) lines.add(readLine);
-            } else if (!TextUtils.isEmpty(detailRule)) {
+            } else if (!TextUtils.isEmpty(detailRule) || isPagesDetailEntry(url, detailRule)) {
                 ArticleListRule parent = rule();
                 // 详情规则真正要抓的是「页面」，不是条目那一整串宿主指令：
                 // 岛的选集条目是 https://…/nid/1/#immersiveTheme#@lazyRule=.js:(…)，#标记# 是宿主指令、
@@ -676,7 +676,19 @@ public class HikerSpider extends Spider {
                 // 这条内容真正跑的就是这条规则，主规则里的 detail_find_rule 只是默认值，
                 // 两者不同还按主规则跑，重取回来的就是另一张页面（剧集也因此对不上）。
                 ArticleListRule next = null;
-                if (parent != null && !TextUtils.isEmpty(detailRule)
+                if (TextUtils.isEmpty(detailRule)) {
+                    // 青花瓷影视 这类：海报地址是 hiker://page/erji?rule=…&vid=…，规则自己 pages 表里的
+                    // erji 页就是详情页（详情头 + 选集 + 播放解析），而规则级 detail_find_rule 是空的。
+                    // 不跑这一页，详情只能把条目地址原样当一集交出去（日志实证 lines=1 episodes=1，
+                    // 播放地址还是 hiker://page/erji…），页面上就是「只有第1集、播放地址加载失败」。
+                    // pages 的页规则本身就是这条内容的详情规则，直接用它跑。
+                    next = HikerEngine.nextPage(parent, url, extra);
+                    if (next != null) {
+                        SpiderDebug.log(TAG, "detail 用 pages 里的详情页规则 name=%s url=%s ruleLen=%d", name,
+                                briefUrl(url), next.getFind_rule() == null ? 0 : next.getFind_rule().length());
+                    }
+                }
+                if (next == null && parent != null && !TextUtils.isEmpty(detailRule)
                         && !detailRule.equals(parent.getDetail_find_rule())) {
                     ArticleListRule explicit = com.alibaba.fastjson.JSON.parseObject(
                             com.alibaba.fastjson.JSON.toJSONString(parent), ArticleListRule.class);
@@ -699,7 +711,8 @@ public class HikerSpider extends Spider {
                     }
                 }
                 if (next != null) {
-                    next.setFind_rule(detailRule);
+                    // 走 pages 详情页那条路时 detailRule 本来就是空的，规则由 nextPage 带过来，不能覆盖成空串
+                    if (!TextUtils.isEmpty(detailRule)) next.setFind_rule(detailRule);
                     if (!TextUtils.isEmpty(detailCol)) next.setCol_type(detailCol);
                     String pageUrl = firstPageUrl(next);
                     long start = System.currentTimeMillis();
@@ -5879,6 +5892,19 @@ public class HikerSpider extends Spider {
         String vid = vidOfDetailUrl(itemUrl);
         if (TextUtils.isEmpty(vid) || vid.equals(pageVid)) return "";
         return vid;
+    }
+
+    /**
+     * 条目地址就是本规则 pages 表里的详情页（{@link #isDetailPageItem} 判真）时返回 true。
+     *
+     * <p>原生详情入口用它决定「要不要跑 pages 那一页」，判据全部来自规则事实，不看站名：
+     * 只有当条目自己没带详情规则（{@code detailRule} 为空）、地址是 {@code hiker://page/<path>}、
+     * 且该页规则里确有「把取流地址交回播放器」的写法时才成立；判不出来仍按原来的退化路径走。
+     */
+    private boolean isPagesDetailEntry(String url, String detailRule) {
+        if (!TextUtils.isEmpty(detailRule)) return false;
+        if (url == null || !url.startsWith("hiker://page/")) return false;
+        return isDetailPageItem(url, pageRulesOf(rule()));
     }
 
     /**

@@ -728,6 +728,28 @@ public final class HikerSiteStore {
         return out;
     }
 
+    /**
+     * 把一整段口令写成 {@code <baseName>.txt}（多选「复制口令到剪贴板」在剪贴板装不下时走这里）。
+     *
+     * <p>为什么非要落文件：剪贴板是 Binder 事务，单事务上限约 1MB，字符串按 UTF-16 计，
+     * 一段 11 条小程序口令实测 2.8MB，{@code setPrimaryClip} 直接抛
+     * {@code TransactionTooLargeException: data parcel size 2848564 bytes}。
+     * 写成文件既不会失败，导入侧「批量导入文件（可多选）」也能原样读回、还能整份发给别人。
+     */
+    public static File exportText(String text, String baseName) throws Exception {
+        if (TextUtils.isEmpty(text)) throw new IllegalArgumentException("没有可导出的口令");
+        if (TextUtils.isEmpty(baseName)) baseName = "hiker-codes";
+        File dir = exportDir();
+        File out = new File(dir, safeId(baseName) + ".txt");
+        byte[] data = text.getBytes(StandardCharsets.UTF_8);
+        Path.write(out, data);
+        if (!out.exists() || out.length() != data.length) {
+            throw new IllegalArgumentException("写入失败（磁盘空间或权限问题）");
+        }
+        SpiderDebug.log(TAG, "exportText path=%s size=%d", out.getAbsolutePath(), out.length());
+        return out;
+    }
+
     private static File exportDir() {
         File dir = new File(Path.root(), "tvbox/hiker-export");
         if (!dir.exists() && !dir.mkdirs()) throw new IllegalStateException("无法创建导出目录");

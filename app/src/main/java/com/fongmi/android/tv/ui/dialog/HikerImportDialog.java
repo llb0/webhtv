@@ -6,12 +6,10 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.text.TextUtils;
-import android.view.Gravity;
 import android.widget.ArrayAdapter;
 import android.widget.EditText;
-import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ImageView;
 import android.widget.ListView;
 import android.widget.TextView;
 
@@ -19,10 +17,10 @@ import android.widget.TextView;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.bean.Site;
+import com.fongmi.android.tv.event.ServerEvent;
 import com.fongmi.android.tv.lab.LabFileBrowserDialog;
 import com.fongmi.android.tv.plugin.hiker.HikerCloudPaste;
 import com.fongmi.android.tv.plugin.hiker.HikerSiteStore;
-import com.fongmi.android.tv.event.ServerEvent;
 import com.fongmi.android.tv.server.Server;
 import com.fongmi.android.tv.theme.WebHtvAlertDialogBuilder;
 import com.fongmi.android.tv.utils.Notify;
@@ -30,10 +28,10 @@ import com.fongmi.android.tv.utils.QRCode;
 import com.fongmi.android.tv.utils.ResUtil;
 import com.fongmi.android.tv.utils.Util;
 import com.github.catvod.crawler.SpiderDebug;
-
 import org.greenrobot.eventbus.EventBus;
 import org.greenrobot.eventbus.Subscribe;
 import org.greenrobot.eventbus.ThreadMode;
+
 
 import java.io.File;
 
@@ -43,7 +41,7 @@ import java.io.File;
  *
  * <p>三种导入最终都落到 {@link HikerSiteStore} 的同一套目录结构：
  * 文件（json/txt/zip 小程序包）、口令文本（rule://… 或 ￥home_rule￥…￥）、
- * 剪贴板文本（本质就是口令，很多规则分享就是复制到剪贴板）。
+ * 粘贴框（手打或扫码输入；剪贴板监听是自动的，不在这个菜单里）。
  * 弹窗统一用 {@link WebHtvAlertDialogBuilder}，跟随 app 主题。
  */
 public final class HikerImportDialog {
@@ -51,13 +49,10 @@ public final class HikerImportDialog {
     private static final String TAG = "hiker";
     private static final int ACT_FILE = 0;
     private static final int ACT_PASTE = 1;
-    private static final int ACT_CLIPBOARD = 2;
-    private static final int ACT_SCAN = 3;
     private static final int ACT_EXPORT = 4;
     private static final int ACT_FILES_MULTI = 5;
     private static final int ACT_DIR = 6;
     private static final int ACT_EXPORT_MULTI = 9;
-    private static final int ACT_COPY_ALL = 8;
 
     public interface Callback {
         /** 站点列表变了，页面跟着刷新摘要。 */
@@ -77,7 +72,8 @@ public final class HikerImportDialog {
     }
 
     public static void show(Activity activity, Callback callback) {
-        // 菜单按端拼：电视端没有剪贴板，剪贴板一项不出现，换成扫码导入（手机扫码在网页里粘贴口令）。
+        // 剪贴板导入不再单列：剪贴板监听是自动的（HikerClipboardWatcher 在首页自己识别云口令/分享口令）。
+        // 扫码也不再单列：电视端原来的「扫码导入」走的是本机网页，实测无效；扫码输入现在放在粘贴框里。
         java.util.List<String> labels = new java.util.ArrayList<>();
         java.util.List<Integer> actions = new java.util.ArrayList<>();
         labels.add(activity.getString(R.string.hiker_import_file));
@@ -88,19 +84,10 @@ public final class HikerImportDialog {
         actions.add(ACT_DIR);
         labels.add(activity.getString(R.string.hiker_import_paste));
         actions.add(ACT_PASTE);
-        if (Util.isLeanback()) {
-            labels.add(activity.getString(R.string.hiker_import_scan));
-            actions.add(ACT_SCAN);
-        } else {
-            labels.add(activity.getString(R.string.hiker_import_clipboard));
-            actions.add(ACT_CLIPBOARD);
-        }
-        labels.add(activity.getString(R.string.hiker_export));
+        labels.add("单个导出");
         actions.add(ACT_EXPORT);
-        labels.add("导出选中的（可多选，支持全选）");
+        labels.add("多选导出（支持全选）");
         actions.add(ACT_EXPORT_MULTI);
-        labels.add("复制全部口令到剪贴板");
-        actions.add(ACT_COPY_ALL);
         new WebHtvAlertDialogBuilder(activity)
                 .setTitle(R.string.hiker_import_title)
                 .setItems(labels.toArray(new String[0]), (dialog, which) -> {
@@ -118,17 +105,8 @@ public final class HikerImportDialog {
                         case ACT_PASTE:
                             pasteText(activity, callback);
                             break;
-                        case ACT_CLIPBOARD:
-                            fromClipboard(activity, callback);
-                            break;
-                        case ACT_SCAN:
-                            scanImport(activity, callback);
-                            break;
                         case ACT_EXPORT_MULTI:
                             exportMulti(activity);
-                            break;
-                        case ACT_COPY_ALL:
-                            copyAllCommands(activity);
                             break;
                         default:
                             exportMenu(activity);
@@ -218,115 +196,157 @@ public final class HikerImportDialog {
         }).show();
     }
 
+    /**
+     * 粘贴口令 / 规则文本：手打、粘贴、以及电视端扫码远程输入，最后都落在同一个输入框里。
+     *
+     * <p>电视端遥控器打不进一长串口令，所以照「网址站新增 / 多仓添加」那套现成模块的形状排：
+     * 左边二维码（本机网页地址），右边是支持换行的输入框，右下角「取消 / 确定」。
+     * 手机扫码打开本机网页、在网页里把整段口令或规则文本填好提交，{@link PasteReceiver}
+     * 收到后就按行追加进右边这个输入框（可以连续提交多条），由用户点「确定」再走同一条导入链路。
+     * 手机端自己有键盘也能粘贴，只给输入框，不显示二维码。
+     */
     private static void pasteText(Activity activity, Callback callback) {
-        SpiderDebug.log(TAG, "import entry=paste");
+        SpiderDebug.log(TAG, "import entry=paste leanback=%b", Util.isLeanback());
+        int pad = Math.round(16 * activity.getResources().getDisplayMetrics().density);
         EditText input = new EditText(activity);
         input.setText(clipboardText(activity));
         input.setHint(R.string.hiker_import_hint);
-        input.setMinLines(6);
         input.setGravity(android.view.Gravity.TOP | android.view.Gravity.START);
-        FrameLayout box = new FrameLayout(activity);
-        int pad = Math.round(16 * activity.getResources().getDisplayMetrics().density);
-        box.setPadding(pad, pad / 2, pad, 0);
-        box.addView(input, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
-        new WebHtvAlertDialogBuilder(activity)
-                .setTitle(R.string.hiker_import_paste)
-                .setView(box)
-                .setPositiveButton(R.string.dialog_positive, (dialog, which) -> importText(activity, input.getText() == null ? "" : input.getText().toString(), callback))
-                .setNegativeButton(R.string.dialog_negative, null)
-                .show();
-    }
 
-    private static void fromClipboard(Activity activity, Callback callback) {
-        String text = clipboardText(activity);
-        SpiderDebug.log(TAG, "import entry=clipboard len=%d", text == null ? 0 : text.length());
-        if (TextUtils.isEmpty(text)) {
-            Notify.show(R.string.hiker_import_clipboard_empty);
+        if (!Util.isLeanback()) {
+            input.setMinLines(8);
+            LinearLayout box = new LinearLayout(activity);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setPadding(pad, pad / 2, pad, 0);
+            box.addView(input, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            showPasteDialog(activity, box, input, callback, null);
             return;
         }
-        importText(activity, text, callback);
+
+        String address = Server.get().getAddress(4);
+        SpiderDebug.log(TAG, "import paste 网页输入地址=%s", address);
+        boolean hasWeb = !TextUtils.isEmpty(address) && !address.contains(":0") && !address.contains(":-1");
+
+        LinearLayout box = new LinearLayout(activity);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(pad, pad / 2, pad, 0);
+        if (hasWeb) {
+            // 左二维码 + 右输入框（网址站新增对话框的同一套排布，尺寸取同一档）
+            LinearLayout content = new LinearLayout(activity);
+            content.setOrientation(LinearLayout.HORIZONTAL);
+
+            int qrSize = ResUtil.dp2px(168);
+            ImageView qr = new ImageView(activity);
+            qr.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            Bitmap bitmap = QRCode.getLightBitmap(address, 200, 0);
+            if (bitmap != null) qr.setImageBitmap(bitmap);
+            content.addView(qr, new LinearLayout.LayoutParams(qrSize, qrSize));
+
+            LinearLayout right = new LinearLayout(activity);
+            right.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            rp.leftMargin = ResUtil.dp2px(12);
+            right.setLayoutParams(rp);
+
+            TextView info = new TextView(activity);
+            info.setText(address);
+            info.setTextSize(12);
+            info.setSingleLine(true);
+            right.addView(info, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+            TextView hint = new TextView(activity);
+            hint.setText("手机扫码打开上面的地址，在网页里填入口令或规则文本（支持换行、可连续提交多条），填好在这里确认导入。");
+            hint.setTextSize(13);
+            hint.setLineSpacing(ResUtil.dp2px(3), 1f);
+            LinearLayout.LayoutParams hintParams = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            hintParams.topMargin = ResUtil.dp2px(4);
+            right.addView(hint, hintParams);
+
+            input.setMinLines(4);
+            LinearLayout.LayoutParams inputParams = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, ResUtil.dp2px(200));
+            inputParams.topMargin = ResUtil.dp2px(8);
+            right.addView(input, inputParams);
+
+            content.addView(right);
+            box.addView(content, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            showPasteDialog(activity, box, input, callback, new PasteReceiver(activity, input));
+            return;
+        }
+        // 本机网页不可用（服务没起 / 地址异常）：只给输入框，别让二维码变成打不开的死码
+        SpiderDebug.log(TAG, "import paste 服务地址不可用，只给输入框");
+        input.setMinLines(6);
+        box.addView(input, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        showPasteDialog(activity, box, input, callback, null);
+    }
+
+    /** 弹粘贴输入框；{@code receiver} 非空时随对话框生命周期注册/摘掉网页提交接收器。 */
+    private static void showPasteDialog(Activity activity, android.view.View view, EditText input,
+                                       Callback callback, PasteReceiver receiver) {
+        WebHtvAlertDialogBuilder builder = new WebHtvAlertDialogBuilder(activity)
+                .setTitle(R.string.hiker_import_paste)
+                .setView(view)
+                .setPositiveButton(R.string.dialog_positive,
+                        (dialog, which) -> importText(activity, input.getText() == null ? "" : input.getText().toString(), callback))
+                .setNegativeButton(R.string.dialog_negative, null);
+        if (receiver != null) {
+            EventBus.getDefault().register(receiver);
+            builder.setOnDismissListener(dialog -> {
+                if (EventBus.getDefault().isRegistered(receiver)) EventBus.getDefault().unregister(receiver);
+            });
+        }
+        builder.show();
     }
 
     /**
-     * 电视端扫码导入：二维码对话框 + 手机在网页上粘贴口令。
+     * 电视端网页提交回来的文本（{@code /action?do=setting}）：只填进右边输入框，不直接导入。
      *
-     * <p>做法与仓库里既有的扫码输入一致（如字幕接口、直播 EPG、多仓地址）：二维码指向本机网页的
-     * 「設定」页，手机在上面填好后由 {@code ServerEvent.SETTING} 把文本送回应用，对话框开着时接收。
-     * 电视没有剪贴板、遥控器也打不进一长串口令，扫码就是把输入搬到手机上；不用全屏扫码界面。
-     *
-     * <p>两处日志是这个入口唯一的排查依据，别看结果猜：对话框打开时记一条带地址的日志（地址不对
-     * 手机根本打不开页面），收到网页提交后再记一条（没这条就说明请求没到电视）。
+     * <p>扫码输入和网址站新增用的是同一个现成模块，这里做的事就是把网页那边提交的整段文本
+     * 按行追加到输入框——一次一页，可连续提交多条，最后由用户点「确定」统一导入。
      */
-    private static void scanImport(Activity activity, Callback callback) {
-        String address = Server.get().getAddress(4);
-        SpiderDebug.log(TAG, "import entry=scan address=%s", address);
-        if (TextUtils.isEmpty(address) || address.contains(":0") || address.contains(":-1")) {
-            SpiderDebug.log(TAG, "import scan 服务地址不可用 address=%s", address);
-            Notify.show(R.string.hiker_import_failed);
-            return;
-        }
-        LinearLayout box = new LinearLayout(activity);
-        box.setOrientation(LinearLayout.HORIZONTAL);
-        int pad = ResUtil.dp2px(16);
-        box.setPadding(pad, pad, pad, 0);
-
-        int qrSize = ResUtil.dp2px(160);
-        ImageView qr = new ImageView(activity);
-        qr.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        Bitmap bitmap = QRCode.getLightBitmap(address, 200, 0);
-        if (bitmap != null) qr.setImageBitmap(bitmap);
-        box.addView(qr, new LinearLayout.LayoutParams(qrSize, qrSize));
-
-        LinearLayout pane = new LinearLayout(activity);
-        pane.setOrientation(LinearLayout.VERTICAL);
-        pane.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams paneParams =
-                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
-        paneParams.leftMargin = ResUtil.dp2px(16);
-        TextView hint = new TextView(activity);
-        hint.setText(R.string.hiker_import_scan_hint);
-        hint.setTextSize(14);
-        hint.setLineSpacing(ResUtil.dp2px(4), 1f);
-        pane.addView(hint, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        TextView link = new TextView(activity);
-        link.setText(address);
-        link.setTextSize(12);
-        LinearLayout.LayoutParams linkParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        linkParams.topMargin = ResUtil.dp2px(6);
-        pane.addView(link, linkParams);
-        box.addView(pane, paneParams);
-
-        ScanReceiver receiver = new ScanReceiver(activity, callback);
-        EventBus.getDefault().register(receiver);
-        new WebHtvAlertDialogBuilder(activity)
-                .setTitle(R.string.hiker_import_scan_title)
-                .setView(box)
-                .setNegativeButton(R.string.dialog_negative, null)
-                .setOnDismissListener(dialog -> EventBus.getDefault().unregister(receiver))
-                .show();
-    }
-
-    /** 网页提交回来的口令：和粘贴走同一条导入链路。 */
-    public static final class ScanReceiver {
+    private static final class PasteReceiver {
         private final java.lang.ref.WeakReference<Activity> activity;
-        private final Callback callback;
+        private final java.lang.ref.WeakReference<EditText> input;
 
-        ScanReceiver(Activity activity, Callback callback) {
+        PasteReceiver(Activity activity, EditText input) {
             this.activity = new java.lang.ref.WeakReference<>(activity);
-            this.callback = callback;
+            this.input = new java.lang.ref.WeakReference<>(input);
         }
 
         @Subscribe(threadMode = ThreadMode.MAIN)
         public void onServerSetting(ServerEvent event) {
             if (event == null || event.type() != ServerEvent.Type.SETTING) return;
-            String text = event.text() == null ? "" : event.text().trim();
+            String text = event.text() == null ? "" : event.text();
             Activity target = activity.get();
-            SpiderDebug.log(TAG, "import scan 收到网页文本 len=%d activity=%b", text.length(), target != null);
-            if (target == null || TextUtils.isEmpty(text)) return;
-            importText(target, text, callback);
+            EditText box = input.get();
+            SpiderDebug.log(TAG, "import paste 收到网页文本 len=%d activity=%b", text.trim().length(), target != null);
+            if (target == null || box == null || TextUtils.isEmpty(text.trim())) return;
+            fillBox(target, box, text);
         }
+    }
+
+    /**
+     * 网页提交的整段文本原样填进输入框：**内部换行必须保留**。
+     *
+     * <p>手机在网页上打的是一整段（一条多行规则 JSON、一串按行排列的口令），这里只剪掉首尾空白，
+     * 中间的换行一个都不动——按行拆开再用某种分隔符拼回去才是把多行截断的那类做法。
+     * 提交一次填一次（覆盖），要加内容就再在网页里编辑提交。
+     */
+    private static void fillBox(Activity activity, EditText input, String text) {
+        if (activity == null || input == null || TextUtils.isEmpty(text)) return;
+        if (activity.isFinishing() || activity.isDestroyed()) return;
+        String content = text.replace("\r\n", "\n").replace('\r', '\n').trim();
+        if (content.isEmpty()) return;
+        int lines = 1;
+        for (int i = 0; i < content.length(); i++) if (content.charAt(i) == '\n') lines++;
+        input.setText(content);
+        input.setSelection(content.length());
+        SpiderDebug.log(TAG, "import paste 网页文本已填入 len=%d 行数=%d", content.length(), lines);
     }
 
     private static void importText(Activity activity, String text, Callback callback) {
@@ -430,24 +450,22 @@ public final class HikerImportDialog {
     }
 
     private static void showExportActions(Activity activity, String id, String title) {
+        // 剪贴板只放云口令（短）：本地口令是 home_rule_v2 + 整份规则 base64，
+        // 单条青花瓷就 80 万字符，setPrimaryClip 必抛 TransactionTooLargeException（实测 2.8MB 被拒）。
+        // 长口令改用「导出到文件」，云服务在点下去之后再选。
         String[] actions = {
-                activity.getString(R.string.hiker_export_copy),
-                activity.getString(R.string.hiker_export_share_file),
-                activity.getString(R.string.hiker_export_file),
-                // 云剪贴板：把整段口令（home_rule_v2 + base64，很长）存到公共剪贴板，
-                // 只把一条短口令发给别人——照海阔 BailanImporter（云6）/ NetCutImporter（云2）的做法。
-                "上传云剪贴板（云6，短口令）",
-                "上传云剪贴板（云2，文本库）",
-                "上传云剪贴板（云1，pastebin）",
-                "上传云剪贴板（云9，txtpad）"
+                "复制云口令到剪贴板（短）",
+                "导出云口令到文件（短）",
+                "导出本地口令到文件（长）",
+                "保存小程序包（zip）"
         };
         new WebHtvAlertDialogBuilder(activity)
                 .setTitle(title)
                 .setItems(actions, (dialog, which) -> {
-                    if (which == 0) copyCommand(activity, id, title);
-                    else if (which == 1) saveShareFile(activity, id, title);
-                    else if (which == 2) savePackage(activity, id, title);
-                    else uploadCloud(activity, id, title, which - 3);
+                    if (which == 0) askCloudService(activity, title, service -> uploadCloud(activity, id, title, service));
+                    else if (which == 1) askCloudService(activity, title, service -> saveCloudText(activity, id, title, service));
+                    else if (which == 2) saveShareFile(activity, id, title);
+                    else savePackage(activity, id, title);
                 })
                 .setNegativeButton(R.string.dialog_negative, null)
                 .show();
@@ -471,7 +489,7 @@ public final class HikerImportDialog {
                     else if (service == 2) code = HikerCloudPaste.uploadPaste(command, title);
                     else if (service == 3) code = HikerCloudPaste.uploadTxtpad(command);
                     else code = HikerCloudPaste.upload(command, "");
-                    message = TextUtils.isEmpty(code) ? "上传云剪贴板失败" : "云剪贴板口令已复制到剪贴板";
+                    message = TextUtils.isEmpty(code) ? "上传云剪贴板失败" : "云口令已复制到剪贴板";
                 }
             } catch (Throwable e) {
                 SpiderDebug.log(TAG, "export cloud fail id=%s msg=%s", id, e.getMessage());
@@ -591,16 +609,54 @@ public final class HikerImportDialog {
     }
 
     private static void showMultiExportActions(Activity activity, java.util.List<String[]> picked) {
-        String[] actions = { "导出为小程序包", "复制口令到剪贴板" };
+        String[] actions = {
+                "导出为小程序包（zip）",
+                "复制云口令到剪贴板（短）",
+                "导出云口令到文件（短）",
+                "导出本地口令到文件（长）"
+        };
+        final String count = "共 " + picked.size() + " 个";
         SpiderDebug.log(TAG, "export multi actions count=%d", picked.size());
         new WebHtvAlertDialogBuilder(activity)
-                .setTitle("共 " + picked.size() + " 个")
+                .setTitle(count)
                 .setItems(actions, (dialog, which) -> {
                     if (which == 0) exportPackages(activity, picked);
-                    else copyCommands(activity, picked);
+                    else if (which == 1) askCloudService(activity, count, service -> uploadMulti(activity, picked, service, true));
+                    else if (which == 2) askCloudService(activity, count, service -> uploadMulti(activity, picked, service, false));
+                    else writeLocalCodes(activity, picked);
                 })
                 .setNegativeButton(R.string.dialog_negative, null)
                 .show();
+    }
+
+    /** 整段本地长口令写文件（剪贴板装不下长口令，这条路只产出 .txt）。 */
+    private static void writeLocalCodes(Activity activity, java.util.List<String[]> rules) {
+        int[] count = new int[1];
+        String text = localCommandsText(rules, count);
+        if (count[0] == 0) {
+            Notify.show(R.string.hiker_export_failed);
+            return;
+        }
+        writeCodesFile(activity, text, count[0], "hiker-codes");
+    }
+
+    /** 把这几条规则拼成一整段本地长口令；{@code count[0]} 记成功条数。 */
+    private static String localCommandsText(java.util.List<String[]> rules, int[] count) {
+        StringBuilder sb = new StringBuilder();
+        for (String[] item : rules) {
+            String command;
+            try {
+                command = HikerSiteStore.exportCommand(item[0]);
+            } catch (Throwable e) {
+                SpiderDebug.log(TAG, "export local command fail id=%s msg=%s", item[0], e.getMessage());
+                continue;
+            }
+            if (TextUtils.isEmpty(command)) continue;
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(withMiniProgram(command, item[1]));
+            count[0]++;
+        }
+        return sb.toString();
     }
 
     /** 把勾中的这几个导出成小程序包（后台线程，失败项跳过）。 */
@@ -626,76 +682,140 @@ public final class HikerImportDialog {
         }, "hiker-export-multi").start();
     }
 
+    /** 云剪贴板服务清单，下标与 {@link #uploadOne} 的分派一一对应。 */
+    private static final String[] CLOUD_SERVICES = {
+            "云6oooole（pasteme，最常用）",
+            "云2oooole（文本库）",
+            "云1oooole（pastebin）",
+            "云9oooole（txtpad）"
+    };
+
+    private interface ServicePick {
+        void onPick(int service);
+    }
+
     /**
-     * 复制全部口令：把每个小程序的分享口令拼成一整段复制到剪贴板。
+     * 让用户挑一个云剪贴板服务。
      *
-     * <p>每条口令后跟一行「小程序：&lt;名字&gt;」（与单条导出同一个口径）；导入侧按行首
-     * 「rule:// / 海阔视界规则分享」切段，备注行不参与解析，所以这一整段既能发人也能整段导回。
+     * <p>剪贴板里只放云口令（{@code 云6oooole/xxxxxx/xxx} 这种几十字节的短口令），
+     * 本地长口令（home_rule_v2 + 整份规则 base64）不再往剪贴板里塞 —— 它一定撞 Binder 单事务上限。
+     * 落到哪家服务由用户点，和单条导出的原做法一致。
      */
-    private static void copyAllCommands(Activity activity) {
-        java.util.List<String[]> rules = HikerSiteStore.list();
-        if (rules.isEmpty()) {
-            Notify.show(R.string.hiker_import_none);
-            return;
-        }
-        copyCommands(activity, rules);
+    private static void askCloudService(Activity activity, String title, ServicePick pick) {
+        new WebHtvAlertDialogBuilder(activity)
+                .setTitle(title == null ? "选择云剪贴板" : title)
+                .setItems(CLOUD_SERVICES, (dialog, which) -> pick.onPick(which))
+                .setNegativeButton(R.string.dialog_negative, null)
+                .show();
     }
 
-    /** 把给定的这几条规则的口令拼成一整段复制走（全部复制与多选复制共用）。 */
-    private static void copyCommands(Activity activity, java.util.List<String[]> rules) {
-        StringBuilder sb = new StringBuilder();
-        int count = 0;
-        for (String[] item : rules) {
-            String command;
-            try {
-                command = HikerSiteStore.exportCommand(item[0]);
-            } catch (Throwable e) {
-                SpiderDebug.log(TAG, "export all command fail id=%s msg=%s", item[0], e.getMessage());
-                continue;
+    /** 把单条规则上传到指定云剪贴板服务，返回短口令（空串表示上传失败）。 */
+    private static String uploadOne(String id, String title, int service) throws Exception {
+        String command = HikerSiteStore.exportCommand(id);
+        if (TextUtils.isEmpty(command)) return "";
+        if (service == 1) return HikerCloudPaste.uploadNetcut(command);
+        if (service == 2) return HikerCloudPaste.uploadPaste(command, title);
+        if (service == 3) return HikerCloudPaste.uploadTxtpad(command);
+        return HikerCloudPaste.upload(command, "");
+    }
+
+    /**
+     * 多选口令：逐条上传云剪贴板拿短口令，再一次性输出（进剪贴板或写成 .txt）。
+     *
+     * <p>上传要联网、一条一请求，整段放后台线程；完成后回主线程给结果。
+     * 个别条目上传失败就跳过并报数量，不因为一条失败把整批作废（也不会再出现「导出失败」）。
+     */
+    private static void uploadMulti(Activity activity, java.util.List<String[]> picked, int service, boolean toClipboard) {
+        final int total = picked.size();
+        final int index = Math.max(0, Math.min(service, CLOUD_SERVICES.length - 1));
+        final String serviceName = CLOUD_SERVICES[index];
+        Notify.show("正在上传云剪贴板（" + serviceName + "）…");
+        new Thread(() -> {
+            StringBuilder sb = new StringBuilder();
+            int ok = 0;
+            int fail = 0;
+            for (String[] item : picked) {
+                String code = "";
+                try {
+                    code = uploadOne(item[0], item[1], index);
+                } catch (Throwable e) {
+                    SpiderDebug.log(TAG, "export cloud multi 失败 id=%s msg=%s", item[0], e.getMessage());
+                }
+                if (TextUtils.isEmpty(code)) {
+                    fail++;
+                    continue;
+                }
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(withMiniProgram(code, item[1]));
+                ok++;
             }
-            if (TextUtils.isEmpty(command)) continue;
-            if (sb.length() > 0) sb.append('\n');
-            sb.append(withMiniProgram(command, item[1]));
-            count++;
-        }
-        if (count == 0) {
-            Notify.show(R.string.hiker_export_failed);
-            return;
-        }
-        try {
-            ClipboardManager manager = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
-            if (manager == null) throw new IllegalStateException("no clipboard");
-            manager.setPrimaryClip(ClipData.newPlainText("hiker", sb.toString()));
-            SpiderDebug.log(TAG, "export all command ok count=%d len=%d", count, sb.length());
-            Notify.show("已复制 " + count + " 条口令到剪贴板");
-        } catch (Throwable e) {
-            SpiderDebug.log(TAG, "export all command clipboard fail msg=%s", e.getMessage());
-            Notify.show(R.string.hiker_export_failed);
-        }
+            final String text = sb.toString();
+            final int success = ok;
+            final int failed = fail;
+            SpiderDebug.log(TAG, "export cloud multi total=%d ok=%d fail=%d service=%s", total, success, failed, serviceName);
+            activity.runOnUiThread(() -> {
+                if (success == 0) {
+                    Notify.show("上传云剪贴板失败");
+                    return;
+                }
+                String tail = failed > 0 ? "，" + failed + " 条上传失败" : "";
+                if (!toClipboard) {
+                    writeCodesFile(activity, text, success, "hiker-cloud-codes");
+                    return;
+                }
+                try {
+                    ClipboardManager manager = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (manager == null) throw new IllegalStateException("no clipboard");
+                    manager.setPrimaryClip(ClipData.newPlainText("hiker", text));
+                    SpiderDebug.log(TAG, "export cloud multi ok count=%d len=%d", success, text.length());
+                    Notify.show("已复制 " + success + " 条云口令到剪贴板" + tail);
+                } catch (android.os.TransactionTooLargeException e) {
+                    // 云口令本身很短，走到这里只可能是条目极多：改落文件，不给「导出失败」。
+                    SpiderDebug.log(TAG, "export cloud multi clipboard too large len=%d msg=%s", text.length(), e.getMessage());
+                    writeCodesFile(activity, text, success, "hiker-cloud-codes");
+                } catch (Throwable e) {
+                    SpiderDebug.log(TAG, "export cloud multi clipboard fail msg=%s", e.getMessage());
+                    Notify.show(R.string.hiker_export_failed);
+                }
+            });
+        }, "hiker-cloud-export-multi").start();
     }
 
-    private static void copyCommand(Activity activity, String id, String title) {
-        final String command;
+    /** 单条：上传成云口令后写成 .txt（内容 = 短口令 + 一行「小程序：名字」）。 */
+    private static void saveCloudText(Activity activity, String id, String title, int service) {
+        Notify.show("正在上传云剪贴板…");
+        new Thread(() -> {
+            String message;
+            try {
+                String code = uploadOne(id, title, service);
+                if (TextUtils.isEmpty(code)) throw new IllegalStateException("上传云剪贴板失败");
+                File out = HikerSiteStore.exportText(withMiniProgram(code, title),
+                        TextUtils.isEmpty(title) ? "hiker-cloud" : title);
+                SpiderDebug.log(TAG, "export cloud file ok id=%s path=%s", id, out.getAbsolutePath());
+                message = "云口令已写成文件：" + out.getAbsolutePath();
+            } catch (Throwable e) {
+                SpiderDebug.log(TAG, "export cloud file fail id=%s msg=%s", id, e.getMessage());
+                message = "导出云口令失败：" + e.getMessage();
+            }
+            final String text = message;
+            activity.runOnUiThread(() -> Notify.show(text));
+        }, "hiker-cloud-export").start();
+    }
+
+    /**
+     * 整段口令落成 {@code tvbox/hiker-export/*.txt} 并把路径提示出来。
+     *
+     * <p>这是剪贴板装不下时唯一不会失败、也不丢内容的出口：这份 .txt 能被导入侧
+     * 「批量导入文件（可多选）」原样读回，也能整份发给别人。
+     */
+    private static void writeCodesFile(Activity activity, String text, int count, String prefix) {
+        String name = prefix + "-" + count + "-" + new java.text.SimpleDateFormat("yyMMdd-HHmm", java.util.Locale.US).format(new java.util.Date());
         try {
-            command = HikerSiteStore.exportCommand(id);
+            File out = HikerSiteStore.exportText(text, name);
+            SpiderDebug.log(TAG, "export codes file count=%d len=%d path=%s", count, text.length(), out.getAbsolutePath());
+            Notify.show("口令共 " + count + " 条已写成文件：" + out.getAbsolutePath());
         } catch (Throwable e) {
-            SpiderDebug.log(TAG, "export command fail id=%s msg=%s", id, e.getMessage());
-            Notify.show(R.string.hiker_export_failed);
-            return;
-        }
-        if (TextUtils.isEmpty(command)) {
-            SpiderDebug.log(TAG, "export command empty id=%s", id);
-            Notify.show(R.string.hiker_export_failed);
-            return;
-        }
-        try {
-            ClipboardManager manager = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
-            if (manager == null) throw new IllegalStateException("no clipboard");
-            manager.setPrimaryClip(ClipData.newPlainText("hiker", command));
-            SpiderDebug.log(TAG, "export command ok id=%s title=%s len=%d", id, title, command.length());
-            Notify.show(R.string.hiker_export_copied);
-        } catch (Throwable e) {
-            SpiderDebug.log(TAG, "export command clipboard fail id=%s msg=%s", id, e.getMessage());
+            SpiderDebug.log(TAG, "export codes file fail msg=%s", e.getMessage());
             Notify.show(R.string.hiker_export_failed);
         }
     }

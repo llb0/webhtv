@@ -313,6 +313,7 @@ $(function () {
     $('#keyword').on('keydown', function (e) { if (e.key === 'Enter') { this.blur(); search(); } });
     $('#push_url').on('keydown', function (e) { if (e.key === 'Enter') { this.blur(); push(); } });
     $('#danmaku_text').on('keydown', function (e) { if (e.key === 'Enter') { this.blur(); sendDanmaku(); } });
-    $('#setting_name, #setting_text').on('keydown', function (e) { if (e.key === 'Enter') { this.blur(); setting(); } });
+    // setting_text 是多行文本域：回车在这里是换行，不能当作提交
+    $('#setting_name').on('keydown', function (e) { if (e.key === 'Enter') { this.blur(); setting(); } });
     $('#newFolderContent').on('keydown', function (e) { if (e.key === 'Enter') { this.blur(); confirmNewFolder(1); } });
 });
