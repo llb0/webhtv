@@ -165,6 +165,12 @@
     /** 调试上报：iframe 里没有可用控制台，借主页面的 /webplayer/log 落一条，排查排版/链接问题都靠它。
      *  手机端的海阔视图走 file://，这条请求必然失败，所以要有 catch：宁可丢日志，不能留 unhandled rejection。 */
     global.hikerLog = function (message) {
+        // 先走控制台：App 内的海阔视图是 file://，/webplayer/log 那条必然 404，
+        // 宿主的 WebChromeClient 会把 console 消息记进调试日志，所以这条才真的能留痕。
+        try {
+            if (global.console && global.console.log) global.console.log(String(message || ''));
+        } catch (e) {
+        }
         try {
             var p = global.fetch('/webplayer/log?k=' + encodeURIComponent(token) + '&m=' + encodeURIComponent(String(message || '')),
                 {credentials: 'same-origin'});

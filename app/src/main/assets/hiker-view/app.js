@@ -282,12 +282,15 @@
             page.insertAdjacentHTML('beforeend', global.HikerRender.render(list, state.tv));
             // 取证：详情页每种 col_type 各占几列决定了「一行放几个」。排版对不上时，
             // 光看截图分不清是第一行少了一条、还是类型本来就是混的，这里把真实序列落一条日志。
+            // 带上每条的前几个字：顶部海报/简介整块没出来时，要靠它分清「条目没下发」还是「画不出来」。
             if (global.hikerLog && state.kind === 'detail') {
                 var seq = [];
                 for (var d = 0; d < state.items.length && d < 40; d++) {
-                    seq.push(global.HikerRender.typeOf(state.items[d]));
+                    var it = state.items[d] || {};
+                    var head = String(it.title == null ? '' : it.title).replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').slice(0, 10);
+                    seq.push(global.HikerRender.typeOf(it) + (head ? '「' + head + '」' : ''));
                 }
-                global.hikerLog('hiker detail types=' + seq.join(','));
+                global.hikerLog('hiker detail items=' + state.items.length + ' types=' + seq.join(','));
             }
         }
         if (!append) {

@@ -1557,6 +1557,15 @@ public class HikerSpider extends Spider {
                 tagged = true;
             }
         }
+        // 没有 tag 组名、整排又都是排序词（正序/倒序）的那一行，按排序组处理：
+        // 它只能改这一页的顺序，不是线路；不这么认，青花瓷影视的线路名就成了「正序」。
+        for (DetailGroup one : chips.groups) {
+            if (one.kind == GRP_OTHER && TextUtils.isEmpty(one.tagName) && isOrderGroup(one)) {
+                one.kind = GRP_SORT;
+                SpiderDebug.log(TAG, "detail 行 tag= 全是排序词，按排序组处理 选项=%d 选中=%s",
+                        one.candidates().size(), one.selected);
+            }
+        }
         pickLineGroup(chips);
         // 把读到的控件结构整体记一条（按行记）：线路名/当前线路不对时，先看这里跟海阔页面上显示的差在哪。
         for (DetailGroup one : chips.groups) {
@@ -1613,10 +1622,13 @@ public class HikerSpider extends Spider {
         }
         chips.lineGroup = best;
         if (best == null) {
-            // 整页只剩排序行：不产线路，只借它的当前取值当线路名（正序/倒序）。
+            // 整页只剩排序行：这一页没有「线路」这个维度，线路名就交给宿主用默认名（线路1）。
+            // 以前借用排序行的当前取值（正序/倒序）当线路名，用户看到的是「线路 正序」——
+            // 排序不是线路，名字也不该从它那儿来。
             for (DetailGroup group : chips.groups) {
                 if (group.kind == GRP_SORT && !group.selected.isEmpty()) {
-                    chips.selected = group.selected;
+                    SpiderDebug.log(TAG, "detail 本页只有排序行，线路名用默认（排序取值=%s 不作线路名）",
+                            group.selected);
                     break;
                 }
             }
@@ -1665,6 +1677,37 @@ public class HikerSpider extends Spider {
     private static boolean isChipColType(String col) {
         if (TextUtils.isEmpty(col)) return false;
         return col.startsWith("scroll_button") || col.startsWith("flex_button") || col.startsWith("text");
+    }
+
+    /**
+     * 排序词表：正序/倒序/升序/降序这类「只改顺序」的取值。
+     *
+     * <p>青花瓷影视的详情页把「播放列表」下面这排写成 {@code scroll_button}，没有 tag 组名，
+     * 整排只有一个选中项「正序」。以前没有 tag 就按 OTHER 兜底产线路，于是线路名落成了「正序」，
+     * 用户看到的就是「线路 正序」——它其实是排序控件，不是线路。
+     */
+    private static final java.util.Set<String> ORDER_NAMES = new java.util.HashSet<>(java.util.Arrays.asList(
+            "正序", "倒序", "正叙", "倒叙", "順序", "顺序", "逆序", "升序", "降序", "倒序排列", "正序排列"));
+
+    private static boolean isOrderName(String name) {
+        if (TextUtils.isEmpty(name)) return false;
+        return ORDER_NAMES.contains(name.replace(" ", "").trim());
+    }
+
+    /**
+     * 这一组是不是纯排序组：组内候选（和当前取值）全是排序词。
+     *
+     * <p>只在「没有 tag 组名」时用：tag 自己写着「线路/源」的，即使用了个怪名字也按线路算。
+     */
+    private static boolean isOrderGroup(DetailGroup group) {
+        if (group == null) return false;
+        if (!TextUtils.isEmpty(group.selected) && !isOrderName(group.selected)) return false;
+        java.util.List<ArticleList> candidates = group.candidates();
+        if (candidates.isEmpty()) return !TextUtils.isEmpty(group.selected);
+        for (ArticleList item : candidates) {
+            if (!isOrderName(chipName(item.getTitle()))) return false;
+        }
+        return true;
     }
 
     /** 分组的含义只看 tag 文案：线路组、选集/排序组，其余归 OTHER 交给去重判定。 */
@@ -2106,10 +2149,51 @@ public class HikerSpider extends Spider {
                     if (anchor > 0) cut = cut.substring(0, anchor);
                     text = cleanIntro(cut);
                 }
+                if (isSectionHeading(text)) {
+                    // 页面里的小节标题（播放列表（6）、相关推荐、剧情简介）也是 rich_text，
+                    // 取成简介就会在详情页「简介」下面写着「播放列表（8）」。按标题认，不当正文。
+                    SpiderDebug.log(TAG, "detail 简介候选是小节标题，跳过 text=%s",
+                            text.length() > 24 ? text.substring(0, 24) : text);
+                    continue;
+                }
                 if (text.length() > bestIntro.length()) bestIntro = text;
             }
         }
         if (!TextUtils.isEmpty(bestIntro)) meta.put("vod_content", bestIntro);
+    }
+
+    /** 「××（12）」这种带条数的短标题：没有任何句读，括号里是纯数字。 */
+    private static final java.util.regex.Pattern SECTION_COUNT =
+            java.util.regex.Pattern.compile("^[^，。！？、,.!?：:；;（）()]{2,14}[（(]\\s*\\d+\\s*[）)]$");
+
+    /** 详情页里的小节标题词表：它们是页面的分区名，不是正文简介。 */
+    private static final java.util.Set<String> SECTION_WORDS = new java.util.HashSet<>(java.util.Arrays.asList(
+            "剧情简介", "简介", "播放列表", "选集", "剧集", "章节目录", "目录", "播放地址", "线路",
+            "相关推荐", "推荐", "猜你喜欢", "同类型推荐", "同类推荐", "演员表", "演职员表", "演职员",
+            "评论", "短评", "下载", "网盘", "资源"));
+
+    /**
+     * 这一段文本是不是页面的「小节标题」而不是简介。
+     *
+     * <p>青花瓷影视的详情页用 {@code rich_text} 画「剧情简介」「播放列表（6）」「相关推荐」这些分区名，
+     * 和真正的简介同一个 col_type。简介按「最长的那条正文」挑，分区名一旦混进来就会被当成简介，
+     * 详情页上就成了「简介：播放列表（8）」。
+     *
+     * <p>两条判据：只有分区名本身（或带条数/数量后缀），或者「短、无句读、括号里就是条数」。
+     * 真简介几乎一定带句读或长度超过这个门槛，所以不会误伤。
+     */
+    private static boolean isSectionHeading(String text) {
+        if (TextUtils.isEmpty(text)) return false;
+        String t = text.replaceAll("^[\\s　“”‘’]+|[\\s　“”‘’]+$", "");
+        if (t.contains("：") || t.contains(":")) return false;
+        boolean counted = SECTION_COUNT.matcher(t).matches();
+        String base = t.replaceAll("[（(]\\s*\\d+\\s*[）)]", "").replaceAll("[\\s　]", "");
+        if (SECTION_WORDS.contains(base)) return true;
+        // 「剧情简介」这类后面跟了极短修饰（「简介」+「·」）仍按标题算
+        for (String word : SECTION_WORDS) {
+            if (base.length() <= word.length() + 2 && base.contains(word)) return true;
+        }
+        return counted;
     }
 
     /** 资料行：{@code 导演：xxx 主演：yyy} 这种一行里塞多个键值的写法，按键切开分别取值。 */
