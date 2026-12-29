@@ -288,8 +288,10 @@ public final class HikerImportDialog {
     /** 弹粘贴输入框；{@code receiver} 非空时随对话框生命周期注册/摘掉网页提交接收器。 */
     private static void showPasteDialog(Activity activity, android.view.View view, EditText input,
                                        Callback callback, PasteReceiver receiver) {
-        WebHtvAlertDialogBuilder builder = new WebHtvAlertDialogBuilder(activity)
-                .setTitle(R.string.hiker_import_paste)
+        // 不能把链式结果赋给子类变量：setTitle/setView 等返回的是父类 MaterialAlertDialogBuilder，
+        // 只有 new 出来的这个实例才是 WebHtvAlertDialogBuilder（主题绑定在它覆盖的 create() 上）。
+        WebHtvAlertDialogBuilder builder = new WebHtvAlertDialogBuilder(activity);
+        builder.setTitle(R.string.hiker_import_paste)
                 .setView(view)
                 .setPositiveButton(R.string.dialog_positive,
                         (dialog, which) -> importText(activity, input.getText() == null ? "" : input.getText().toString(), callback))
