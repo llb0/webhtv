@@ -32,7 +32,6 @@ import com.fongmi.android.tv.server.LanPeerStore;
 import com.fongmi.android.tv.server.LanPeers;
 import com.fongmi.android.tv.server.Nano;
 import com.fongmi.android.tv.server.Server;
-import com.fongmi.android.tv.server.impl.Process;
 import com.fongmi.android.tv.service.PlaybackService;
 import com.fongmi.android.tv.utils.FileUtil;
 import com.fongmi.android.tv.utils.LoginStateSync;
@@ -63,10 +62,23 @@ import okhttp3.MediaType;
 import okhttp3.MultipartBody;
 import okhttp3.RequestBody;
 
-public class Action implements Process {
+public class Action {
 
     private static final MediaType ZIP = MediaType.parse("application/zip");
     private static final String APK_PART = "apk";
+
+    /**
+     * 明文端 {@code /action} 的路径判据。
+     *
+     * <p>这里与 {@link com.fongmi.android.tv.server.LanTlsPolicy#rejectPlaintext} 的分工：{@code /action} 不再被明文策略一律拒绝，
+     * 交由 {@link #handlePlaintext} 做设备级授权判定；{@code /lan/pair} 仍只在 TLS 端口。
+     */
+    public static boolean isActionPath(String url) {
+        if (url == null) return false;
+        int q = url.indexOf('?');
+        String path = q >= 0 ? url.substring(0, q) : url;
+        return path.startsWith("/action");
+    }
 
     /**
      * 明文端推送分派。
