@@ -446,6 +446,24 @@ public class Server {
         });
     }
 
+    /**
+     * 「没人再需要就收工」的条件停止：投屏、管理页面、播放服务全都不在了才真的拆内核。
+     *
+     * <p>只给 App 退出路径用（手机端 {@code HomeActivity.onDestroy}）。管理页面停止、
+     * 投屏退出都不能走这里——它们的调用点已经把 stop() 去掉了，否则关个页面连带把
+     * /file、/proxy 一起弄死（见 {@link #stopManage()}）。
+     */
+    public void stop() {
+        Nano expected = nano;
+        Task.execute(() -> {
+            synchronized (this) {
+                if (mesh != null) return;
+                if (manage || service != null || nano != expected) return;
+                stopNow();
+            }
+        });
+    }
+
     public synchronized void shutdown() {
         manage = false;
         service = null;
