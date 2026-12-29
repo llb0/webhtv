@@ -2469,7 +2469,7 @@ public class JSEngine {
         }
         JSONArray jsonArray = (JSONArray) res;
         return JSON.toJSONString(batchExecute(jsonArray, ruleKey, (index, url, options, ruleKey1) ->
-                fetch(url, options, ruleKey1)));
+                text(fetch(url, options, ruleKey1))));
     }
 
     @JSAnnotation(returnType = ReturnType.VOID, alias = "be")
