@@ -2031,6 +2031,10 @@
     <string name="debug_log_lan_share_toggle">Allow LAN log access for 15 minutes</string>
     <string name="debug_log_lan_share_on">A temporary private link is active for %1$d min. Disable it anytime to revoke access.</string>
     <string name="debug_log_lan_share_off">Off by default. Enabling generates a short-lived, hard-to-guess link for the QR code.</string>
+    <string name="debug_log_lan_open_toggle">Allow LAN log access without a token</string>
+    <string name="debug_log_lan_open_hint">Off by default. When on, any device on the same LAN can open the log page directly with no 15-minute link — handy when the TV is hard to operate, but the page shows full logs.</string>
+    <string name="debug_log_lan_open_on">Token-free access is on (any device on the LAN can open the log page)</string>
+    <string name="debug_log_lan_open_off">Token-free access is off</string>
     <string name="debug_log_qr_desc">QR code for LAN debug log page</string>
     <string name="debug_log_lan_qr_hint">Scan with a phone or open the LAN URL on a computer on the same network to inspect live logs or download TXT/ZIP.</string>
     <string name="debug_log_lan_url_label">LAN: %1$s</string>
@@ -3759,7 +3763,7 @@
 <string name="hiker_import_paste">Paste command or rule JSON</string>
 <string name="hiker_import_clipboard">Import from clipboard</string>
 <string name="hiker_import_manage">Manage imported rules</string>
-<string name="hiker_import_hint">Paste a rule:// command, or the rule JSON itself</string>
+<string name="hiker_import_hint">Paste a code (cloud clipboard / share code), or the rule JSON itself</string>
 <string name="hiker_import_done">Imported %1$d rule(s)</string>
 <string name="hiker_import_failed">Import failed</string>
 <string name="hiker_import_none">No rules imported yet</string>

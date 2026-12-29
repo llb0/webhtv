@@ -4,6 +4,7 @@ import static fi.iki.elonen.NanoHTTPD.MIME_PLAINTEXT;
 import static fi.iki.elonen.NanoHTTPD.getMimeTypeForFile;
 import static fi.iki.elonen.NanoHTTPD.newFixedLengthResponse;
 
+import com.fongmi.android.tv.server.LanAccess;
 import com.fongmi.android.tv.server.Nano;
 import com.fongmi.android.tv.server.impl.Process;
 import com.fongmi.android.tv.utils.FileUtil;
@@ -38,6 +39,8 @@ public class Local implements Process {
 
     @Override
     public Response doResponse(IHTTPSession session, String url, Map<String, String> files) {
+        Response denied = LanAccess.deny(session);
+        if (denied != null) return denied;
         if (url.startsWith("/file")) return getFile(session, url);
         if (url.startsWith("/upload")) return upload(session.getParms(), files);
         if (url.startsWith("/newFolder")) return newFolder(session.getParms());

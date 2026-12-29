@@ -776,7 +776,8 @@ public final class HikerImportDialog {
                     // 云口令本身很短，走到这里只可能是条目极多，改落文件，不给「导出失败」。
                     if (e instanceof android.os.TransactionTooLargeException) {
                         SpiderDebug.log(TAG, "export cloud multi clipboard too large len=%d msg=%s", text.length(), e.getMessage());
-                        writeCodesFile(activity, text, success, "hiker-cloud-codes");
+                        writeCodesFile(activity, text, success, "hiker-cloud-codes",
+                                "剪贴板放不下这段口令（超出系统限制）");
                         return;
                     }
                     SpiderDebug.log(TAG, "export cloud multi clipboard fail msg=%s", e.getMessage());
@@ -814,11 +815,23 @@ public final class HikerImportDialog {
      * 「批量导入文件（可多选）」原样读回，也能整份发给别人。
      */
     private static void writeCodesFile(Activity activity, String text, int count, String prefix) {
+        writeCodesFile(activity, text, count, prefix, null);
+    }
+
+    /**
+     * @param fallbackReason 非空表示这是「剪贴板装不下」的兜底落盘，提示里必须先说清原因，
+     *                       否则用户会以为「复制到剪贴板」这个功能本身就是写文件
+     */
+    private static void writeCodesFile(Activity activity, String text, int count, String prefix, String fallbackReason) {
         String name = prefix + "-" + count + "-" + new java.text.SimpleDateFormat("yyMMdd-HHmm", java.util.Locale.US).format(new java.util.Date());
         try {
             File out = HikerSiteStore.exportText(text, name);
-            SpiderDebug.log(TAG, "export codes file count=%d len=%d path=%s", count, text.length(), out.getAbsolutePath());
-            Notify.show("口令共 " + count + " 条已写成文件：" + out.getAbsolutePath());
+            SpiderDebug.log(TAG, "export codes file count=%d len=%d path=%s 原因=%s",
+                    count, text.length(), out.getAbsolutePath(),
+                    TextUtils.isEmpty(fallbackReason) ? "用户主动导出" : "剪贴板超限兜底");
+            String head = TextUtils.isEmpty(fallbackReason) ? "口令共 " + count + " 条已写成文件："
+                    : fallbackReason + "，已改为写入文件：";
+            Notify.show(head + out.getAbsolutePath());
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "export codes file fail msg=%s", e.getMessage());
             Notify.show(R.string.hiker_export_failed);

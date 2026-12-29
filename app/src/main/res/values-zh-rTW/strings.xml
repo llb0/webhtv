@@ -1933,6 +1933,10 @@
     <string name="debug_log_lan_share_toggle">允許局域網查看 15 分鐘</string>
     <string name="debug_log_lan_share_on">一次性私密連結還剩 %1$d 分鐘；可隨時關閉立即撤銷。</string>
     <string name="debug_log_lan_share_off">預設關閉；啟用後產生短時隨機連結，只有掃碼使用者可查看。</string>
+    <string name="debug_log_lan_open_toggle">免授權存取（局域網內直接開啟，不限 15 分鐘）</string>
+    <string name="debug_log_lan_open_hint">預設關閉。開啟後同局域網任何裝置都能直接開啟日誌頁，不需要 15 分鐘令牌；電視不好操作時方便，但頁面會暴露完整日誌。</string>
+    <string name="debug_log_lan_open_on">免授權存取已開啟（局域網內任何裝置都能直接開啟日誌頁）</string>
+    <string name="debug_log_lan_open_off">免授權存取已關閉</string>
     <string name="debug_log_qr_desc">局域網調試日誌二維碼</string>
     <string name="debug_log_lan_qr_hint">手機掃碼或在同一局域網電腦瀏覽器開啟下方地址，可隨時查看即時日誌並下載 TXT / 診斷 ZIP，無需重新開關。</string>
     <string name="debug_log_lan_url_label">局域網：%1$s</string>
@@ -3575,7 +3579,7 @@
 <string name="hiker_import_paste">貼上口令或規則 JSON</string>
 <string name="hiker_import_clipboard">從剪貼簿匯入</string>
 <string name="hiker_import_manage">管理已匯入規則</string>
-<string name="hiker_import_hint">貼上 rule:// 口令，或直接貼上規則 JSON</string>
+<string name="hiker_import_hint">貼上口令（雲口令 / 分享口令），或直接貼上規則 JSON</string>
 <string name="hiker_import_done">已匯入 %1$d 條規則</string>
 <string name="hiker_import_failed">匯入失敗</string>
 <string name="hiker_import_none">還沒有匯入任何規則</string>

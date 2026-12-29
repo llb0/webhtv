@@ -827,6 +827,20 @@ public class Setting {
         if (debugLog) logDebugEnvironment("enable");
     }
 
+    /**
+     * 调试日志网页「免授权访问」：开启后同局域网任何设备可直接打开 /debug/logs，
+     * 不再需要应用内生成 15 分钟令牌。默认关闭。
+     *
+     * <p>持久保存的理由：电视出故障时要能在电脑/手机上直接看日志，不能每次都先点一遍应用内授权。
+     */
+    public static boolean isLogOpenAccess() {
+        return Prefers.getBoolean("log_open_access", false);
+    }
+
+    public static void putLogOpenAccess(boolean open) {
+        Prefers.put("log_open_access", open);
+    }
+
     public static void logDebugEnvironment(String reason) {
         boolean hardwareAccelerated = (App.get().getApplicationInfo().flags & ApplicationInfo.FLAG_HARDWARE_ACCELERATED) != 0;
         DebugLogStore.event(new com.github.catvod.crawler.diagnostics.DiagnosticEvent("env.device", "none", "process", 0, 0)
