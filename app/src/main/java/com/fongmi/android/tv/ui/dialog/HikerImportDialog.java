@@ -552,9 +552,17 @@ public final class HikerImportDialog {
             // 多选模式下点首行会被系统勾上，立刻清掉：它只当按钮用，不参与「导出哪几个」的统计
             list.setItemChecked(0, false);
             boolean allChecked = isAllChecked(list, titles.length);
-            for (int i = 1; i <= titles.length; i++) list.setItemChecked(i, !allChecked);
-            adapter.set(0, allChecked ? "全选" : "全不选");
-            SpiderDebug.log(TAG, "export multi 全选 toggle %b", !allChecked);
+            boolean target = !allChecked;
+            for (int i = 1; i <= titles.length; i++) list.setItemChecked(i, target);
+            // 首行文案直接改适配器持有的那份 List 再 notify：ArrayAdapter#set 是 API 26 才有的重载，
+            // 打包环境解析不到（CI 编译报 cannot find symbol），这里不依赖它。
+            rows.set(0, allChecked ? "全选" : "全不选");
+            adapter.notifyDataSetChanged();
+            // notify 会让列表重排一次，勾选状态按位置恢复；万一没恢复回来，这里按目标值补一遍（幂等）
+            for (int i = 1; i <= titles.length; i++) {
+                if (list.isItemChecked(i) != target) list.setItemChecked(i, target);
+            }
+            SpiderDebug.log(TAG, "export multi 全选 toggle %b", target);
         });
         box.addView(list, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, ResUtil.dp2px(320)));
 
