@@ -418,6 +418,8 @@ public final class HikerSiteStore {
             if (saved == null || saved.length() == 0) continue;
             if (title.equals(saved.optString("title").trim())) return saved;
         }
+        // 查不到要留痕：冷启动时按标题查规则失败会让详情子页拿不到规则（表现为「这一集没有解析出可播放的地址」）
+        SpiderDebug.log(TAG, "ruleByTitle miss title=%s dirs=%d root=%s", title, dirs.length, root().getAbsolutePath());
         return null;
     }
 

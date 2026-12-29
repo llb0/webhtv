@@ -1435,6 +1435,7 @@ body.manage-page.local-mode .remote-only {
 
 .md-dialog-actions {
     display: flex;
+    flex-wrap: wrap;
     justify-content: flex-end;
     gap: 8px;
     padding: 0 24px 24px;
@@ -1443,6 +1444,9 @@ body.manage-page.local-mode .remote-only {
 .md-dialog-btn {
     height: 40px;
     padding: 0 12px;
+    /* 手机窄屏上按钮文字被挤成两行（「继续添/加」「开始上/传」），按钮必须按内容撑开、单行显示 */
+    flex: 0 0 auto;
+    white-space: nowrap;
     border: none;
     border-radius: 20px;
     font-size: 14px;

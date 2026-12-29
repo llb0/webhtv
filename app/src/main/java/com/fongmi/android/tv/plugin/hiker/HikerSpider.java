@@ -2113,6 +2113,8 @@ public class HikerSpider extends Spider {
     private void harvestDetailMeta(JSONObject meta, List<ArticleList> items) throws Exception {
         if (items == null || items.isEmpty()) return;
         String bestIntro = "";
+        String bestFrom = "";
+        int logged = 0;
         for (ArticleList item : items) {
             if (item == null) continue;
             String rawTitle = item.getTitle() == null ? "" : item.getTitle();
@@ -2122,12 +2124,14 @@ public class HikerSpider extends Spider {
             String type = item.getType() == null ? "" : item.getType().trim().toLowerCase();
             String pic = item.getPic() == null ? "" : item.getPic().trim();
             boolean poster = !TextUtils.isEmpty(pic) || isImageUrl(url);
-            // 键值型资料：任意条目的标题/描述里都可能带（导演/主演/类型/地区/年份/备注）
+            // 键值型资料：任意条目的标题/描述里都可能带（导演/主演/类型/地区/年份/备注）。
+            // 以前标题只从封面卡里取，导演/主演单独成条的页面就整行丢了（详情页上没有导演/主演）。
+            collectMetaPairs(meta, title);
             collectMetaPairs(meta, desc);
             // 「2026 · 内地 · 4K」这种一行字只在封面卡上是资料，别处的「01 · 正片」不是，所以只认封面卡
             if (poster) {
-                collectMetaPairs(meta, title);
                 collectMetaLine(meta, desc);
+                collectMetaLine(meta, title);
                 if (TextUtils.isEmpty(meta.optString("vod_name")) && !TextUtils.isEmpty(title)) {
                     meta.put("vod_name", title);
                 }
@@ -2138,28 +2142,65 @@ public class HikerSpider extends Spider {
                     if (isImageUrl(cleanPicUrl(p))) meta.put("vod_pic", cleanPicUrl(p));
                 }
             }
-            boolean introItem = type.startsWith("rich_text") || url.startsWith("javascript:");
-            if (introItem) {
-                String text = expandText(rawTitle);
-                if (TextUtils.isEmpty(text)) {
-                    // 解不出完整简介就退回收缩态：先砍掉 <a href="…@lazyRule=…"> 那一段再剥标签，
-                    // 否则脚本正文里的 > 会干扰标签剥离，整段脚本被当成简介摆到详情页上。
-                    String cut = rawTitle;
-                    int anchor = cut.toLowerCase().indexOf("<a ");
-                    if (anchor > 0) cut = cut.substring(0, anchor);
-                    text = cleanIntro(cut);
-                }
+            // 取证：每条的类型与各文本字段长度。详情页顶部整块画不出来时，靠它分清正文到底落在哪个字段。
+            if (logged++ < 30) {
+                SpiderDebug.log(TAG, "detail 项 #%d type=%s title=%d desc=%d content=%d more=%d",
+                        logged, type, rawTitle.length(), desc.length(),
+                        item.getContent() == null ? 0 : item.getContent().length(),
+                        item.getDescMore() == null ? 0 : item.getDescMore().length());
+            }
+            // 简介候选：rich_text/javascript 的 title（正文 HTML）、content（本体把长正文单独放这）、desc、descMore
+            boolean introItem = type.startsWith("rich_text") || url.startsWith("javascript:") || !TextUtils.isEmpty(item.getContent());
+            if (!introItem) continue;
+            String[] from = {"title", "content", "desc", "descMore"};
+            String[] raw = {rawTitle, item.getContent(), item.getDesc(), item.getDescMore()};
+            for (int i = 0; i < raw.length; i++) {
+                String text = introTextOf(raw[i], i == 0);
+                if (text.isEmpty()) continue;
                 if (isSectionHeading(text)) {
                     // 页面里的小节标题（播放列表（6）、相关推荐、剧情简介）也是 rich_text，
                     // 取成简介就会在详情页「简介」下面写着「播放列表（8）」。按标题认，不当正文。
-                    SpiderDebug.log(TAG, "detail 简介候选是小节标题，跳过 text=%s",
+                    SpiderDebug.log(TAG, "detail 简介候选是小节标题，跳过 from=%s text=%s", from[i],
                             text.length() > 24 ? text.substring(0, 24) : text);
                     continue;
                 }
-                if (text.length() > bestIntro.length()) bestIntro = text;
+                if (text.length() < 8) continue;
+                if (text.length() > bestIntro.length()) {
+                    bestIntro = text;
+                    bestFrom = from[i];
+                }
             }
         }
-        if (!TextUtils.isEmpty(bestIntro)) meta.put("vod_content", bestIntro);
+        if (!TextUtils.isEmpty(bestIntro)) {
+            meta.put("vod_content", bestIntro);
+            SpiderDebug.log(TAG, "detail 简介 len=%d from=%s", bestIntro.length(), bestFrom);
+        } else {
+            SpiderDebug.log(TAG, "detail 简介没找到（items=%d）", items.size());
+        }
+    }
+
+    /**
+     * 把一条原始文本变成可当简介用的纯文本。
+     *
+     * <p>title 走 {@link #expandText}（rich_text 里的 HTML 正文能被解开就优先用完整态），
+     * content/desc 只是纯文本或短 HTML，直接剥标签。任何抓出来还带 {@code @lazyRule}
+     * 或 {@code javascript:} 残片的都当脚本丢弃——那是规则的点击脚本，不是正文。
+     */
+    private String introTextOf(String raw, boolean expand) {
+        if (TextUtils.isEmpty(raw)) return "";
+        String text = expand ? expandText(raw) : stripHtml(raw);
+        if (TextUtils.isEmpty(text)) {
+            // 解不出完整简介就退回收缩态：先砍掉 <a href="…@lazyRule=…"> 那一段再剥标签，
+            // 否则脚本正文里的 > 会干扰标签剥离，整段脚本被当成简介摆到详情页上。
+            String cut = raw;
+            int anchor = cut.toLowerCase().indexOf("<a ");
+            if (anchor > 0) cut = cut.substring(0, anchor);
+            text = cleanIntro(cut);
+        }
+        if (TextUtils.isEmpty(text)) return "";
+        text = text.trim();
+        if (text.contains("@lazyRule") || text.contains("javascript:")) return "";
+        return text;
     }
 
     /** 「××（12）」这种带条数的短标题：没有任何句读，括号里是纯数字。 */
@@ -2225,7 +2266,14 @@ public class HikerSpider extends Spider {
         }
     }
 
-    /** 一行「2026 · 内地 · 4K」：第一个 4 位年份给年份，其余按顺序给地区和备注。 */
+    /**
+     * 一行「2026 · 内地 · 4K」/「(05集) · 日本 · ★6.4」：年份给年份、集数标记给备注、
+     * 评分丢掉，剩下的按顺序给地区和备注。
+     *
+     * <p>旧写法是「第一个剩下的字段当地区」，青花瓷这类规则把「(05集)」排在地区前面
+     * （{@code vod_remarks="(05集) · 日本 · ★6.4"}），于是详情页上就出现「地区：(05集)」，
+     * 真地区日本反被顶到备注。集数/进度是「备注」，不是地区，必须先按形状认出来。
+     */
     private void collectMetaLine(JSONObject meta, String text) throws Exception {
         if (TextUtils.isEmpty(text)) return;
         for (String line : text.split("[\n\r]+")) {
@@ -2233,19 +2281,54 @@ public class HikerSpider extends Spider {
             if (line.contains("：") || line.contains(":")) continue;
             String[] parts = line.split("[·|｜/]");
             if (parts.length < 2) continue;
-            java.util.List<String> rest = new java.util.ArrayList<>();
+            java.util.List<String> names = new java.util.ArrayList<>();
+            String status = "";
             for (String part : parts) {
                 String t = part.trim();
                 if (t.isEmpty()) continue;
                 if (t.matches("(19|20)\\d{2}")) {
                     if (TextUtils.isEmpty(meta.optString("vod_year"))) meta.put("vod_year", t);
+                } else if (isRatingMark(t)) {
+                    // ★6.4 这种评分在宿主详情页没有对应字段，不当地区/备注，直接丢
+                    continue;
+                } else if (isEpisodeMark(t)) {
+                    if (status.isEmpty()) status = t;
                 } else {
-                    rest.add(t);
+                    names.add(t);
                 }
             }
-            if (!rest.isEmpty() && TextUtils.isEmpty(meta.optString("vod_area"))) meta.put("vod_area", rest.get(0));
-            if (rest.size() > 1 && TextUtils.isEmpty(meta.optString("vod_remarks"))) meta.put("vod_remarks", rest.get(1));
+            if (!names.isEmpty() && TextUtils.isEmpty(meta.optString("vod_area"))) meta.put("vod_area", names.get(0));
+            String remarks = status;
+            if (remarks.isEmpty() && names.size() > 1) remarks = names.get(1);
+            if (!remarks.isEmpty() && TextUtils.isEmpty(meta.optString("vod_remarks"))) meta.put("vod_remarks", remarks);
         }
+    }
+
+    /**
+     * 「(05集)」「(06全)」「(4/34)」「(1223期)」「全24集」「更新至12集」这类集数/进度标记。
+     *
+     * <p>它排在资料行的中间位置，长得就像一个短词，不按形状认出来就会被当成地区。
+     */
+    private static final java.util.regex.Pattern EPISODE_MARK = java.util.regex.Pattern.compile(
+            // 括号形式：(05集) (06全) (1223期) (4/34) (更新至12集) (全24集) (12)
+            "^[（(]\\s*(?:更新至?\\s*)?(?:全\\s*)?\\d+\\s*(?:集|话|話|期|回|全)?\\s*" +
+            "(?:[/／~～~-]\\s*\\d+\\s*(?:集|话|話|期|回|全)?)?\\s*[）)]$" +
+            // 不带括号的形式：全24集 / 更新至12集 / 24集全 / 第5集 / 05集
+            "|^(?:全\\s*\\d+\\s*[集话話期回]|更新至?\\s*\\d+\\s*[集话話期回]?|\\d+\\s*[集话話期回]\\s*全|第\\s*\\d+\\s*[集话話期回]|\\d+\\s*[集话話期])$");
+
+    private static boolean isEpisodeMark(String text) {
+        if (TextUtils.isEmpty(text)) return false;
+        String t = text.replaceAll("[\\s　]", "");
+        return EPISODE_MARK.matcher(t).matches();
+    }
+
+    /** 「★6.4」「9.2分」这种评分。 */
+    private static boolean isRatingMark(String text) {
+        if (TextUtils.isEmpty(text)) return false;
+        String t = text.trim();
+        if (t.startsWith("★") || t.startsWith("☆")) return true;
+        if (t.contains("评分")) return true;
+        return t.matches("\\d{1,2}(\\.\\d{1,2})?\\s*分");
     }
 
     private void putMeta(JSONObject meta, String key, String value) throws Exception {

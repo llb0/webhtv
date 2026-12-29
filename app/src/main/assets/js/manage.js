@@ -588,7 +588,7 @@ function listFile(path = '') {
 
 /** 待上传列表：{file,name}，name 是相对路径（目录上传时带目录，单文件就是文件名）。可反复添加。 */
 let pendingUploads = [];
-/** 待上传列表是不是从「上传目录」进来的（决定「继续添加」点哪个选择器）。 */
+/** 待上传列表是不是从「上传目录」进来的（决定「添加」点哪个选择器）。 */
 let uploadQueueFolder = false;
 /** 安卓上没有目录选择时，暂存「多选文件 → 放进新建目录」的文件列表。 */
 let pendingFolderName = null;
@@ -612,7 +612,7 @@ function onFileSelected() {
 
 /**
  * 系统文件选择器只能单选时的兜底：选中的文件先进入待上传列表，不立刻上传。
- * 用户可以反复点「继续添加」把文件一个个攒起来，最后一次性顺序上传。
+ * 用户可以反复点「添加」把文件攒起来，最后一次性按顺序上传。
  */
 function appendUploads(entries, folder) {
     if (!entries.length) return;

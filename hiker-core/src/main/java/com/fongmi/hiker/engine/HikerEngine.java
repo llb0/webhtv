@@ -422,11 +422,23 @@ public final class HikerEngine {
                 // hiker 这里会去数据库里按 title 换一条规则（跨小程序跳转）
                 ArticleListRule found = RuleLookup.find(name);
                 if (found == null) {
-                    HikerLog.e("找不到“%s”这个小程序", name);
-                    return null;
+                    // 同站子页（条目 url 里的 rule 就是当前这层规则自己）不需要跨小程序查表：
+                    // 父规则本身就是那条小程序，查不到就直接用它。宿主的规则表是磁盘目录，
+                    // 冷启动首屏时按标题查可能还查不到（实测：首个 click 报「找不到这个小程序」，
+                    // 详情子页因此拿不到规则 → 「这一集没有解析出可播放的地址」，进一次原生列表再回来才好）。
+                    String parentName = parent == null ? null : parent.getTitle();
+                    if (parentName != null && name.trim().equals(parentName.trim())) {
+                        HikerLog.w("同站子页按父规则兜底 rule=%s（按标题查不到，但不是跨小程序跳转）", name);
+                        parentRule = parent;
+                        parentTitle = parentName;
+                    } else {
+                        HikerLog.e("找不到“%s”这个小程序", name);
+                        return null;
+                    }
+                } else {
+                    parentRule = found;
+                    parentTitle = name;
                 }
-                parentRule = found;
-                parentTitle = name;
             }
         }
 

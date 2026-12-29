@@ -122,6 +122,11 @@ public class Nano extends NanoHTTPD {
                 denied.closeConnection(true);
                 return denied;
             }
+            // 「停止页面」只关管理页面本身：内核留着给 /file、/proxy、播放通道用，
+            // 但页面必须真的不可再访问，否则等于没关（内核还活着时 /m 仍会照常出界面）。
+            if (("/m".equals(url) || "/manage.html".equals(url)) && !Server.get().isManageEnabled()) {
+                return error(Response.Status.FORBIDDEN, "管理页面已关闭");
+            }
             if (meshRoute(url)) {
                 Process handler = mesh;
                 Response response = handler != null && handler.isRequest(session, url)
