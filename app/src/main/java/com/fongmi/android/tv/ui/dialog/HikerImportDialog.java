@@ -771,11 +771,14 @@ public final class HikerImportDialog {
                     manager.setPrimaryClip(ClipData.newPlainText("hiker", text));
                     SpiderDebug.log(TAG, "export cloud multi ok count=%d len=%d", success, text.length());
                     Notify.show("已复制 " + success + " 条云口令到剪贴板" + tail);
-                } catch (android.os.TransactionTooLargeException e) {
-                    // 云口令本身很短，走到这里只可能是条目极多：改落文件，不给「导出失败」。
-                    SpiderDebug.log(TAG, "export cloud multi clipboard too large len=%d msg=%s", text.length(), e.getMessage());
-                    writeCodesFile(activity, text, success, "hiker-cloud-codes");
                 } catch (Throwable e) {
+                    // setPrimaryClip 不声明受检异常，超限只能按类型判：
+                    // 云口令本身很短，走到这里只可能是条目极多，改落文件，不给「导出失败」。
+                    if (e instanceof android.os.TransactionTooLargeException) {
+                        SpiderDebug.log(TAG, "export cloud multi clipboard too large len=%d msg=%s", text.length(), e.getMessage());
+                        writeCodesFile(activity, text, success, "hiker-cloud-codes");
+                        return;
+                    }
                     SpiderDebug.log(TAG, "export cloud multi clipboard fail msg=%s", e.getMessage());
                     Notify.show(R.string.hiker_export_failed);
                 }
