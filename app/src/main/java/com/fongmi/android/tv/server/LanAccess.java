@@ -22,6 +22,10 @@ public final class LanAccess {
 
     /** 设备级结论；{@code null} 表示放行。 */
     public static Verdict check(IHTTPSession session) {
+        // 本机回环先放行：本机读自己的配置、字幕、备份走的都是 http://127.0.0.1:<port>/...，
+        // 回环在设备上只可能是本机进程，不需要配对，也不受接收开关影响。
+        String address = session.getRemoteIpAddress();
+        if (isLoopback(address)) return null;
         LanPairingController controller = LanPeers.get();
         if (!controller.isEnabled()) return LanActionGate.decide(LanPeerAuthorization.Decision.DISABLED);
         String device = LanActionGate.header(session.getHeaders(), LanActionGate.HEADER_DEVICE);
@@ -29,11 +33,9 @@ public final class LanAccess {
         LanPeerAuthorization.Decision paired = controller.authorizeDevice(device, credential);
         if (paired == LanPeerAuthorization.Decision.ALLOW) {
             LanPeerStore.putName(device, LanActionGate.deviceName(session.getHeaders()));
-            LanPeerStore.putAddress(device, session.getRemoteIpAddress());
+            LanPeerStore.putAddress(device, address);
             return null;
         }
-        String address = session.getRemoteIpAddress();
-        if (isLoopback(address)) return null;
         if (!pairedDeviceAt(address).isEmpty()) return null;
         return LanActionGate.decide(paired);
     }
