@@ -1,5 +1,7 @@
 package com.fongmi.android.tv.server.webplayer;
 
+import com.fongmi.android.tv.server.LanAccess;
+
 import android.text.TextUtils;
 
 import com.fongmi.android.tv.App;
@@ -163,8 +165,12 @@ public class WebPlayerApi implements Process {
             if (HOME_VIEW.equals(url)) return homeView(session);
             if (HOME_PAGE.equals(url)) return homePage(session);
             String token = tokenOf(session);
-            if (!WebPlayerToken.check(token)) return unauthorized();
-            REQUEST_TOKEN.set(token);
+            // 时序：本机（回环或本机网卡地址）最先放行，网播令牌判定不参与；
+            // 令牌仍优先使用链接里的，没带就回落到首选令牌，和静态资源的回落一致。
+            boolean localOrigin = LanAccess.isLocalOrigin(session.getRemoteIpAddress());
+            if (WebPlayerToken.check(token)) REQUEST_TOKEN.set(token);
+            else if (localOrigin) REQUEST_TOKEN.set(WebPlayerToken.get());
+            else return unauthorized();
             if (PATH.equals(url) || (PATH + "/").equals(url)) return page();
             if (API.equals(url)) return api(session);
             if (HOME.equals(url)) return home(session);

@@ -1,5 +1,7 @@
 package com.fongmi.android.tv.server.process;
 
+import com.fongmi.android.tv.server.LanAccess;
+
 import android.text.TextUtils;
 
 import com.fongmi.android.tv.App;
@@ -44,7 +46,7 @@ public class DebugLogs implements Process {
         boolean sharePage = "/debug/logs".equals(url) && session.getMethod() == NanoHTTPD.Method.GET
                 && DebugLogShareAccess.tokenValid(session.getParms().get(DebugLogShareAccess.QUERY_PARAMETER), System.currentTimeMillis());
         if (isShareProtected(url) && !openAccess && !DebugLogStore.isCrashSession()
-                && !DebugLogShareAccess.isLoopbackAddress(session.getRemoteIpAddress())
+                && !LanAccess.isLocalOrigin(session.getRemoteIpAddress())
                 && !sharePage && !DebugLogShareAccess.authorize(session)) {
             return noCache(NanoHTTPD.newFixedLengthResponse(Response.Status.FORBIDDEN, NanoHTTPD.MIME_PLAINTEXT,
                     "局域网日志访问已关闭或已过期，请在应用内重新授权 15 分钟，或在应用内开启「免授权访问」"), null);

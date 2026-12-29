@@ -138,8 +138,11 @@ public class Action {
         return doJob(action, session.getParms(), files);
     }
 
-    /** Deny-by-default: 开关与配对身份是唯一判据，与动作类别无关。 */
+    /** Deny-by-default: 开关与配对身份是唯一判据，与动作类别无关；本机自己先放行。 */
     public Verdict authorize(IHTTPSession session, String action) {
+        // 时序：本机（回环或本机网卡地址）最先放行，先于开关与配对判定——本机走 TLS 端口也不能被自己挡住。
+        if (LanAccess.isLocalOrigin(session.getRemoteIpAddress()))
+            return LanActionGate.decide(LanPeerAuthorization.Decision.ALLOW);
         LanPairingController controller = LanPeers.get();
         String device = LanActionGate.header(session.getHeaders(), LanActionGate.HEADER_DEVICE);
         String credential = LanActionGate.header(session.getHeaders(), LanActionGate.HEADER_CREDENTIAL);
