@@ -82,8 +82,9 @@ public class SiteApi {
      * v2：hiker 源不再把「详情页地址」当成唯一一集（那批脏缓存必须作废，否则站点恢复后仍是 1 集）。
      * v3：详情页选集里混进封面图/收藏按钮、一集被 $ 切碎的脏数据要作废。
      * v6：条目地址落在规则 pages 的详情页（青花瓷 erji）时改用该页规则取详情，旧的「只有 1 集原始地址」作废。
+     * v7：整条条目就是一段 {@code @lazyRule} 点击脚本时按单集交付（以前被按换行拆成 8 集的脏缓存要作废）。
      */
-    private static final int DETAIL_CACHE_VERSION = 6;
+    private static final int DETAIL_CACHE_VERSION = 7;
 
     public static final String PREPARED_TRANSPORT = "com.fongmi.android.tv.extra.PREPARED_TRANSPORT";
     private static final Pattern PIC_HEADERS = Pattern.compile("@(?:Headers|Cookie|Referer|User-Agent)=");

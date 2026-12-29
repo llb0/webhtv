@@ -650,6 +650,13 @@ public class HikerSpider extends Spider {
                             ret, name);
                 }
             }
+            // 整条地址就是一段点击脚本（@lazyRule= 后面全是脚本，前面没有真实页面）。
+            // 这种条目语义上只对应「一部片的一个流」，绝不是「集1$集2$…」的多集拼串：
+            // 脚本正文本来就有换行和 { }，按换行 / $ / # 拆一次就碎了。
+            // 日志实证（胖大AV）：lines=1 episodes=8，vod_play_url 被拼成
+            // 「第1集$@lazyRule=.js:((…)=>{\n#第2集$var domain = …」，播放时 lazyRule 只拿到半截脚本，
+            // Rhino 报「不允许的字符：#」@1044:24，结果长度 0 → 判定这一集取流失败 → 「播放地址加载失败」。
+            boolean clickScript = url != null && url.contains("@lazyRule=");
             List<PlayListParser.Line> lines = new ArrayList<>();
             // 剧集要按需取的线路名（只在海阔详情里出现，见 lineContent）
             List<String> lazyNames = new ArrayList<>();
@@ -750,7 +757,7 @@ public class HikerSpider extends Spider {
             // Av大聚合 就是这样：真正只有 1 集的片子被切成「第1集…第N集」，脚本正文被 #第N集$ 劈开
             // （日志 js=(() => {#第2集$ var url = JSON.parse(fetch(input, {#第3集$ …），lazyRule 拿到半截
             // 脚本必然语法错误 → 退化成嗅探 → 接口返回的是 JSON 不是页面 → 也播不出来。
-            if (lines.isEmpty() && directPlay) {
+            if (lines.isEmpty() && (directPlay || clickScript)) {
                 PlayListParser.Line line = PlayListParser.newLine(DEFAULT_LINE,
                         java.util.Collections.singletonList(PlayListParser.newEpisode(name, url)));
                 if (line != null) {
@@ -1477,6 +1484,8 @@ public class HikerSpider extends Spider {
         boolean rangeLine;
         String tagName = "";
         String selected = "";
+        /** 组名之前单独成行的「当前线路」名（『⚡ 最快线路：光速(20)…』），下一个组建立时直接当 selected。 */
+        String pendingLine = "";
         final List<ArticleList> clickable = new ArrayList<>();
         private final java.util.Map<ArticleList, Integer> kinds = new java.util.IdentityHashMap<>();
 
@@ -1514,9 +1523,25 @@ public class HikerSpider extends Spider {
             String url = item.getUrl() == null ? "" : item.getUrl().trim();
             boolean clickable = url.contains("@lazyRule=");
             boolean selected = isChipSelected(item, trustBg);
+            // 标记判定一律看剥掉 HTML、还没剥符号的原标题（chipName 会把标记去掉，之后就没得判了）。
+            String raw = stripHtml(item.getTitle()).trim();
             String name = chipName(item.getTitle());
-            // text 条目只有在「带点击脚本」或「带选中底色」时才算控件，否则详情页的正文段落会被当成 chip。
-            if (col.startsWith("text") && !clickable && !selected) continue;
+            // 「当前线路」单独成行：『⚡ 最快线路：光速(20)（20 集）』『● 云播资源』这类，
+            // 不带点击脚本，却是后面那排换线路 chip 的当前取值。它不是组名，先记进 pendingLine，
+            // 等那一组建立时落到 selected。标记清单与 isChipSelected / chipName 共用同一份。
+            if (!clickable && startsWithCurrentMark(raw) && isLineLabel(name) && !isPlainLineTag(name)) {
+                chips.pendingLine = name;
+                continue;
+            }
+            if (col.startsWith("text") && !clickable && !selected) {
+                if (isPlainLineTag(name)) {
+                    group = newGroup(chips, name, GRP_LINE);
+                    tagged = true;
+                    continue;
+                }
+                // text 条目只有在「带点击脚本」或「带选中底色」时才算控件，否则详情页的正文段落会被当成 chip。
+                continue;
+            }
             if (clickable) {
                 if (url.startsWith("hiker://home") || url.startsWith("hiker://search")) continue;
                 if (TextUtils.isEmpty(name)) continue;
@@ -1587,6 +1612,12 @@ public class HikerSpider extends Spider {
         group.tagName = tag;
         group.kind = kind;
         chips.groups.add(group);
+        // 上一段记下的「当前线路」落到这个新组上：规则把当前线路写在组名之前
+        // （FoFo 影院就是『⚡ 最快线路：光速(20)』→ 第N集 →『—— 换线路 ——』→ 🔁 各线路）。
+        if (!TextUtils.isEmpty(chips.pendingLine)) {
+            group.selected = chips.pendingLine;
+            chips.pendingLine = "";
+        }
         return group;
     }
 
@@ -1710,6 +1741,48 @@ public class HikerSpider extends Spider {
         return true;
     }
 
+    /**
+     * 规则手写 layout 时贴在标题前的「状态标记」。
+     *
+     * <p>引号是 {@code UI.chip}/{@code UI.tag} 的选中标记；{@code ✓ ✔} 是规则自己写的当前项
+     * （麦田影院 {@code ✓ NB源}）；{@code ●} 是南瓜影视那种「当前线路圆点」；{@code ⚡} 是 FoFo 影院的
+     * 「⚡ 最快线路：光速(20)」。都是状态，不是名字的一部分。
+     *
+     * <p>三处判断必须共用这一份清单：{@link #isChipSelected}（算不算选中）、{@link #chipName}（名字里剥不剥）、
+     * {@code scanChips}（是不是单独一行的当前线路）。以前各写各的，换一个符号就漏——南瓜影视的 ●、
+     * FoFo 影院的 ⚡ 都是这么掉成「线路1」的。
+     */
+    private static final String[] CURRENT_MARK_PREFIXES = {"“", "‘", "✓", "✔", "●", "⚡"};
+
+    /** 标题是否以状态标记开头（传入的必须是剥掉 HTML、还没剥符号的原文）。 */
+    private static boolean startsWithCurrentMark(String title) {
+        if (TextUtils.isEmpty(title)) return false;
+        String t = title.trim();
+        for (String mark : CURRENT_MARK_PREFIXES) {
+            if (t.startsWith(mark)) return true;
+        }
+        return false;
+    }
+
+    /** 文案是不是「线路/源」这类选线语义（用来把单独一行的当前线路和组名、正文分开）。 */
+    private static boolean isLineLabel(String name) {
+        if (TextUtils.isEmpty(name)) return false;
+        String t = name.replace(" ", "");
+        return t.contains("线路") || t.contains("線路") || t.contains("源");
+    }
+
+    /**
+     * 纯文本写法的线路组名：『—— 换线路 ——』『--- 线路 ---』这类去掉装饰线后只剩「线路」的短标签。
+     *
+     * <p>限长是因为正文段落（剧情简介、演职人员）里也会出现「线路」两个字，长句不能当组名。
+     */
+    private static boolean isPlainLineTag(String name) {
+        if (TextUtils.isEmpty(name)) return false;
+        String t = name.replaceAll("^[—\\-－~·\\s]+", "").replaceAll("[—\\-－~·\\s]+$", "");
+        if (t.length() > 8) return false;
+        return t.contains("线路") || t.contains("線路");
+    }
+
     /** 分组的含义只看 tag 文案：线路组、选集/排序组，其余归 OTHER 交给去重判定。 */
     private static int groupKind(String tag) {
         if (TextUtils.isEmpty(tag)) return GRP_OTHER;
@@ -1747,20 +1820,19 @@ public class HikerSpider extends Spider {
         }
         String title = item.getTitle();
         if (TextUtils.isEmpty(title)) return false;
-        String t = title.trim();
-        // “/‘ 是 UI.chip/UI.tag 的选中标记；✓ 是规则自己写在标题前面的「当前项」（麦田影院 ✓ NB源）；
-        // ● 也是规则常用的「当前项」写法：南瓜影视的线路 chip 就是 `(i === line ? '● ' + 名字 : 名字)`，
-        // 它给每个 chip 都上了底色（3 个 chip 带 backgroundColor → trustBg 被关掉），
-        // 于是只剩标题能判选中；以前这里不认 ●，选中项没认出来，当前线路名就落成兜底的「线路1」。
-        return t.startsWith("“") || t.startsWith("‘") || t.startsWith("✓") || t.startsWith("●");
+        // 标记清单见 CURRENT_MARK_PREFIXES：引号（UI.chip/UI.tag 的选中）、✓/✔（麦田影院 ✓ NB源）、
+        // ●（南瓜影视 `(i === line ? '● ' + 名字 : 名字)`，它给每个 chip 都上随机底色 → trustBg 被关掉，
+        // 只剩标题能判选中）、⚡（FoFo 影院『⚡ 最快线路：光速(20)』）。
+        return startsWithCurrentMark(stripHtml(title).trim());
     }
 
     private static String chipName(String title) {
         String name = stripHtml(title);
         if (TextUtils.isEmpty(name)) return "";
         name = name.replaceAll("^[“”‘’\\s]+", "").replaceAll("[“”‘’\\s]+$", "");
-        // 规则常用符号表态：✓ 当前线路/分类、▶ 选集、● ○ 之类圆点。这些是标记，不是名字的一部分。
-        name = name.replaceAll("^[✓✔▶►●○•·\\s]+", "");
+        // 规则常用符号表态：✓✔ 当前线路/分类、⚡ 当前线路、▶► 选集、●○•· 圆点。
+        // 这些是标记，不是名字的一部分；清单与 CURRENT_MARK_PREFIXES 对齐（▶►○•· 只剥不判选中）。
+        name = name.replaceAll("^[✓✔▶►●○•·⚡\\s]+", "");
         return name.trim();
     }
 

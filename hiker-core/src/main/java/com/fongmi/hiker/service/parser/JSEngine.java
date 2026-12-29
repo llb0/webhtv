@@ -4254,11 +4254,29 @@ public class JSEngine {
                     + "var _base64; try { _base64 = Packages.android.util.Base64; } catch (e) {"
                     + "_base64 = { DEFAULT: 0, NO_PADDING: 1, NO_WRAP: 2, CRLF: 4, URL_SAFE: 8 }; }\n"
                     + "var MY_NAME = '海阔视界';\n"
+                    // 函数表（allFunctions）里的宿主函数是包装函数，函数体第一句就读页面级全局：
+                    // require 读 MY_TICKET、setError/setResult 读 CALLBACK_KEY、fetch 读 MY_URL…
+                    // 这份独立作用域原来只有 $ 和 _base64，包装函数一被调用就 ReferenceError。
+                    // 探色封面全失败就是这条：$.require(...) 进函数体读 MY_TICKET → 抛错 →
+                    // 又被 getReplaceJS 的 catch(e){setError(e)} 接管 → setError 自己读 CALLBACK_KEY
+                    // 再抛一次，日志里只剩「CALLBACK_KEY 未定义」，真正的错误被彻底盖掉。
+                    // 所以页面级全局必须补齐，且解密脚本不能再套 getReplaceJS（下面直接执行 js）。
+                    + "var CALLBACK_KEY = '';\n"
+                    + "var MY_TICKET = '';\n"
+                    + "var my_rule = '';\n"
+                    + "var MY_RULE = {};\n"
+                    + "var MY_URL = '';\n"
+                    + "var MY_HOME = '';\n"
+                    + "var MY_TYPE = 'image';\n"
+                    + "var MY_PAGE = 1;\n"
                     // crypto-java.js 里直接写 com.example.hikerview.utils.FileUtil 与 android.util.Base64。
                     // 这两个顶层包名在 Rhino 的隐式导入表里并不保证有，缺了第一句取类就 ReferenceError，
                     // 整段解密被 catch 掉当失败。这里显式把包对象挂上，类是 Packages 里点出来的。
                     + "var com = Packages.com, android = Packages.android, javax = Packages.javax;\n";
-            Object re = rhino.evaluateString(scope, allFunctions + "\n" + env + getReplaceJS(js), "image-decode", 1, null);
+            // 不走 getReplaceJS：它的 try{…}catch(e){setError(e)} 是给页面脚本用的（靠 callbackKey
+            // 把错误交回页面），解密作用域没有 callbackKey，只会把真实错误再盖一层。解密的失败
+            // 由下面这层 catch 记录原文。
+            Object re = rhino.evaluateString(scope, allFunctions + "\n" + env + js, "image-decode", 1, null);
             // 脚本返回的是 Java 对象（InputStream/byte[]）时，Rhino 交回来的是 NativeJavaObject 包装，
             // 不是原类型本身。原来直接 instanceof 判，包装一层就判不中，于是「解出来的图」被当失败
             // 丢掉、回落密文——探色那类 @js= 封面即使解对了也显示不出来。先拆包装再判类型。
