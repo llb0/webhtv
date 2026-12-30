@@ -1537,6 +1537,7 @@ public class HikerSpider extends Spider {
         LINE_NAME,   // 线路名/分组标题：「云播资源 [共 10 集]」「⚡ 最快线路：光速(20)」
         LINE_SWITCH, // 换线路 chip：点它重绘本页换一条线路
         TIER,        // 档位选择：无损/高品/标准…，是线路但不是集
+        SORT,        // 排序控件：正序/倒序/升序/降序（本体没有线路维度，它只改这一页的顺序）
         ACTION,      // 动作按钮：收藏、展开、翻译、投屏、复制、换线路文字按钮…
         OTHER_WORK,  // 其它作品的卡：相关推荐、热播、同类
         CHROME,      // 排版件：简介富文本、空白块、分割线、封面同页卡
@@ -1604,6 +1605,12 @@ public class HikerSpider extends Spider {
         if (clickable && isLineLabel(name)) credit(score, basis, top, DetailRole.LINE_SWITCH, 25, "文案是线路");
         if (clickable && (col.startsWith("scroll") || col.startsWith("flex")))
             credit(score, basis, top, DetailRole.LINE_SWITCH, 15, "控件型可点");
+
+        // 排序控件：正序/倒序 只改这一页的顺序，不是线路 —— 本体没有「线路」这个维度，
+        // 页面上的排序 chip 只属于渲染层。分值压在换线路之上：一个 chip 既是 refreshPage
+        // 又叫「正序」，那是排序不是线路（青花瓷、4K影视的线路行都栽在这里）。
+        if (!TextUtils.isEmpty(name) && isOrderName(name))
+            credit(score, basis, top, DetailRole.SORT, 115, "排序 chip(正序/倒序)");
 
         // 档位选择：是线路，但点它没有取流地址。
         if (isStateChip(url)) credit(score, basis, top, DetailRole.TIER, 95, "updateItem 改档位");
@@ -1730,6 +1737,14 @@ public class HikerSpider extends Spider {
             // 标记判定一律看剥掉 HTML、还没剥符号的原标题（chipName 会把标记去掉，之后就没得判了）。
             String raw = stripHtml(item.getTitle()).trim();
             String name = chipName(item.getTitle());
+            if (judge.role == DetailRole.SORT) {
+                // 排序 chip 单独一组：混在线路那一组里，线路条数会多出「正序」一条，
+                // 而且它会跟着当成可点线路被点，点完只是改了顺序。
+                DetailGroup sort = sortGroupOf(chips);
+                sort.plain.add(item);
+                if (sort.selected.isEmpty() && selected) sort.selected = name;
+                continue;
+            }
             // 「当前线路」单独成行：『⚡ 最快线路：光速(20)（20 集）』『● 云播资源』这类，
             // 不带点击脚本，却是后面那排换线路 chip 的当前取值。它不是组名，先记进 pendingLine，
             // 等那一组建立时落到 selected。标记清单与 isChipSelected / chipName 共用同一份。
@@ -1809,6 +1824,14 @@ public class HikerSpider extends Spider {
                 chips.groups.size(), chips.lineGroup == null ? "" : chips.lineGroup.tagName,
                 chips.selected, chips.clickable.size());
         return chips;
+    }
+
+    /** 取（或建）这一页的排序组：没有组名、kind=GRP_SORT，下游只把它当排序功能，不产线路。 */
+    private static DetailGroup sortGroupOf(DetailChips chips) {
+        for (DetailGroup one : chips.groups) {
+            if (one.kind == GRP_SORT && TextUtils.isEmpty(one.tagName)) return one;
+        }
+        return newGroup(chips, "", GRP_SORT);
     }
 
     private static DetailGroup newGroup(DetailChips chips, String tag, int kind) {
@@ -3826,6 +3849,10 @@ public class HikerSpider extends Spider {
     static final class CtrlPlan {
         final List<CtrlRow> rows = new ArrayList<>();
         CtrlRow bar;
+        /** 页首那一条并列 chip 行的下标（本体里分类栏就在列表最上面）。 */
+        int firstNav = -1;
+        /** 这一页有没有 ⇄ 切换器（有的页面，整行同一变量键的那一行是平台枚举，不是分类栏）。 */
+        boolean switcherPage;
 
         CtrlRow rowOf(List<ArticleList> items) {
             for (CtrlRow row : rows) if (row.items == items) return row;
@@ -3840,8 +3867,27 @@ public class HikerSpider extends Spider {
     private CtrlPlan plan(List<ArticleList> items) {
         if (items != null && items == planItems && planCache != null) return planCache;
         CtrlPlan result = new CtrlPlan();
+        List<List<ArticleList>> rows = controlRows(items);
+        // 先定位页首那条并列 chip 行：本体把分类栏放在列表最上方，这是结构事实，
+        // 不是「谁分高谁当大类」的猜测，所以先算出来再交给行判定用。
+        int nav = -1;
+        for (int i = 0; i < rows.size(); i++) {
+            List<ArticleList> row = rows.get(i);
+            if (row == null || row.size() < 3) continue;
+            if (pageEntryCount(row) < 3) continue;
+            nav = i;
+            break;
+        }
+        result.firstNav = nav;
+        for (List<ArticleList> row : rows) {
+            if (row == null) continue;
+            if (hasSwitcher(row) || (row.size() == 1 && isSwitcherChip(row.get(0)))) {
+                result.switcherPage = true;
+                break;
+            }
+        }
         int index = 0;
-        for (List<ArticleList> row : controlRows(items)) result.rows.add(classifyRow(index++, row));
+        for (List<ArticleList> row : rows) result.rows.add(classifyRow(index++, row, nav, result.switcherPage));
         result.bar = pickBar(result);
         planItems = items;
         planCache = result;
@@ -3869,6 +3915,10 @@ public class HikerSpider extends Spider {
      * 同基址重算本页（听书/音乐的 tab、榜单档位）、updateItem 改状态（排序类按钮）。
      */
     private CtrlRow classifyRow(int index, List<ArticleList> row) {
+        return classifyRow(index, row, -1, false);
+    }
+
+    private CtrlRow classifyRow(int index, List<ArticleList> row, int firstNav, boolean pageSwitch) {
         CtrlRow cr = new CtrlRow(index, row);
         if (row == null || row.isEmpty()) return cr;
         cr.selected = selectedIndexOf(row);
@@ -3886,14 +3936,22 @@ public class HikerSpider extends Spider {
 
         // 站点/平台层：三种写法都出自规则。
         if (tagAt == 0 && isSiteLayerLabel(cr.label)) credit(score, basis, top, RowRole.SITE, 180, "行首组名=站点层");
+        // 整行写同一个变量键有两种：短剧那种「⇄ 展开平台枚举」（站点层），和分类栏本身。
+        // 页面里另有 ⇄ 才算平台枚举 —— 分类栏点哪项都只是换大类，不会带 ⇄ 展开。
         if (tagAt < 0 && !TextUtils.isEmpty(rowVarKey(row)))
-            credit(score, basis, top, RowRole.SITE, 160, "整行写同一个字面量变量键");
+            credit(score, basis, top, RowRole.SITE, pageSwitch ? 165 : 100,
+                    pageSwitch ? "整行同一变量键(同页有⇄，平台枚举)" : "整行同一变量键(同页无⇄)");
         if (!single && hasSwitcher(row)) credit(score, basis, top, RowRole.SITE, 150, "含 ⇄ 平台切换器");
         if (switcher) credit(score, basis, top, RowRole.SITE, 60, "单按钮 ⇄（站点层入口）");
 
         // 分类层：组名写着「分类」，或无组名的并列 chip 行（动态分类封装就是这个形状）。
         if (tagAt == 0 && classLabel) credit(score, basis, top, RowRole.CLASS, 175, "行首组名=分类");
         if (tagAt < 0 && !single) credit(score, basis, top, RowRole.CLASS, 90, "无组名的并列 chip 行");
+        // 页首那条并列 chip 行就是分类栏：本体把分类栏渲染在列表最上方，这一行点哪项都在本页重算
+        // 也照样是「换大类」，不是页内状态切换（4K影视的 精选推荐/电影/剧集/综艺/动漫 曾被判成状态行，
+        // 结果它既没当分类、也没挂上筛选）。
+        if (index == firstNav && index >= 0 && tagAt < 0 && !single)
+            credit(score, basis, top, RowRole.CLASS, 70, "页首导航行(分类栏在最上面)");
 
         // 维度组：组名夹在行中间的是真筛选组；行首是维度词的也是。
         if (tagAt > 0) credit(score, basis, top, RowRole.DIM, 170, "组名夹在行中间(真筛选组)");
@@ -3902,7 +3960,7 @@ public class HikerSpider extends Spider {
 
         // 本页状态行：无组名、同基址、点哪项都在本页重算。
         if (tagAt < 0 && !single && pageEntryCount(row) >= 2 && sameBaseRow(row))
-            credit(score, basis, top, RowRole.STATE, 150, "同基址、点哪项都在本页重算");
+            credit(score, basis, top, RowRole.STATE, 120, "同基址、点哪项都在本页重算");
 
         // 单按钮 ⇄：站点层的展开入口，本身不当大类。
         if (switcher) credit(score, basis, top, RowRole.SWITCHER, 130, "单按钮 ⇄ 站点层入口");
@@ -5120,7 +5178,9 @@ public class HikerSpider extends Spider {
             case CLASS:
                 return isSameRow(row, classRow) ? "是分类栏那一行" : "";
             case DIM:
-                return "行首有组名";
+                // 「类型/地区/年份/排序」这类行，组名就是这一组筛选的名字，本来就是筛选条的内容。
+                // 以前这里一票否决，4K影视 分类页的四个真筛选组全被跳过，筛选条就没了。
+                return "";
             case STATE:
                 return "";
             case SWITCHER:
