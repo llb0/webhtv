@@ -3601,6 +3601,204 @@ public class HikerSpider extends Spider {
         return rows;
     }
 
+    // ================================================================================================
+    // 控件行判据中心：一行是什么「角色」只在这里判一次，别处只读结果。
+    //
+    // 以前「这一行是站点/分类/筛选/状态」分散在 pickClassRow、chipFilterGroups 第②段、
+    // stateChipRowReject、siteLayerRows/subChipRows 四处各判一份，同一页能给出相反的答案
+    // （Av大聚合：一处判「站点行是站点层，不进筛选」，另一处照样把它做成「站点：」筛选组，
+    // 大类又落到分类行上）。判据只留一份 + 一个固定的优先级，冲突就没有了。
+    // ================================================================================================
+
+    /** 控件行的角色：渲染、筛选、大类三处都只读这一份判定。 */
+    enum RowRole {
+        MODULE,   // 整行 icon 大类切换卡：切整页模块，层级在站点之上
+        SITE,     // 站点/平台层：行首组名是站点类词、整行写同一个字面量变量键、或含 ⇄ 切换器
+        CLASS,    // 分类栏/子类：行首组名是「分类」，或无组名的并列 chip 行
+        DIM,      // 带组名的筛选维度组（类型/地区/年份/排序…，或组名夹在行中间的真筛选组）
+        STATE,    // 无组名、同基址、点哪项都在本页重算的状态 chip 行（本页 tab / 榜单档位）
+        SWITCHER, // 单按钮 ⇄：站点层的展开入口，本身不构成大类
+        IGNORE    // 认不出、也不该收的行
+    }
+
+    /** 一行的判定结果：角色、组名、选中项下标、依据（日志只报这一处）。 */
+    static final class CtrlRow {
+        final int index;
+        final List<ArticleList> items;
+        RowRole role = RowRole.IGNORE;
+        String label = "";
+        int selected = -1;
+        String why = "";
+
+        CtrlRow(int index, List<ArticleList> items) {
+            this.index = index;
+            this.items = items;
+        }
+    }
+
+    /** 一页的控件行判定结果，以及按固定优先级定下来的「大类」那一行。 */
+    static final class CtrlPlan {
+        final List<CtrlRow> rows = new ArrayList<>();
+        CtrlRow bar;
+
+        CtrlRow rowOf(List<ArticleList> items) {
+            for (CtrlRow row : rows) if (row.items == items) return row;
+            return null;
+        }
+    }
+
+    /** 一页只算一次：同一份 items 的后续调用直接复用（行不会在两次调用之间换角色）。 */
+    private List<ArticleList> planItems;
+    private CtrlPlan planCache;
+
+    private CtrlPlan plan(List<ArticleList> items) {
+        if (items != null && items == planItems && planCache != null) return planCache;
+        CtrlPlan result = new CtrlPlan();
+        int index = 0;
+        for (List<ArticleList> row : controlRows(items)) result.rows.add(classifyRow(index++, row));
+        result.bar = pickBar(result);
+        planItems = items;
+        planCache = result;
+        if (SpiderDebug.isEnabled()) {
+            for (CtrlRow row : result.rows) {
+                SpiderDebug.log(TAG, "控件行 #%d 项=%d 角色=%s 组名=%s 选中=%d 依据=%s%s",
+                        row.index, row.items.size(), row.role,
+                        TextUtils.isEmpty(row.label) ? "-" : row.label,
+                        row.selected, row.why, result.bar == row ? " ← 大类" : "");
+            }
+        }
+        return result;
+    }
+
+    /** 一行的角色判定：唯一的判据入口，只读这一行的结构，不看站点名。 */
+    private CtrlRow classifyRow(int index, List<ArticleList> row) {
+        CtrlRow cr = new CtrlRow(index, row);
+        if (row == null || row.isEmpty()) return cr;
+        if (isModuleRow(row)) {
+            cr.role = RowRole.MODULE;
+            cr.why = "整行 icon 大类切换卡";
+            return cr;
+        }
+        cr.selected = selectedIndexOf(row);
+        // 只改自己状态、不重算本页的 chip 行（updateItem）既不是一层也不是筛选项，
+        // 放它进筛选条，点了列表一条都不动，看着就是「筛选无效」。
+        if (hasStateChip(row)) {
+            cr.role = RowRole.IGNORE;
+            cr.why = "状态选择行(updateItem 改状态)";
+            return cr;
+        }
+        int tagAt = filterTagIndex(row);
+        if (tagAt == 0) {
+            cr.label = cleanTitle(row.get(0).getTitle());
+            if (isSiteLayerLabel(cr.label)) {
+                cr.role = RowRole.SITE;
+                cr.why = "行首组名=站点层";
+                return cr;
+            }
+            if (cr.label.contains("分类") || cr.label.contains("分類")) {
+                cr.role = RowRole.CLASS;
+                cr.why = "行首组名=分类";
+                return cr;
+            }
+            cr.role = RowRole.DIM;
+            cr.why = "行首组名=筛选维度";
+            return cr;
+        }
+        if (tagAt > 0) {
+            cr.role = RowRole.DIM;
+            cr.why = "组名夹在行中间(真筛选组)";
+            return cr;
+        }
+        // 没有组名时先看脚本写法：站点/平台这一层一定把同一个字面量变量键写成不同取值
+        // （聚合大全V2 短剧的 ⇄ 展开就是这样：UI.text('河马短剧') + putMyVar('dj_plat','hema')）。
+        if (hasSwitcher(row) || !TextUtils.isEmpty(rowVarKey(row))) {
+            cr.role = RowRole.SITE;
+            cr.why = hasSwitcher(row) ? "含 ⇄ 平台切换器" : "整行写同一个字面量变量键";
+            return cr;
+        }
+        if (row.size() == 1) {
+            cr.role = isSwitcherChip(row.get(0)) ? RowRole.SWITCHER : RowRole.IGNORE;
+            cr.why = cr.role == RowRole.SWITCHER ? "单按钮 ⇄ 站点层入口" : "单条控件不成行";
+            return cr;
+        }
+        if (pageEntryCount(row) >= 2 && sameBaseRow(row)) {
+            cr.role = RowRole.STATE;
+            cr.why = "同基址、点哪项都在本页重算";
+            return cr;
+        }
+        if (pageEntryCount(row) < 2) {
+            cr.role = RowRole.IGNORE;
+            cr.why = "可点项不足";
+            return cr;
+        }
+        cr.role = RowRole.CLASS;
+        cr.why = "无组名的并列 chip 行";
+        return cr;
+    }
+
+    /**
+     * 大类那一行的优先级：站点 → 分类 → 带选中项的本页状态行 → 本页状态行。
+     *
+     * <p>这就是本体的层级：站点是这一层的名字，站点下面的分类才是子类（筛选）。
+     * 只在页面里根本没有站点行时，分类行才顶上来当大类。「⇄ 单按钮」「维度组」不当大类：
+     * 前者只是站点层的入口，后者是站点下面的筛选维度，拿去当大类会让整页的分类栏变成一个按钮。
+     */
+    private CtrlRow pickBar(CtrlPlan plan) {
+        CtrlRow pick = firstRow(plan, RowRole.SITE, true);
+        if (pick != null) return pick;
+        pick = firstRow(plan, RowRole.CLASS, true);
+        if (pick != null) return pick;
+        pick = firstRow(plan, RowRole.STATE, true);
+        if (pick != null) return pick;
+        pick = firstRow(plan, RowRole.CLASS, false);
+        if (pick != null) return pick;
+        pick = firstRow(plan, RowRole.STATE, false);
+        if (pick == null || pick.items.isEmpty()) return null;
+        // 「展开/收起/筛选」这类动作按钮长得和分类 chip 一样，不能兜底成大类。
+        String only = chipName(pick.items.get(0).getTitle());
+        if (only.contains("展开") || only.contains("收起") || only.contains("筛选")) return null;
+        return pick;
+    }
+
+    private static CtrlRow firstRow(CtrlPlan plan, RowRole role, boolean requireSelected) {
+        for (CtrlRow row : plan.rows) {
+            if (row.role != role) continue;
+            if (requireSelected && row.selected < 0) continue;
+            return row;
+        }
+        return null;
+    }
+
+    /** 行内当前选中项的下标：底色/引号标记/标题符号三条路，都是规则自己的表态。 */
+    private static int selectedIndexOf(List<ArticleList> row) {
+        if (row == null) return -1;
+        boolean trustBg = rowTrustBg(row);
+        for (int i = 0; i < row.size(); i++) {
+            ArticleList item = row.get(i);
+            if (isChipSelected(item, trustBg) || hasTitleMark(item)) return i;
+        }
+        return -1;
+    }
+
+    /** 标题两端带状态标记（““””/‘‘’’/✓ 这类，含规则自己拼的公共前缀）：剥掉标记后与原文不同就是。 */
+    private static boolean hasTitleMark(ArticleList item) {
+        if (item == null) return false;
+        String raw = stripHtml(item.getTitle() == null ? "" : item.getTitle()).trim();
+        if (TextUtils.isEmpty(raw)) return false;
+        return !stripTitleMarks(raw).trim().equals(raw);
+    }
+
+    /** 一行在本次判定里的角色（拿不到缓存就用同一个 classifyRow 再算，答案不会分叉）。 */
+    private CtrlRow roleOfRow(List<ArticleList> row) {
+        CtrlPlan cached = planCache;
+        if (cached != null) {
+            CtrlRow found = cached.rowOf(row);
+            if (found != null) return found;
+        }
+        return classifyRow(-1, row);
+    }
+
+
     /**
      * 详情页的线路分组标题：{@code {title:'▶ 云播资源 [共 10 集]', url:'hiker://empty', col_type:'text_1'}}
      * 或 {@code {title:'▶ z360m3u8 共11集', …}}。
@@ -4201,53 +4399,8 @@ public class HikerSpider extends Spider {
      * 站点的分类栏是**站点**，某个站点的分类只是它的子集，属于筛选，所以优先取「站点」这一行。
      */
     private List<ArticleList> pickClassRow(List<ArticleList> items) {
-        List<List<ArticleList>> rows = controlRows(items);
-        List<ArticleList> pick = null;
-        List<ArticleList> named = null;
-        List<ArticleList> other = null;
-        List<ArticleList> dim = null;
-        for (List<ArticleList> row : rows) {
-            // 分类是一行并列的 chips；单独的「展开/筛选」按钮也长这样（展开态还带选中底色），
-            // 被当成分类行就会把分类栏换成一个「筛选」。单元素行不算分类行。
-            if (!isClassRow(row)) continue;
-            boolean selected = false;
-            for (ArticleList item : row) if (isChipSelected(item)) selected = true;
-            if (!selected) continue;
-            String label = rowLabel(row);
-            // 规则自己写的组名就是它的层级：
-            //   站点/来源/平台 → 这一层的名字（分类栏）
-            //   类型/地区/年份/排序 → 站点下面的子类（筛选条），不能反过来当分类栏
-            // 所以维度行排在最后：有站点行就一定是站点，只有页面里根本没有站点行时才退回维度行
-            // （否则「整站只有一个分类」这类站点的分类栏会整条消失）。
-            if (isFilterDimLabel(label)) {
-                if (dim == null) dim = row;
-                continue;
-            }
-            if (isSiteLayerLabel(label)) {
-                pick = row;
-                break;
-            }
-            if (label.contains("分类")) {
-                if (named == null) named = row;
-            } else if (other == null) {
-                other = row;
-            }
-        }
-        if (pick == null) pick = named;
-        if (pick == null) pick = other;
-        if (pick == null) pick = dim;
-        if (pick == null) {
-            // 整站只有一个分类的站点：分类栏是单元素行，不能只按「两项以上」判。
-            // 这里排除「展开/收起/筛选」这类动作按钮（它们是 UI.chip 推出来的，长得一模一样）。
-            for (List<ArticleList> row : rows) {
-                if (!isClassRow(row) || row.isEmpty()) continue;
-                String only = chipName(row.get(0).getTitle());
-                if (only.contains("展开") || only.contains("收起") || only.contains("筛选")) continue;
-                pick = row;
-                break;
-            }
-        }
-        return pick;
+        CtrlRow bar = plan(items).bar;
+        return bar == null ? null : bar.items;
     }
 
     /**
@@ -4733,17 +4886,26 @@ public class HikerSpider extends Spider {
 
     /** {@link #isStateChipRow} 认不出来的原因（空串 = 认出来了）。判据只有这一处，日志也只报这一处。 */
     private String stateChipRowReject(List<ArticleList> row, List<ArticleList> classRow) {
-        if (isModuleRow(row)) return "大类切换行";
-        if (hasStateChip(row)) return "状态选择行(updateItem 改状态)";
-        if (pageEntryCount(row) < 2) return "可点项不足";
-        if (!sameBaseRow(row)) return "基址不一致";
-        if (isSameRow(row, classRow)) return "是分类栏那一行";
-        // 规则自己写的组名就是它的层级：带「站点/来源/平台」的那一行是这一层的名字（分类栏层），
-        // 「类型/地区/年份…」才是站点下面的子类。站点行不能进筛选条，否则层级整个倒过来：
-        // 类型被当大类、站点反而成了子类。
-        if (isSiteLayerLabel(rowLabel(row))) return "是站点层那一行";
-        if (filterTagIndex(row) >= 0) return "行首有组名";
-        return "";
+        // 判据不在方法里重复一遍：角色由 {@link #classifyRow} 判一次，这里只把角色翻译成
+        // 「能不能进筛选条 / 为什么不能」。任何一处改动都只会改到同一个答案。
+        CtrlRow cr = roleOfRow(row);
+        switch (cr.role) {
+            case MODULE:
+                return "大类切换行";
+            case SITE:
+                // 站点是分类栏那一层（一级），它的子集（分类）才是筛选；反过来就是层级倒置。
+                return "是站点层那一行";
+            case CLASS:
+                return isSameRow(row, classRow) ? "是分类栏那一行" : "";
+            case DIM:
+                return "行首有组名";
+            case STATE:
+                return "";
+            case SWITCHER:
+                return "";
+            default:
+                return TextUtils.isEmpty(cr.why) ? "认不出的 chip 行" : cr.why;
+        }
     }
 
     private static String chipRowNames(List<ArticleList> row) {
@@ -5024,22 +5186,45 @@ public class HikerSpider extends Spider {
     private List<List<ArticleList>> siteLayerRows(List<ArticleList> items, List<ArticleList> classRow) {
         List<List<ArticleList>> out = new ArrayList<>();
         if (items == null) return out;
-        // 维度组的成员（含组名）按对象同一性记下来：它们由 ②（分组名）或分类栏各自挂着，不能再算站点层。
-        java.util.Set<ArticleList> inDimGroup =
-                java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<ArticleList, Boolean>());
-        for (List<ArticleList> row : controlRows(items)) {
-            int tagAt = filterTagIndex(row);
-            if (tagAt < 0) continue;
-            if (isSiteLayerLabel(rowLabel(row))) continue;
-            for (int i = 0; i < row.size(); i++) inDimGroup.add(row.get(i));
+        // 站点层从这里直接按角色取：subChipRows 那条路会把整行判成「是站点层那一行」再拒收，
+        // 于是站点组只能靠 chipFilterGroups 第②段捡漏（Av大聚合的「站点：」组就是这么来的，
+        // 而同一页另一处判据又说它不该进筛选）。现在角色是唯一的答案，站点层只在这里取一次。
+        CtrlPlan plan = plan(items);
+        for (CtrlRow cr : plan.rows) {
+            if (cr.role == RowRole.SWITCHER) {
+                if (isSwitcherChip(cr.items.get(0))) out.add(cr.items);
+                continue;
+            }
+            if (cr.role != RowRole.SITE) continue;
+            // 一行里站点和类型挨着 push（中间没有分隔块）时，按「点它去哪一份页面」再切一层，
+            // 只留站点那一层 —— 类型/地区这些是站点下面的维度组，不能混进站点组。
+            for (List<ArticleList> seg : splitLayerSegments(cr.items)) {
+                if (isSiteLayerRow(seg) || hasSwitcher(seg)) out.add(seg);
+            }
         }
-        for (List<ArticleList> seg : subChipRows(items, classRow)) {
-            // subChipRows 已经按基址分过层，这里只把维度组的成员剔出去，不做二次切段。
-            boolean mine = false;
-            for (ArticleList item : seg) mine |= !inDimGroup.contains(item);
-            if (!mine) continue;
-            if (isSiteLayerRow(seg)) out.add(seg);
+        return out;
+    }
+
+    /** 把一行控件按「点它去哪一份页面」的基址切段：基址一换就是另一层。 */
+    private static List<List<ArticleList>> splitLayerSegments(List<ArticleList> row) {
+        List<List<ArticleList>> out = new ArrayList<>();
+        if (row == null) return out;
+        List<ArticleList> seg = new ArrayList<>();
+        String base = null;
+        for (ArticleList item : row) {
+            if (!isLayerChipItem(item) || isCurrentPagePlaceholder(item)) continue;
+            String b = isSubChipItem(item) ? chipLayerKey(item) : "";
+            if (!TextUtils.isEmpty(b)) {
+                if (!seg.isEmpty() && !TextUtils.isEmpty(base) && !base.equals(b)) {
+                    out.add(seg);
+                    seg = new ArrayList<>();
+                    base = b;
+                }
+                if (TextUtils.isEmpty(base)) base = b;
+            }
+            seg.add(item);
         }
+        if (!seg.isEmpty()) out.add(seg);
         return out;
     }
 
@@ -5280,19 +5465,20 @@ public class HikerSpider extends Spider {
     /** 分类栏里当前选中项对应的 type_id：首页这份 chips 就是它这一页的筛选。 */
     private String selectedClassId(List<ArticleList> items, JSONArray cateClasses) throws Exception {
         if (cateClasses.length() == 0) return "";
+        // 选中项也由判据中心给：以前只扫「没有组名的导航行」，而「站点：」「分类：」这两行
+        // 天生带组名，于是它们的选中项一律认不出来（Av大聚合日志 `选中项=-`），
+        // 筛选条只能整条不挂。现在按角色扫，带组名的分类/站点行照样认。
+        CtrlPlan plan = plan(items);
         String selectedName = "";
-        for (List<ArticleList> row : controlRows(items)) {
-            // 只认分类行：一行里至少两项并列的导航 chip。单独的「展开/筛选」按钮也是
-            // UI.chip 推出来的，展开态同样带 backgroundColor，单元素行会被误当成选中的分类
-            // （选中项就成了「筛选」，筛选组自然挂不上任何分类）。
-            if (!isNavRow(row) || row.size() < 2) continue;
-            for (ArticleList item : row) {
-                if (isChipSelected(item)) {
-                    selectedName = cleanTitle(item.getTitle());
-                    break;
-                }
+        CtrlRow bar = plan.bar;
+        if (bar != null && bar.selected >= 0) selectedName = cleanTitle(bar.items.get(bar.selected).getTitle());
+        if (TextUtils.isEmpty(selectedName)) {
+            for (CtrlRow cr : plan.rows) {
+                if (cr.role != RowRole.CLASS && cr.role != RowRole.SITE && cr.role != RowRole.STATE) continue;
+                if (cr.selected < 0) continue;
+                selectedName = cleanTitle(cr.items.get(cr.selected).getTitle());
+                if (!TextUtils.isEmpty(selectedName)) break;
             }
-            if (!TextUtils.isEmpty(selectedName)) break;
         }
         for (int i = 0; i < cateClasses.length(); i++) {
             JSONObject cate = cateClasses.getJSONObject(i);
@@ -5425,11 +5611,23 @@ public class HikerSpider extends Spider {
         // ② 脚本自己管的筛选：按 blank_block 分行，行首那个不可点的短标题就是这一组的组名。
         //    以前靠「没有点击地址的短标题」顺手记一个 label，但那要求 chip 先被 controls() 收进来，
         //    而 controls() 当时只认 @lazyRule=，组名（hiker://empty）和选中态全被扔掉，于是 filters 恒为 0。
-        for (List<ArticleList> row : controlRows(items)) {
+        CtrlPlan plan = plan(items);
+        for (CtrlRow cr : plan.rows) {
+            List<ArticleList> row = cr.items;
             int tagAt = filterTagIndex(row);
             if (tagAt < 0) continue;
-            // 已经进分类栏的那一行（「站点：…」）不再是筛选：同一个东西既占分类栏又占筛选条，
-            // 用户点哪边都别扭。这一行的子集（「分类：全部/吃瓜…」）才是筛选。
+            // 角色由 {@link #classifyRow} 判一次，这里只按角色决定收不收：
+            //   站点层/大类切换行 —— 层级在分类栏那一层或更高，不进筛选条（站点组由尾部单独挂）；
+            //   分类行 —— 收成「分类」组（它本来就是分类栏那一层的下一层）；
+            //   维度组 —— 用行首组名做组名。
+            // 以前这里没有角色概念：站点行照样被做成「站点：」筛选组，和 stateChipRowReject 里
+            // 「站点层不进筛选」的结论正好相反（Av大聚合的层级倒置就是这么来的）。
+            if (cr.role == RowRole.MODULE || cr.role == RowRole.SITE) {
+                if (SpiderDebug.isEnabled()) {
+                    SpiderDebug.log(TAG, "筛选 站点/模块行不进筛选 角色=%s 组名=%s", cr.role, cr.label);
+                }
+                continue;
+            }
             if (isSameRow(row, classRow)) continue;
             String label = cleanTitle(row.get(tagAt).getTitle());
             if (TextUtils.isEmpty(label)) continue;
@@ -5442,7 +5640,10 @@ public class HikerSpider extends Spider {
                 if (TextUtils.isEmpty(title)) continue;
                 JSONObject state = chipStateOf(url);
                 String name = chipDimension(state, title, label);
-                if (TextUtils.isEmpty(name)) name = label;
+                // 「分类：全部/吃瓜…」这一行统一叫「分类」：宿主筛选条最后一段就是子类，
+                // 名字带冒号会让它排到维度组里，和「分类」组规则也对不上。
+                if (TextUtils.isEmpty(name)) name = cr.role == RowRole.CLASS ? "分类" : label;
+                if (cr.role == RowRole.CLASS) name = "分类";
                 JSONArray values = groups.get(name);
                 if (values == null) {
                     values = new JSONArray();
