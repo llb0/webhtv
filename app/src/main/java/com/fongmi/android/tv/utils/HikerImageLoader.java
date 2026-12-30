@@ -89,15 +89,17 @@ public final class HikerImageLoader implements ModelLoader<HikerImageModel, Inpu
         @Override
         public void loadData(@NonNull Priority priority, @NonNull DataCallback<? super InputStream> callback) {
             long start = System.currentTimeMillis();
+            SpiderDebug.log(TAG, "图片取证 开始 url=%s 头=%s js=%d", HikerImageLoader.clip(model.getUrl()),
+                    model.getHeaders().keySet(), model.getJs() == null ? 0 : model.getJs().length());
             byte[] raw = download();
             if (raw == null) {
-                SpiderDebug.log(TAG, "hiker 图片下载失败 url=%s cost=%dms", model.getUrl(), System.currentTimeMillis() - start);
+                SpiderDebug.log(TAG, "hiker 图片下载失败 url=%s cost=%dms", HikerImageLoader.clip(model.getUrl()), System.currentTimeMillis() - start);
                 callback.onLoadFailed(new IOException("hiker image failed"));
                 return;
             }
-            InputStream result;
+            byte[] result;
             if (model.getJs().isEmpty()) {
-                result = new ByteArrayInputStream(raw);
+                result = raw;
             } else {
                 InputStream decoded = null;
                 try {
@@ -108,13 +110,36 @@ public final class HikerImageLoader implements ModelLoader<HikerImageModel, Inpu
                     else if (out instanceof CharSequence) decoded = new ByteArrayInputStream(out.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
                     else SpiderDebug.log(TAG, "hiker 图片 @js 返回类型不认识 type=%s，回落原始字节", out == null ? "null" : out.getClass().getName());
                 } catch (Throwable e) {
-                    SpiderDebug.log(TAG, "hiker 图片 @js 解密异常，回落原始字节 url=%s err=%s", model.getUrl(), e.toString());
+                    SpiderDebug.log(TAG, "hiker 图片 @js 解密异常，回落原始字节 url=%s err=%s", HikerImageLoader.clip(model.getUrl()), e.toString());
                 }
-                result = decoded == null ? new ByteArrayInputStream(raw) : decoded;
+                result = decoded == null ? raw : readAll(decoded, raw);
             }
-            SpiderDebug.log(TAG, "hiker 图片 url=%s bytes=%d js=%d cost=%dms", model.getUrl(), raw.length,
-                    model.getJs().length(), System.currentTimeMillis() - start);
-            callback.onDataReady(result);
+            // 密文长度和明文长度分开记：只记密文长度时，「解密成功但解出来是空流」看不出来
+            SpiderDebug.log(TAG, "hiker 图片 url=%s 密文=%dB 明文=%dB 头=%s js=%d cost=%dms", HikerImageLoader.clip(model.getUrl()),
+                    raw.length, result.length, magic(result), model.getJs().length(), System.currentTimeMillis() - start);
+            callback.onDataReady(new ByteArrayInputStream(result));
+        }
+
+        private static byte[] readAll(InputStream stream, byte[] fallback) {
+            try {
+                java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream(Math.max(64, stream.available()));
+                byte[] chunk = new byte[8192];
+                int n;
+                while ((n = stream.read(chunk)) > 0) buffer.write(chunk, 0, n);
+                return buffer.size() == 0 ? fallback : buffer.toByteArray();
+            } catch (Throwable e) {
+                SpiderDebug.log(TAG, "hiker 图片解密结果读取异常，回落原始字节 err=%s", e.toString());
+                return fallback;
+            }
+        }
+
+        private static String magic(byte[] bytes) {
+            if (bytes == null || bytes.length < 4) return "empty";
+            String hex = String.format("%02x%02x%02x%02x", bytes[0], bytes[1], bytes[2], bytes[3]);
+            if (hex.startsWith("ffd8ff")) return "jpeg " + hex;
+            if (hex.startsWith("89504e47")) return "png " + hex;
+            if (hex.startsWith("47494638")) return "gif " + hex;
+            return "unknown " + hex;
         }
 
         private byte[] download() {
@@ -169,8 +194,13 @@ public final class HikerImageLoader implements ModelLoader<HikerImageModel, Inpu
         }
     }
 
-    public static final class Factory implements ModelLoaderFactory<HikerImageModel, InputStream> {
+    /** 日志里只留地址主体：规则图的地址后面还挂着整段 {@code @js=} 脚本。 */
+    static String clip(String url) {
+        if (url == null) return "null";
+        return url.length() > 120 ? url.substring(0, 120) + "…" : url;
+    }
 
+    public static final class Factory implements ModelLoaderFactory<HikerImageModel, InputStream> {
         @NonNull
         @Override
         public ModelLoader<HikerImageModel, InputStream> build(@NonNull MultiModelLoaderFactory multiFactory) {
