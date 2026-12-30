@@ -5553,19 +5553,57 @@ public class HikerSpider extends Spider {
         // 于是站点组只能靠 chipFilterGroups 第②段捡漏（Av大聚合的「站点：」组就是这么来的，
         // 而同一页另一处判据又说它不该进筛选）。现在角色是唯一的答案，站点层只在这里取一次。
         CtrlPlan plan = plan(items);
+        java.util.Set<ArticleList> taken = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
         for (CtrlRow cr : plan.rows) {
             if (cr.role == RowRole.SWITCHER) {
-                if (isSwitcherChip(cr.items.get(0))) out.add(cr.items);
+                if (isSwitcherChip(cr.items.get(0))) {
+                    out.add(cr.items);
+                    taken.add(cr.items.get(0));
+                }
                 continue;
             }
             if (cr.role != RowRole.SITE) continue;
             // 一行里站点和类型挨着 push（中间没有分隔块）时，按「点它去哪一份页面」再切一层，
             // 只留站点那一层 —— 类型/地区这些是站点下面的维度组，不能混进站点组。
             for (List<ArticleList> seg : splitLayerSegments(cr.items)) {
-                if (isSiteLayerRow(seg) || hasSwitcher(seg)) out.add(seg);
+                if (isSiteLayerRow(seg) || hasSwitcher(seg)) {
+                    out.add(seg);
+                    for (ArticleList it : seg) taken.add(it);
+                }
             }
         }
+        // 竖排文字枚举（text_*）进不了 plan.rows —— controlRows 只认 scroll_button/flex_button ——
+        // 但规则确实用它在「站点/平台」这一层取值：聚合大全V2 短剧点 ⇄ 之后 push 的十个平台是
+        // text_1，每条都 putMyVar('dj_plat',…)+refreshPage。只按控件行取，站点这一层永远空着。
+        // 带组名的维度行（类型/地区/年份/排序）在 subChipRows 里也会长得像「同键枚举」，
+        // 所以这里按「它属于某个带组名的控件行」把它们排掉，判据不靠名字。
+        java.util.Set<ArticleList> labelled = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (CtrlRow cr : plan.rows) {
+            if (filterTagIndex(cr.items) < 0) continue;
+            for (ArticleList it : cr.items) labelled.add(it);
+        }
+        for (List<ArticleList> row : subChipRows(items, classRow)) {
+            if (!isEnumerationRow(row)) continue;
+            if (taken.contains(row.get(0))) continue;
+            if (labelled.contains(row.get(0))) continue;
+            out.add(row);
+            for (ArticleList it : row) taken.add(it);
+        }
         return out;
+    }
+
+    /**
+     * 这一行是不是「站点/平台」这一层的枚举：≥2 项、不含 ⇄（⇄ 是入口不是取值）、
+     * 每项都写同一个字面量键、且都盯在本页重算（{@code @lazyRule}+{@code refreshPage}）。
+     *
+     * <p>三件事合起来才是枚举的形状：{@code [七猫短剧 ⇄][收藏][短剧上新][搜索]} 那种入口行
+     * 也会写变量，但键各不相同（{@code dj_showplat}/{@code dj_area_<平台>}），不是枚举。
+     */
+    private static boolean isEnumerationRow(List<ArticleList> row) {
+        if (row == null || row.size() < 2) return false;
+        if (hasSwitcher(row)) return false;
+        if (TextUtils.isEmpty(rowVarKey(row))) return false;
+        return stateOnSamePage(row);
     }
 
     /** 把一行控件按「点它去哪一份页面」的基址切段：基址一换就是另一层。 */
@@ -6353,13 +6391,23 @@ public class HikerSpider extends Spider {
         ArticleList switcher = null;
         try {
             List<List<ArticleList>> rows = subChipRows(items, pickClassRow(items));
-            List<List<ArticleList>> siteRows = new ArrayList<>();
-            for (List<ArticleList> row : rows) if (isSiteLayerRow(row)) siteRows.add(row);
-            // 站点层已经有多项（规则直接把平台枚举推出来）或压根没有站点层：不需要代点。
-            if (siteRows.size() != 1 || siteRows.get(0).size() != 1) return null;
-            ArticleList only = siteRows.get(0).get(0);
-            if (!isSwitcherChip(only)) return null;
-            switcher = only;
+            // 页面上已经能看到平台枚举（规则的 ⇄ 处于展开态）就不用再点：点它只会把枚举收回。
+            boolean enumerated = false;
+            for (List<ArticleList> row : rows) if (isEnumerationRow(row)) enumerated = true;
+            if (!enumerated) {
+                // 收起态就是「⇄ + 收藏/上新/搜索」那一行，⇄ 可能不是整行唯一一项（聚合大全V2 短剧是 4 项），
+                // 所以判据不能要求「站点层是一行一项」，要看这一行里有没有 ⇄。
+                for (List<ArticleList> row : rows) {
+                    for (ArticleList item : row) {
+                        if (isSwitcherChip(item)) {
+                            switcher = item;
+                            break;
+                        }
+                    }
+                    if (switcher != null) break;
+                }
+            }
+            if (switcher == null) return null;
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "站点层展开 判定失败 err=%s", e.toString());
             return null;
