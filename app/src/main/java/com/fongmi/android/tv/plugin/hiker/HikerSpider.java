@@ -5513,6 +5513,15 @@ public class HikerSpider extends Spider {
         for (List<ArticleList> row : rows) if (!isSiteLayerRow(row)) ordered.add(row);
         for (List<ArticleList> row : ordered) {
             if (isSiteLayerRow(row) != site) continue;
+            // 含 ⇄ 的那一行是「站点层入口」：⇆ + 收藏/搜索/上新页 tab 这些按钮挨着排。
+            // 它除 ⇆ 之外的成员都不是平台（日志实证：短剧页 站点:1 的唯一一项就是「短剧上新」，
+            // 本体那一排站点是 七猫短剧/河马短剧/…）。只有整行都写同一个字面量键、真的在枚举时才收。
+            if (site && hasSwitcher(row) && TextUtils.isEmpty(rowVarKey(row))) {
+                if (SpiderDebug.isEnabled()) {
+                    SpiderDebug.log(TAG, "筛选 跳过站点入口行（含 ⇄、非枚举） 项=%d %s", row.size(), chipRowNames(row));
+                }
+                continue;
+            }
             JSONArray chips = chipsGroupValues(row);
             for (int i = 0; i < chips.length(); i++) {
                 JSONObject chip = chips.optJSONObject(i);
@@ -6372,6 +6381,20 @@ public class HikerSpider extends Spider {
             }
             List<ArticleList> merged = new ArrayList<>(original);
             merged.addAll(expanded);
+            // 摊开页到底长什么样必须留证：平台那十项若渲染成 text/card（不是 scroll/flex），
+            // 控件行里根本不会出现，只按 controlRows 取站点值就永远是 0。日志里要有每一条的 col/title/url。
+            if (SpiderDebug.isEnabled()) {
+                SpiderDebug.log(TAG, "站点层展开 摊开页条目=%d，逐条：", expanded.size());
+                for (int i = 0; i < expanded.size() && i < 40; i++) {
+                    ArticleList it = expanded.get(i);
+                    if (it == null) {
+                        SpiderDebug.log(TAG, "站点层展开 摊开页 #%d null", i);
+                        continue;
+                    }
+                    SpiderDebug.log(TAG, "站点层展开 摊开页 #%d col=%s title=%s url=%s", i,
+                            it.getType(), chipName(it.getTitle()), briefUrl(it.getUrl()));
+                }
+            }
             int platforms = 0;
             try {
                 platforms = chipLayerValues(merged, pickClassRow(merged), true).length();
