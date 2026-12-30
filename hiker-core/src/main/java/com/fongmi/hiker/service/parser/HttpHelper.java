@@ -31,7 +31,8 @@ import okhttp3.ResponseBody;
  * hiker 的 JS fetch 后端。
  *
  * <p>原实现基于 okgo，这里换成 webhtv 已在用的 OkHttp，但**选项语义保持原样**：
- * {@code headers/header}、{@code method}（GET/POST/PUT/HEAD）、{@code body}（String 原样 / 对象转 JSON，
+ * {@code headers/header}、{@code method}（GET/POST/PUT/HEAD）、{@code body}（String 原样 /
+ * {@code post} 的对象按本体编成表单、{@code fetch} 的对象转 JSON，
  * 非 PUT/GET/HEAD 时自动升级为 POST）、{@code charset}（从 content-type 的 charset= 或 charst= 取）、
  * {@code redirect}、{@code timeout}、{@code toHex}、{@code inputStream}、{@code withHeaders}、
  * {@code onlyHeaders}、{@code withStatusCode}；hiker:// 等私有协议先交给 {@link RuleFetchDelegate}，
@@ -216,6 +217,7 @@ public class HttpHelper {
             String charset = null;
             String method = "GET";
             String body = null;
+            boolean formEncoded = false;
 
             if (op != null) {
                 headerMap = (Map<String, String>) op.get("headers");
@@ -269,6 +271,7 @@ public class HttpHelper {
                 Object b = op.get("body");
                 if (b instanceof String) {
                     body = (String) b;
+                    if (Boolean.TRUE.equals(op.get("bodyFormEncoded"))) formEncoded = true;
                 } else if (b != null) {
                     if (!"PUT".equalsIgnoreCase(method) && !"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) method = "POST";
                     body = bodyJson(b);
@@ -301,7 +304,10 @@ public class HttpHelper {
                 withHeaders = true;
             }
             if ("POST".equalsIgnoreCase(method) || "PUT".equalsIgnoreCase(method)) {
-                requestBody = buildBody(body, contentType, charset);
+                requestBody = formEncoded
+                        ? RequestBody.create(body.getBytes(safeCharset(charset) == null ? StandardCharsets.UTF_8 : safeCharset(charset)),
+                                MediaType.parse("application/x-www-form-urlencoded"))
+                        : buildBody(body, contentType, charset);
             }
             builder.method(method == null ? "GET" : method.toUpperCase(), requestBody);
 
@@ -591,8 +597,60 @@ public class HttpHelper {
     public static Map<String, Object> generatePostOps(Map<String, Object> op) {
         Map<String, Object> result = new LinkedHashMap<>();
         if (op != null) result.putAll(op);
+        Object body = result.get("body");
+        if (body != null && !(body instanceof String)) {
+            // 对齐本体 HttpHelper.generatePostOps：JS 传进来的对象，本体是 fastjson JSONObject，
+            // 走 buildParamStr 编成表单（a=1&b=2）；只有非对象（JSONArray 等）才 JSON.toJSONString。
+            // 宿主这边对象同样落在 Map/JSONObject 上，却无条件打了 JSON——实测有站（取流接口）
+            // 只认表单，收到 JSON 直接回 400 {"msg":"no sources"}，直播取流整条链路就断在这里。
+            if (body instanceof Map || body instanceof JSONObject) {
+                result.put("body", formUrlEncode(body));
+                // 表单已经编码过，请求层不能再按 & / = 拆一遍（base64 值里本身就带 + / =）
+                result.put("bodyFormEncoded", Boolean.TRUE);
+                result.put("method", "POST");
+                return result;
+            }
+            result.put("body", bodyJson(body));
+        }
         result.put("method", "POST");
         return result;
+    }
+
+    /**
+     * JS 对象 → 表单文本（x-www-form-urlencoded，键值都做百分号转义）。
+     *
+     * <p>取值规则与本体 {@code buildParamStr} 一致：字符串按原值，其它类型按 JSON 文本
+     * （数字仍走 {@link #normalizeNumbers}，整数值不带 {@code .0}）。
+     */
+    static String formUrlEncode(Object body) {
+        Map<?, ?> map = (Map<?, ?>) body;
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            if (entry.getKey() == null) continue;
+            Object value = entry.getValue();
+            String text;
+            if (value == null) {
+                text = "";
+            } else if (value instanceof String) {
+                text = (String) value;
+            } else if (value instanceof Number && isIntegral((Number) value)) {
+                text = String.valueOf(((Number) value).longValue());
+            } else if (value instanceof Number) {
+                text = String.valueOf(((Number) value).doubleValue());
+            } else {
+                text = JSON.toJSONString(normalizeNumbers(value));
+            }
+            if (sb.length() > 0) sb.append('&');
+            try {
+                sb.append(URLEncoder.encode(String.valueOf(entry.getKey()), "UTF-8"));
+                sb.append('=');
+                sb.append(URLEncoder.encode(text, "UTF-8"));
+            } catch (java.io.UnsupportedEncodingException e) {
+                // UTF-8 一定存在，走不到这里
+                sb.append(entry.getKey()).append('=').append(text);
+            }
+        }
+        return sb.toString();
     }
 
     public static String buildParamStr(JSONObject jsonObject) {
