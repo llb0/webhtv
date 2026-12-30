@@ -4514,8 +4514,8 @@ public class JSEngine {
             // 不是原类型本身。原来直接 instanceof 判，包装一层就判不中，于是「解出来的图」被当失败
             // 丢掉、回落密文——探色那类 @js= 封面即使解对了也显示不出来。先拆包装再判类型。
             if (re instanceof org.mozilla.javascript.Wrapper) re = ((org.mozilla.javascript.Wrapper) re).unwrap();
-            if (re instanceof java.io.InputStream) return re;
-            if (re instanceof byte[]) return new ByteArrayInputStream((byte[]) re);
+            if (re instanceof java.io.InputStream) return sniffImage((java.io.InputStream) re);
+            if (re instanceof byte[]) return sniffImage(new ByteArrayInputStream((byte[]) re));
             HikerLog.w("图片解密返回的不是字节流，按原图使用：%s", re == null ? "null" : re.getClass().getName());
             return new ByteArrayInputStream(raw);
         } catch (Throwable e) {
@@ -4524,6 +4524,43 @@ public class JSEngine {
         } finally {
             org.mozilla.javascript.Context.exit();
         }
+    }
+
+    /**
+     * 解密结果先预读一小段魔数再交出去：解出来仍是密文时，日志就能直接指认「这一层解的不是图片」，
+     * 不必再从下游「跳过非图片数据」倒推是哪一层出的错。只预读 4 个字节，读完复位，流内容不受影响。
+     */
+    private static java.io.InputStream sniffImage(java.io.InputStream input) {
+        if (input == null) return null;
+        try {
+            java.io.BufferedInputStream stream = new java.io.BufferedInputStream(input, 64);
+            stream.mark(16);
+            byte[] head = new byte[4];
+            int read = 0;
+            while (read < head.length) {
+                int n = stream.read(head, read, head.length - read);
+                if (n <= 0) break;
+                read += n;
+            }
+            stream.reset();
+            HikerLog.d("图片解密结果 %s", describeMagic(head, read));
+            return stream;
+        } catch (Throwable e) {
+            HikerLog.w("图片解密结果预读失败：%s", e.toString());
+            return input;
+        }
+    }
+
+    private static String describeMagic(byte[] head, int length) {
+        if (length <= 0) return "empty";
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < length; i++) text.append(String.format("%02x", head[i]));
+        String hex = text.toString();
+        if (hex.startsWith("ffd8ff")) return "jpeg " + hex;
+        if (hex.startsWith("89504e47")) return "png " + hex;
+        if (hex.startsWith("47494638")) return "gif " + hex;
+        if (hex.startsWith("52494646")) return "riff " + hex;
+        return "unknown " + hex;
     }
 
     @JSAnnotation(returnType = ReturnType.VOID)
