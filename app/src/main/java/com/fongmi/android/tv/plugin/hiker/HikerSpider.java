@@ -1520,8 +1520,15 @@ public class HikerSpider extends Spider {
          */
         List<ArticleList> candidates() {
             List<ArticleList> live = new ArrayList<>();
-            for (ArticleList item : switchers) if (!isDeadAction(item.getTitle())) live.add(item);
-            return live.isEmpty() ? plain : live;
+            for (ArticleList item : switchers) {
+                if (!isDeadAction(item.getTitle()) && !isOrderChip(item)) live.add(item);
+            }
+            if (!live.isEmpty()) return live;
+            // 排序 chip 不是线路：正序/倒序 只改这一页的顺序（本体没有「线路」这个维度）。
+            // 一条判据放在这里，所有按组取候选的地方（线路枚举、筛选、控件结构日志）都受益，
+            // 不用每处各写一条排除。
+            for (ArticleList item : plain) if (!isOrderChip(item)) live.add(item);
+            return live;
         }
     }
 
@@ -1591,6 +1598,14 @@ public class HikerSpider extends Spider {
      * </ul>
      */
     private static DetailJudge judgeDetail(ArticleList item, String pageUrl) {
+        return judgeDetail(item, pageUrl, true);
+    }
+
+    /**
+     * @param trustBg 是否相信 {@code extra.backgroundColor} 就是「选中」（与 {@link #isChipSelected} 同一口径：
+     *                整页带底色的条数过多时那是规则上的配色，不能当选中）。
+     */
+    private static DetailJudge judgeDetail(ArticleList item, String pageUrl, boolean trustBg) {
         DetailJudge judge = new DetailJudge();
         if (item == null) {
             judge.role = DetailRole.CHROME;
@@ -1620,6 +1635,17 @@ public class HikerSpider extends Spider {
         if (!clickable && isLineLabel(name)) credit(score, basis, top, DetailRole.LINE_NAME, 70, "不可点的线路名");
         if (col.startsWith("text") && !clickable) credit(score, basis, top, DetailRole.LINE_NAME, 30, "文本型不可点");
         if (isPlainLineTag(name)) credit(score, basis, top, DetailRole.LINE_NAME, 25, "行内线路标签");
+        // 本体渲染契约（规则用 UI.tag / UI.chip 产控件时就是这么写的）：
+        // UI.tag 的分区标题——不可点、地址被改写成 hiker://empty、extra 只有 textSize；
+        // UI.chip 的选中项——同样不可点，但 extra 带 backgroundColor。
+        // 少了这两条，两者都会被「同 col_type 段内的内容项」这一档当成一集丢掉：
+        // 分区标题丢了，紧跟它的排序 chip 就落进上一行（线路行里多出一条「正序」）；
+        // 选中的线路 chip 丢了，这一页当前线路是谁就认不出来，线路名退化成宿主兜底的「线路1」。
+        boolean shortName = !TextUtils.isEmpty(name) && name.length() <= 8;
+        if (!clickable && shortName && (groupKind(name) != GRP_OTHER || isPlainLineTag(name)))
+            credit(score, basis, top, DetailRole.LINE_NAME, 120, "本体：UI.tag 分区标题(线路/选集/排序)");
+        if (!clickable && shortName && trustBg && hasSelectionBg(item))
+            credit(score, basis, top, DetailRole.LINE_NAME, 130, "本体：UI.chip 选中项(地址改写成 hiker://empty+底色)");
 
         // 换线路 chip。
         if (clickable && url.contains("refreshPage")) credit(score, basis, top, DetailRole.LINE_SWITCH, 80, "重绘本页");
@@ -1732,7 +1758,7 @@ public class HikerSpider extends Spider {
             // 身份由判据中心一次定下：播放主图、排版件、其它作品卡、一集、动作按钮都不是线路 chip。
             // 以前这里是四五条各自写的 skip（pic_*、text/movie_/banner 前缀、@lazyRule…），
             // 和 toLine 那边一套排除各判各的，同一个条目能在一处算线路、在另一处算控件。
-            DetailJudge judge = judgeDetail(item, pageUrl);
+            DetailJudge judge = judgeDetail(item, pageUrl, trustBg);
             if (judge.role == DetailRole.CARRIER || judge.role == DetailRole.CHROME
                     || judge.role == DetailRole.OTHER_WORK || judge.role == DetailRole.EPISODE
                     || judge.role == DetailRole.ACTION) {
@@ -1762,7 +1788,8 @@ public class HikerSpider extends Spider {
             if (judge.role == DetailRole.SORT) {
                 // 排序 chip 单独一组：混在线路那一组里，线路条数会多出「正序」一条，
                 // 而且它会跟着当成可点线路被点，点完只是改了顺序。
-                DetailGroup sort = sortGroupOf(chips);
+                // 它属于「选集/排序」那一行，当前组已经是排序组就归当前组，不再另开一个无名组。
+                DetailGroup sort = (group != null && group.kind == GRP_SORT) ? group : sortGroupOf(chips);
                 sort.plain.add(item);
                 if (sort.selected.isEmpty() && selected) sort.selected = name;
                 continue;
@@ -1800,9 +1827,10 @@ public class HikerSpider extends Spider {
                 continue;
             }
             // 不可点：要么是这一行的组名（UI.tag），要么是这一行的当前取值（UI.chip 把选中项地址
-            // 改写成 hiker://empty，不带脚本）。一行里第一个不可点的是组名，紧跟着的那一个是当前取值；
-            // 两者都带 extra.backgroundColor（海阔给组名也上了底色，这也是以前 tag 认不出来的原因），
-            // 所以只能按出现顺序分，不能靠底色。
+            // 改写成 hiker://empty，不带脚本）。一行里第一个不可点的是组名，紧跟着的那一个是当前取值。
+            // 区分这两者的唯一可靠依据是底色：UI.tag 的 extra 只有 textSize，UI.chip 的选中项才写
+            // backgroundColor。所以「这一组已经有候选了，又来了一个带底色的不可点项」＝这一组的当前
+            // 取值，不是下一行的组名——把它当组名就新开一个同名组，当前线路也随之丢掉（线路名成「线路1」）。
             if (TextUtils.isEmpty(name)) continue;
             if (group == null) {
                 group = newGroup(chips, name, groupKind(name));
@@ -1810,6 +1838,11 @@ public class HikerSpider extends Spider {
                 continue;
             }
             boolean groupStarted = !group.selected.isEmpty() || !group.switchers.isEmpty() || !group.plain.isEmpty();
+            if (groupStarted && group.selected.isEmpty() && trustBg && hasSelectionBg(item)) {
+                group.selected = name;
+                SpiderDebug.log(TAG, "detail 行 tag=%s 当前取值=%s 依据=不可点+底色(本体 UI.chip 选中项)", group.tagName, name);
+                continue;
+            }
             if ((tagged || groupStarted) && groupStarted) {
                 group = newGroup(chips, name, groupKind(name));
                 tagged = true;
@@ -2000,6 +2033,11 @@ public class HikerSpider extends Spider {
     private static boolean isOrderName(String name) {
         if (TextUtils.isEmpty(name)) return false;
         return ORDER_NAMES.contains(name.replace(" ", "").trim());
+    }
+
+    /** 这一条 chip 的文案是不是排序词（正序/倒序…）：排序不是线路，不进线路候选。 */
+    private static boolean isOrderChip(ArticleList item) {
+        return item != null && isOrderName(chipName(item.getTitle()));
     }
 
     /**
