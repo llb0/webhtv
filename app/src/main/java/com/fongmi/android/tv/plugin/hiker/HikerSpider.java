@@ -1305,7 +1305,7 @@ public class HikerSpider extends Spider {
         // 差别只在取流档位。它们必须留下来当 4 条线路，并且每条线路的剧集都裹上该档位的脚本，
         // 播放前先置档位再解析——否则「高品」只是换个名字，音质一个档都不会变。
         boolean qualityLine = isQualityGroup(chips);
-        PlayListParser.Line current = toLine(currentName, items, pageUrl, chips.hasSwitchers);
+        PlayListParser.Line current = toLine(currentName, items, pageUrl, chips.hasSwitchers, true);
         if (current != null) lines.add(current);
         List<ArticleList> switches = chips.clickable;
         if (switches.isEmpty()) return lines;
@@ -1347,7 +1347,7 @@ public class HikerSpider extends Spider {
                     continue;
                 }
                 List<ArticleList> lineItems = run(rule, pageUrl);
-                PlayListParser.Line line = toLine(name, lineItems, pageUrl, chips.hasSwitchers);
+                PlayListParser.Line line = toLine(name, lineItems, pageUrl, chips.hasSwitchers, true);
                 if (line == null) {
                     SpiderDebug.log(TAG, "detailLines 线路「%s」重跑后没有剧集，跳过", name);
                     // 站点被拦/风控时每条线路都会抓空。连续空说明不是这一条的问题，
@@ -1897,19 +1897,50 @@ public class HikerSpider extends Spider {
      */
     static PlayListParser.Line toLine(String lineName, List<ArticleList> items, String pageUrl,
                                        boolean toggleIsChrome) {
+        return toLine(lineName, items, pageUrl, toggleIsChrome, false);
+    }
+
+    /**
+     * @param preferCarriers 详情页用 true：这一页存在「带脚本的封面/海报条目」时，选集只保留它们。
+     */
+    static PlayListParser.Line toLine(String lineName, List<ArticleList> items, String pageUrl,
+                                       boolean toggleIsChrome, boolean preferCarriers) {
         if (items == null || items.isEmpty()) return null;
+        // 详情页里「带脚本的封面/海报条目」（col_type pic_*/movie_*）就是这一部片的播放主图：
+        // 本体点它取流，同一页的文本行、按钮行都是页面控件。既然主图在，选集就只保留主图，
+        // 否则那些「点一下只是 updateItem 再返回 hiker://empty」的文本行会被当成第 1 集，
+        // 播放地址解析出来是 hiker://empty（日志：player 取到的不是 http(s) 地址）。
+        List<ArticleList> carriers = new ArrayList<>();
+        if (preferCarriers) for (ArticleList one : items) {
+            if (one == null) continue;
+            String t = one.getType() == null ? "" : one.getType().trim();
+            String u = one.getUrl() == null ? "" : one.getUrl();
+            if (!(t.startsWith("pic_") || t.startsWith("movie_"))) continue;
+            if (!u.contains("@lazyRule=") && !u.contains("@rule=")) continue;
+            carriers.add(one);
+        }
+        List<ArticleList> source = carriers.isEmpty() ? items : carriers;
+        if (!carriers.isEmpty() && carriers.size() != items.size()) {
+            SpiderDebug.log(TAG, "toLine 详情页有 %d 条播放主图，选集只取主图（原条目 %d）",
+                    carriers.size(), items.size());
+        }
         List<PlayListParser.Episode> episodes = new ArrayList<>();
         List<PlayListParser.Episode> toastEpisodes = new ArrayList<>();
         int skipped = 0;
         int otherWork = 0;
-        for (ArticleList item : items) {
+        for (ArticleList item : source) {
             if (item == null) continue;
             String title = stripHtml(item.getTitle());
             String itemUrl = item.getUrl() == null ? "" : item.getUrl().trim();
             if (isSamePage(itemUrl, pageUrl)) {
                 // 详情页自己的封面卡：地址就是这张页子，它不是一集。
-                if (!TextUtils.isEmpty(title)) skipped++;
-                continue;
+                // 例外：这一页地址后面挂着 @lazyRule 时，它就是「播放主图」——本体详情页点封面触发取流，
+                // 脚本挂在封面条目上（BestJav 的 pic_1_full 就是这样：url=$(页面地址).lazyRule(取 m3u8)）。
+                // 按「同页即封面卡」一刀切会让整页一条可播的集都没有，播放时抓到的是别的按钮地址。
+                if (!itemUrl.contains("@lazyRule=")) {
+                    if (!TextUtils.isEmpty(title)) skipped++;
+                    continue;
+                }
             }
             if (opensAnotherWork(itemUrl, pageUrl)) {
                 // 相关推荐 / 热播 / 同类作品卡：点它去的是另一个作品的详情页，不是这一页的一集。

@@ -873,9 +873,14 @@ public final class HikerEngine {
         if (at < 0) return false;
         String base = url.substring(0, at);
         String ruleJs = url.substring(at + "@rule=".length());
-        // @rule= 这条脚本自己指向「一个页面」时，它渲染出来的就是一层列表（顺丰 的分类入口就是这样：
-        // hiker://empty##fypage@rule=js:$.require("hiker://page/video")），按目录处理。
-        if (ruleJs.contains("hiker://page/") || ruleJs.contains("fypage")) return true;
+        // 带分页语义的才是一层目录：脚本里出现 fypage，或地址本身就带 fypage（演员/标签/分类这类
+        // 「这个人的所有作品」页）。顺丰的分类入口就是 hiker://empty##fypage@rule=js:…
+        //
+        // 以前这里还认「脚本里出现 hiker://page/」，把「require 一个模块」当成了「渲染一层页面」：
+        // 凡是 `$.require('hiker://page/Apollo').videoParse(MY_URL)` 这种「取模块解析这一页」的写法
+        // 全被判成目录，点海报就多出一层二级列表（列表第一条又是它自己），详情永远进不去。
+        // hiker://page/ 只是模块存放路径，不是页面类型，不能当判据。
+        if (ruleJs.contains("fypage") || base.contains("fypage")) return true;
         // 只有一种写法能确定是「用参数进详情」：hiker://empty?<参数>@rule=…
         // 它没有页面地址，参数就是详情入参（4K影视 的 vod_id / bt 都是），@rule 是详情脚本。
         if (base.startsWith("hiker://empty?")) {
