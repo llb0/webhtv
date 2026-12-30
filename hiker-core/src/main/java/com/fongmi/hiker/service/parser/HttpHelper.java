@@ -431,11 +431,23 @@ public class HttpHelper {
 
     /** JS 对象 body → JSON 文本（整数值按整数写，非整数原样）。 */
     static String bodyJson(Object body) {
-        return JSON.toJSONString(normalizeNumbers(body));
+        return jsonText(body);
+    }
+
+    /**
+     * 任意 JS 值 → 文本（整数值按整数写，对象/数组按 JSON 写）。
+     *
+     * <p>这是「JS 值落成文本」的公共出口：往变量表、状态文本里写数字时必须过它。
+     * 不过它的后果已经在宿主上现过形：规则 {@code putMyVar("线路", 0)} 存成 {@code "0.0"}，
+     * 再拿它当数组下标 {@code lists[getMyVar("线路")]} 就取到 undefined，下一句 {@code .map} 直接
+     * 「无法调用 undefined 的方法 map」。
+     */
+    static String jsonText(Object value) {
+        return JSON.toJSONString(normalizeNumbers(value));
     }
 
     /** 递归复制并把「整数值的浮点」换成整数形态；不改调用方传进来的对象。 */
-    private static Object normalizeNumbers(Object value) {
+    static Object normalizeNumbers(Object value) {
         if (value instanceof Map) {
             Map<Object, Object> out = new LinkedHashMap<>();
             for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {

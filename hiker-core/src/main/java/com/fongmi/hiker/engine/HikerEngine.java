@@ -5,6 +5,8 @@ import android.text.TextUtils;
 
 import com.fongmi.hiker.compat.HikerEnv;
 import com.fongmi.hiker.compat.HikerLog;
+import com.fongmi.hiker.model.MovieRule;
+import com.fongmi.hiker.service.parser.CommonParser;
 import com.fongmi.hiker.service.parser.HomeParser;
 import com.fongmi.hiker.service.parser.JSEngine;
 import com.fongmi.hiker.service.parser.HttpHelper;
@@ -14,7 +16,12 @@ import com.fongmi.hiker.ui.home.enums.HomeActionEnum;
 import com.fongmi.hiker.ui.home.model.ArticleList;
 import com.fongmi.hiker.ui.home.model.ArticleListPageRule;
 import com.fongmi.hiker.ui.home.model.ArticleListRule;
+import com.fongmi.hiker.utils.HttpParser;
 import com.fongmi.hiker.utils.StringUtil;
+
+import org.jsoup.Jsoup;
+import org.jsoup.nodes.Document;
+import org.jsoup.nodes.Element;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -842,36 +849,12 @@ public final class HikerEngine {
             code = code.substring(4);
         } else if (code.startsWith("js:")) {
             code = code.substring(3);
-        } else if (code.startsWith("Text.js:")) {
-            // 手册里的 DOM 规则前缀：{@code Text.js:<表达式>} = 取 base 页面的正文当输入，
-            // 再把 <表达式> 当 JS 跑一遍（CommonParser.getUrl 的 Text 分支）。
-            // 站点用它把详情页 JSON 拼成播放地址，例如
-            // …/videoplay/123@lazyRule=Text.js:"http://x/index.m3u8?m3u8="+JSON.parse(input).rescont.videopath
-            // 只认 js:/.js: 的话这类地址一律解析成空 → 落到嗅探 → 播不了。
-            String expr = js.substring("Text.js:".length());
-            String text = fetchText(url, rule);
-            if (TextUtils.isEmpty(text)) {
-                HikerLog.e("lazyRule Text.js 取不到页面正文：%s", url);
-                return "";
-            }
-            try {
-                String result = JSEngine.getInstance().evalJS(expr, text, rule);
-                if (TextUtils.isEmpty(result) || "undefined".equalsIgnoreCase(result)) return "";
-                String out = result.trim();
-                // 规则里的写法常是 @lazyRule=Text.js:"…"+JSON.parse(input).x+";get;UTF-8;{…}"
-                // 末尾那个引号属于 JS 字符串的结尾，会跟着结果一起出来，不剥掉的话
-                // 地址末尾的 ;{头表} 解析不出来（getHeaders 要求以 } 结尾），播放器也认不出直链。
-                while (out.endsWith("\"") || out.endsWith("'")) out = out.substring(0, out.length() - 1).trim();
-                return out;
-            } catch (Throwable e) {
-                HikerLog.e("lazyRule Text.js 表达式执行失败：%s", e.getMessage());
-                return "";
-            }
-        } else if (code.startsWith("Text.") || code.startsWith("Html.") || code.contains(".js:")) {
-            // Text.xxx / Attr… 是 DOM 选择器规则，作用在网页节点上；宿主这里没有节点树，
-            // 只能记日志说明不支持，不要静默返回空让人以为站点坏了。
-            HikerLog.e("lazyRule 暂不支持这种规则前缀，已忽略：%s", js.length() > 60 ? js.substring(0, 60) : js);
-            return "";
+        } else {
+            // 8.83 LazyRuleParser.parse 只有这两条 JS 前缀，其余一律走「动态解析」：
+            // 取 base 页面源码，再把这一串当 DOM 规则逐层走到属性。原来宿主把所有非 js: 的
+            // 内容都塞进 JS 引擎，老规则写的 {@code body&&#video_img&&src} 会直接撞
+            // 「不允许的字符：#」→ 返回空 → 播放落到 WebView 嗅探（闻到广告/别的流）。
+            return dynamicParse(js, url, rule);
         }
         long started = System.currentTimeMillis();
         try {
@@ -889,6 +872,69 @@ public final class HikerEngine {
         } catch (Throwable e) {
             HikerLog.e("lazyRule 执行失败（耗时 %dms，脚本 %s）：%s",
                     System.currentTimeMillis() - started, briefScript(code), describeError(e));
+            return "";
+        }
+    }
+
+    /**
+     * 8.83 {@code LazyRuleParser} 的「动态解析」分支：{@code @lazyRule=} 后面不是 {@code .js:}/{@code js:} 时，
+     * 先按 base 地址取一次页面源码，再把这串当 DOM 解析规则逐层走下去取属性。
+     *
+     * <p>本体 {@code LazyRuleParser.AnonymousClass1} 的写法（照抄，不另设口径）：
+     * <pre>
+     * HttpParser.parseSearchUrlForHtml(base)                       // base 里已含 ;code;charset;{头表}
+     * Document doc = Jsoup.parse(html)
+     * split = rule.split("&amp;&amp;")
+     * if (split.length != 1) e = CommonParser.getTrueElement(split[0], doc)
+     * for (i = 1; i &lt; split.length - 1; i++) e = CommonParser.getTrueElement(split[i], e)
+     * movieRule.baseUrl = getBaseUrl(base); movieRule.chapterUrl = base
+     * return CommonParser.getUrl(e, split[last], movieRule, base)
+     * </pre>
+     *
+     * <p>典型写法 {@code body&&#video_img&&src}（老版 5.x 规则沿用），最后一层还可能是
+     * {@code Text} / {@code Html} / {@code Attr…} / {@code xxx.js:表达式}，{@link CommonParser#getUrl}
+     * 已经照本体实现全了，这里不重复判一次。
+     */
+    private static String dynamicParse(String rule, String baseUrl, ArticleListRule ruleCtx) {
+        if (TextUtils.isEmpty(rule)) return "";
+        // 本体 LazyRuleParser.clearLazyTag：只摘 #noLoading#，其余标记交给 HttpParser 剥。
+        String pageUrl = baseUrl == null ? "" : baseUrl.replace("#noLoading#", "");
+        if (TextUtils.isEmpty(pageUrl)) {
+            HikerLog.e("lazyRule 动态解析没有 base 页面：%s", briefScript(rule));
+            return "";
+        }
+        long started = System.currentTimeMillis();
+        String html = fetchText(pageUrl, ruleCtx);
+        if (TextUtils.isEmpty(html)) {
+            HikerLog.e("lazyRule 动态解析取不到页面（耗时 %dms）：%s", System.currentTimeMillis() - started, briefScript(pageUrl));
+            return "";
+        }
+        try {
+            String realBase = HttpParser.getRealUrlFilterHeaders(pageUrl);
+            if (TextUtils.isEmpty(realBase)) realBase = pageUrl;
+            Document doc = Jsoup.parse(html);
+            String[] parts = rule.split("&&");
+            Element element = parts.length == 1 ? doc : CommonParser.getTrueElement(parts[0], doc);
+            for (int i = 1; i < parts.length - 1; i++) {
+                element = CommonParser.getTrueElement(parts[i], element);
+            }
+            MovieRule movieRule = new MovieRule();
+            movieRule.setBaseUrl(StringUtil.getBaseUrl(realBase));
+            movieRule.setChapterUrl(realBase);
+            String out = CommonParser.getUrl(element, parts[parts.length - 1], movieRule, realBase);
+            long cost = System.currentTimeMillis() - started;
+            if (TextUtils.isEmpty(out) || "null".equalsIgnoreCase(out)) {
+                HikerLog.e("lazyRule 动态解析没取到值（耗时 %dms，页面 %dB，规则 %s）",
+                        cost, html.length(), briefScript(rule));
+                return "";
+            }
+            HikerLog.d("lazyRule 动态解析 耗时 %dms 页面 %dB 规则 %s → %s",
+                    cost, html.length(), briefScript(rule), briefScript(out));
+            return out.trim();
+        } catch (Throwable e) {
+            // 规则本身写错（选择器断链、属性不存在）不能静默：这里是唯一能看清「动态解析为什么没出地址」的地方。
+            HikerLog.e("lazyRule 动态解析失败（耗时 %dms，规则 %s）：%s",
+                    System.currentTimeMillis() - started, briefScript(rule), describeError(e));
             return "";
         }
     }

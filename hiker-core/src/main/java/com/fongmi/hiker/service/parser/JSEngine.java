@@ -675,14 +675,14 @@ public class JSEngine {
             val = "";
         }
         if (!(res instanceof String)) {
-            return (String) val;
+            return varText(val);
         }
         String name = (String) res;
         if (varMap.containsKey(name)) {
             HikerLog.d("getVar: " + name + "===" + varMap.get(name));
             return varMap.get(name);
         }
-        return (String) val;
+        return varText(val);
     }
 
     private boolean isUndefined(Object input) {
@@ -700,10 +700,7 @@ public class JSEngine {
     public void putVar(@Parameter("o") Object o, @Parameter("o2") Object o2) {
         Object res = argsNativeObjectAdjust(o);
         Object oo2 = argsNativeObjectAdjust(o2);
-        if (oo2 != null && !isUndefined(oo2) && res instanceof String) {
-            if (!(oo2 instanceof String)) {
-                oo2 = JSON.toJSONString(oo2);
-            }
+        if (res instanceof String) {
             putVar2(res, oo2);
             return;
         }
@@ -803,14 +800,11 @@ public class JSEngine {
         if (!(oo1 instanceof String)) {
             return;
         }
-        if (!(oo2 instanceof String)) {
-            oo2 = JSON.toJSONString(oo2);
-        }
         String str = (String) oo1;
         if (StringUtil.isEmpty(str)) {
             return;
         }
-        String code = (String) oo2;
+        String code = varText(oo2);
         // 变量被谁改掉要留痕：规则脚本常拿 putMyVar 当页面状态（分类 id、页码），
         // 出问题时只看到「点了分类内容没变」，无法判断是自己点错了还是别处又把它写回去了。
         // 只在值真的变化时记一条，不刷屏。
@@ -1128,7 +1122,7 @@ public class JSEngine {
     }
 
     @JSAnnotation
-    public void confirm(@Parameter("ev") Object o) {
+    public void confirm(@Parameter("ev") Object o, @Parameter("ruleTitleKey") Object r) {
         Object obj = argsNativeObjectAdjust(o);
         HikerHost.UiBridge ui = HikerHost.ui();
         if (!(obj instanceof JSONObject)) {
@@ -1139,9 +1133,17 @@ public class JSEngine {
             HikerLog.w("confirm：宿主未接界面桥，已忽略");
             return;
         }
-        String payload = ((JSONObject) obj).toString();
-        HikerLog.d("confirm %s", preview(payload));
-        ui.confirm(payload);
+        // 确认框的两个回调是 js 字符串，点完必须带「这条规则」的上下文再跑一次
+        // （本体 ArticleListIsland.confirm 就是 evalJS(getMyRule(rule)+js)）。
+        // 不带规则上下文时 MY_TICKET 是空串、shim 又把 ruleTitleKey 强制成 MY_TICKET，
+        // 回调里的 setItem('up…','1') 就写不进这条规则的私有存储：对话框每次重绘都再弹一次。
+        // 规则名跟 payload 一起递给宿主，宿主点按钮时按它把上下文接回去。
+        JSONObject payload = (JSONObject) obj;
+        String ruleTitle = getRuleTitle(getString(r));
+        if (StringUtil.isNotEmpty(ruleTitle)) payload.put("_ruleTitle", ruleTitle);
+        String text = payload.toString();
+        HikerLog.d("confirm %s", preview(text));
+        ui.confirm(text);
     }
 
     public List<String> getMethodList() {
@@ -1757,8 +1759,11 @@ public class JSEngine {
 
     /**
      * 照搬 hiker 的 require 语义：hiker://page/xx 取当前规则 pages 里 path 相同的那条 JS，
-     * 其它 hiker://files / assets / 本地文件取文件内容，http 地址直接抓取源码，
-     * 最后都用 JS 的 eval（由注解注入 evalKey）执行，返回值就是 eval 的完成值（规则常写成 $.exports = xxx）。
+     * 其它 hiker://files / assets / 本地文件取文件内容，http 地址直接抓取源码。
+     *
+     * <p>取到代码之后按本体的模块语义执行（{@link #loadModule}：函数作用域 + 同一次脚本内缓存 +
+     * {@code $.exports} 借出归还），不是把模块体直接 eval 进当前作用域 —— 后者会让模块顶层的
+     * {@code const} 声明在同一个作用域里出现两次，第二次 require 直接抛「重新声明了常量」。
      */
     @JSAnnotation(returnType = ReturnType.OBJECT)
     public Object require(@Parameter("c") Object c, @Parameter("options") Object options,
@@ -1768,6 +1773,9 @@ public class JSEngine {
         if (StringUtil.isEmpty(url)) throw new Exception("require 地址为空");
         String code;
         boolean pageRequire = url.startsWith("hiker://page/") || url.indexOf("://") < 0;
+        // 本体的缓存键是 require.resolve 之后的绝对地址：裸名一律解析成 hiker://page/名字，
+        // 所以 $.require('hxc') 与 $.require('hiker://page/hxc') 是同一个模块、同一份缓存。
+        String moduleId = url.indexOf("://") < 0 ? "hiker://page/" + url : url;
         if (url.startsWith("hiker://page/")) {
             // 页面不存在时本体并不抛给脚本：fetchByHiker 里 catch 住 ParseException 之后 return ""，
             // 脚本拿到的是空串（falsy），自己按「没有这页」处理。这里必须一样——抛出会让脚本
@@ -1795,23 +1803,57 @@ public class JSEngine {
             return "";
         }
         if (code.startsWith("js:")) code = code.substring(3);
-        // 手册「$工具」：页面可以用 $.exports 导出模块，$.require 拿到的就是它；
-        // 没导出时仍然返回 eval 完成值（老规则的写法）。
-        Object result = evalWithEvalFunction(obj, code);
-        Object exports = evalWithEvalFunction(obj,
-                "(function(){ try { return ($ && $.exports && Object.keys($.exports).length > 0) ? $.exports : null; } catch (e) { return null; } })()");
-        // 页面脚本靠 $.exports 导出模块，规则再用 $.require(...).成员(...) 点它。导出成空、
-        // 或根本没走 $.exports（只留下 eval 完成值）时，点成员会抛错，而规则普遍用
-        // try{…}catch(e){} 吞掉，界面上只表现为「轮播/组件降级」。留一条键名日志，
-        // 才能一眼看出缺哪个成员，而不是靠猜。
-        if (url.startsWith("hiker://page/")) {
-            Object keys = evalWithEvalFunction(obj,
-                    "(function(){ try { return ($ && $.exports) ? Object.keys($.exports).join(',') : ''; } catch (e) { return ''; } })()");
-            HikerLog.d("require exports url=%s keys=%s exports=%s", url,
-                    keys == null ? "" : String.valueOf(keys),
-                    exports == null ? "none" : exports.getClass().getSimpleName());
+        return loadModule(obj, moduleId, code);
+    }
+
+    /**
+     * 本体 Hikerurl.js 里 {@code $require} 的模块语义（{@code Module.prototype.load}）。
+     *
+     * <p>它用 {@code new Function("module","exports","__filename", script)} 把模块体装进函数里执行，
+     * 所以模块顶层写的 {@code const xxx = {…}} 只是这个函数的局部绑定，重复 require 也不会
+     * 「重新声明了常量」；而我们以前是拿 JS 的 {@code eval} 直接在当前脚本作用域里跑模块体，
+     * 同一段脚本里第二次 {@code $.require('hxc')}（规则大量写成
+     * {@code eval($.require('hxc').rely($.require('hxc').aes))}）就会把 {@code const hxc}
+     * 在同一作用域里声明两遍 —— 报错行正是模块第一行，规则解析失败只剩一个红框。
+     *
+     * <p>同时照搬 {@code Module._cache}：同一次脚本执行里同一个 id 只跑一次模块体，导出同一份对象
+     * （本体 {@code require.resolve} 把裸名解析成 {@code hiker://page/名字}，那一份地址就是缓存键）。
+     * 缓存挂在脚本作用域上，脚本换个 scope（宿主每次 runScript/evalJS 都是新 scope）就是新的一份，
+     * 与本体「缓存活在今回这个 JS 作用域里」一致。
+     *
+     * <p>导出规则也照本体：执行前把 {@code $.exports} 指向本模块的 exports，执行后若模块写了
+     * {@code $.exports} 就认它，然后把 {@code $.exports} 还回去（不能把调用方的 {@code $.exports} 冲掉）。
+     * 老规则没写 {@code $.exports} 时，退回取函数完成值——比本体宽松一点，不改变已有规则的用法。
+     */
+    private Object loadModule(Object evalObj, String id, String code) throws Exception {
+        String wrapper = "(function(){"
+                + "var __key=" + JSON.toJSONString(id == null ? "" : id) + ";"
+                + "var __cache=(typeof _hikerModules==='undefined')?(_hikerModules={}):_hikerModules;"
+                + "if(Object.prototype.hasOwnProperty.call(__cache,__key))return __cache[__key];"
+                + "var __m={exports:{}};"
+                + "var __ref=$.exports;"
+                + "var __own=__m.exports;"
+                + "$.exports=__own;"
+                + "var __ret;"
+                + "try{"
+                + "var __fn=new Function('module','exports','__filename'," + JSON.toJSONString(code) + ");"
+                + "__ret=__fn.call(__own,__m,__own,__key);"
+                + "if($.exports!==__own&&__m.exports===__own)__m.exports=$.exports;"
+                + "}finally{$.exports=__ref;}"
+                + "var __out=__m.exports;"
+                + "if(__out===__own&&__ret!==undefined&&__ret!==null)__out=__ret;"
+                + "__cache[__key]=__out;"
+                + "return __out;"
+                + "})()";
+        try {
+            Object out = evalWithEvalFunction(evalObj, wrapper);
+            HikerLog.d("require 模块载入 url=%s 类型=%s", id,
+                    out == null ? "none" : out.getClass().getSimpleName());
+            return out;
+        } catch (Exception e) {
+            HikerLog.w("require 模块执行失败 url=%s err=%s", id, describeError(e));
+            throw e;
         }
-        return exports != null ? exports : result;
     }
 
     /** 在 JS 的 eval 上执行代码（拿完成值，不落全局作用域）。 */
@@ -2075,6 +2117,30 @@ public class JSEngine {
             return (String) res;
         }
         return null;
+    }
+
+    /**
+     * 8.83 {@code plugin.js} 的 {@code toJsonStr(obj)}：JS 值 → 文本的唯一口径。
+     *
+     * <p>本体的 {@code putVar/putMyVar/setItem/setPublicItem} 都在 plugin.js 里被这层包过：
+     * <pre>
+     * function toJsonStr(obj){ if (obj == null) { obj = ''; }
+     *   if ($.type(obj) !== "string") { obj = JSON.stringify(obj); } return obj; }
+     * </pre>
+     * 宿主没有注入 plugin.js（规则调用的名字在宿主侧同名直连原生），所以这层语义必须在这里实现，
+     * 否则走的是原生那条路：{@code JSON.toJSONString(Double 0.0)} → {@code "0.0"}。
+     * 后果已经现过形：规则 {@code putMyVar("线路", 0)} 存成 {@code "0.0"}，紧接的
+     * {@code lists[getMyVar("线路")]} 取到 undefined，再 {@code .map} 就报
+     * 「无法调用 undefined 的方法 map」，整段选集渲染直接死掉（日志里 {@code putVar change … 0.0}）。
+     *
+     * <p>口径：{@code null/undefined → ""}；字符串原样；其余按 JS {@code JSON.stringify} 写
+     * （整数值不带 {@code .0}，对象/数组按 JSON）。
+     */
+    private String varText(Object value) {
+        Object raw = argsNativeObjectAdjust(value);
+        if (raw == null || Undefined.isUndefined(raw)) return "";
+        if (raw instanceof String) return (String) raw;
+        return HttpHelper.jsonText(raw);
     }
 
     private String tryGetString(Object input) throws Exception {
@@ -3384,7 +3450,7 @@ public class JSEngine {
     @JSAnnotation
     public void setItem(@Parameter("key") Object k1, @Parameter("v") Object v, @Parameter("ruleTitleKey") Object rule) throws Exception {
         String key = tryGetString(k1);
-        String value = tryGetString(v);
+        String value = varText(v);
         String r = getRuleTitle(getString(rule));
         setItemNow(key, value, r);
     }
@@ -3946,7 +4012,7 @@ public class JSEngine {
     public void setPublicItem(@Parameter("key") Object k, @Parameter("value") Object v) {
         String key = getString(k);
         if (StringUtil.isEmpty(key)) return;
-        String value = getString(v);
+        String value = varText(v);
         synchronized (PUBLIC_ITEM_LOCK) {
             JSONObject table = readPublicItemTable();
             table.put(key, value == null ? "" : value);
@@ -3957,7 +4023,7 @@ public class JSEngine {
     @JSAnnotation(returnType = ReturnType.STRING)
     public String getPublicItem(@Parameter("key") Object k, @Parameter("def") Object def) {
         String key = getString(k);
-        String fallback = getString(def);
+        String fallback = varText(def);
         if (StringUtil.isEmpty(key)) return fallback == null ? "" : fallback;
         synchronized (PUBLIC_ITEM_LOCK) {
             String value = readPublicItemTable().getString(key);
@@ -4615,8 +4681,46 @@ public class JSEngine {
      * 手册：确认框/选择框里的回调代码「无法直接引用当前 js 内的变量和方法」，要用新作用域跑；
      * 跑出来的字符串通常是 hiker 动作链接（如 toast://），交给宿主执行。
      */
-    public void runCallbackJs(String code, Object input) {
+    /**
+     * 带规则上下文执行回调 js：确认框/下拉选择的 confirm、cancel、js 都是规则给的片段，
+     * 点完要按「这条规则」跑（本体 ArticleListIsland.confirm 是 {@code evalJS(getMyRule(rule)+js)}）。
+     *
+     * <p>关键是 MY_TICKET：shim 把 {@code @Parameter("ruleTitleKey")} 一律强制成 MY_TICKET，
+     * 回调里 {@code setItem('up'+version,'1')} 的规则键就是它。没有上下文时这个键是空串，
+     * setItem/setItemNow 直接返回、什么都没写，于是「确定」按了等于没按，对话框每次重绘再弹。
+     */
+    public void runCallbackJsForRule(String code, String ruleTitle) {
         if (StringUtil.isEmpty(code)) return;
+        ArticleListRule rule = null;
+        HikerHost.RuleBridge bridge = HikerHost.rules();
+        if (bridge != null && StringUtil.isNotEmpty(ruleTitle)) {
+            String json = bridge.jsonByTitle(ruleTitle);
+            if (StringUtil.isNotEmpty(json)) {
+                try {
+                    rule = JSON.parseObject(json, ArticleListRule.class);
+                } catch (Throwable e) {
+                    HikerLog.w("回调 js 解析规则失败 title=%s err=%s", ruleTitle, e.getMessage());
+                }
+            }
+        }
+        if (rule == null) {
+            HikerLog.w("回调 js 没有规则上下文，按无规则执行 title=%s", ruleTitle);
+            runCallbackJs(code, null);
+            return;
+        }
+        String result;
+        try {
+            result = evalJS(code, "", true, rule);
+        } catch (Throwable e) {
+            HikerLog.w("回调 js 执行失败 title=%s err=%s", ruleTitle, describeError(e));
+            return;
+        }
+        HikerLog.d("回调 js 完成 title=%s ret=%s", ruleTitle, preview(result));
+        if (StringUtil.isEmpty(result) || "undefined".equals(result)) return;
+        runAction(result);
+    }
+
+    public void runCallbackJs(String code, Object input) {
         String js = input == null ? code : "var input = " + JSON.toJSONString(input) + ";\n" + code;
         String result;
         try {

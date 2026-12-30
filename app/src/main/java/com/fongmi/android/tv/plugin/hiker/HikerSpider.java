@@ -4490,67 +4490,55 @@ public class HikerSpider extends Spider {
         // 海报一条都点不开。tab 行一律按导航处理：进筛选条，不出海报。
         List<ArticleList> tabRow = tabChipRow(pickClassRow(items));
         int skipped = 0;
-        for (ArticleList item : items) {
+        for (int index = 0; index < items.size(); index++) {
+            ArticleList item = items.get(index);
             if (item == null) continue;
-            if (inNavRow(navRows, item) || containsSame(tabRow, item)) {
-                skipped++;
-                continue;
-            }
             String col = item.getType() == null ? "" : item.getType();
             // 搜索卡（icon_1_search）也是导航：点它只弹输入框，不是影片。以前只靠标题字样认，
             // 标题是一个「？」或图标符时认不出来，就成了列表首张点不开的绿卡。
             // 地址也认一次：海阔的搜索入口协议是 hiker://search?rule=…&s=（日志实证）。
             String rawUrl = item.getUrl() == null ? "" : item.getUrl().trim();
+            // 每个跳过原因都留一条日志：整页被过滤成 0 条时，只有「保留 0 条」这一行是没法定位的
+            // （含羞草首页 42 条全没、真正该进列表的 movie_2 也被丢了，就是差这一行）。
+            String skip = null;
+            if (inNavRow(navRows, item)) skip = "导航 chip 行";
+            else if (containsSame(tabRow, item)) skip = "本页 tab 行";
             // 「你已经在当前页」的占位卡（地址是 toast://已在当前页）：它是当前子类，不是影片。
             // 音乐首页/分类页那张绿色「分类」卡就是它，留在列表里点它只会弹一句 toast。
-            if (rawUrl.contains("toast://")) {
-                skipped++;
-                continue;
-            }
-            if (rawUrl.startsWith("hiker://search")
-                    || (col.startsWith("icon") && col.contains("search"))) {
-                skipped++;
-                continue;
-            }
+            else if (rawUrl.contains("toast://")) skip = "toast 占位";
+            else if (rawUrl.startsWith("hiker://search")
+                    || (col.startsWith("icon") && col.contains("search"))) skip = "搜索入口";
             // flex_button 是海阔的按钮控件（UI.flex_button），本身没有封面：分类、线路、翻页都是它。
             // 不排掉，麦田影院首页那 7 个彩色分类按钮就会当海报进海报墙（截图里那排彩色方块）。
-            if ("scroll_button".equals(col) || "flex_button".equals(col)
+            else if ("scroll_button".equals(col) || "flex_button".equals(col)
                     || "input".equals(col) || "blank_block".equals(col)
                     || "line".equals(col) || col.startsWith("text_center_")
                     || col.startsWith("text_left_") || col.startsWith("text_right_")
                     // rich_text 是详情页的「剧情简介」富文本行：它把展开/收起做成标题里的 <a href='…@lazyRule=…'>，
                     // 列表层没有这种排版，剥标签只会把 href 里的脚本源码当文字露出来（截图那张整块 JS）。
-                    || "rich_text".equals(col)) {
-                skipped++;
-                continue;
-            }
-            if (isListNoiseItem(item.getTitle(), item.getUrl())) {
-                skipped++;
-                continue;
-            }
-            if (isSearchEntry(cleanTitle(item.getTitle()), col)) {
-                // 有的站把搜索框做成列表首位的「搜索」大卡片：它不是影片，点开只是弹输入框。
-                skipped++;
-                continue;
-            }
+                    || "rich_text".equals(col)) skip = "控件列 " + col;
+            else if (isListNoiseItem(item.getTitle(), item.getUrl())) skip = "非内容地址";
+            // 有的站把搜索框做成列表首位的「搜索」大卡片：它不是影片，点开只是弹输入框。
+            else if (isSearchEntry(cleanTitle(item.getTitle()), col)) skip = "搜索卡";
             // 纯文本行（text_1/text_icon…）本来就不是海报位：规则常用它做「分区标题」，
             // 形如 “电影·热门 ➜” 或 “▐ 必听推荐”，地址是 hiker://empty 或者只做一次 refreshPage。
             // 宿主列表没有文本行这种形态，硬塞进去就成了「把标签当视频」的大卡片，
             // 分区标题下面的正片反而被挤掉。判据是「文本行 + 没有封面 + 地址不是真内容」，
             // 阅读类靠 hiker://page/text 取正文的章节行有真地址，不会被误删。
-            if (col.startsWith("text") && TextUtils.isEmpty(item.getPic())) {
+            else if (col.startsWith("text") && TextUtils.isEmpty(item.getPic())) {
                 String textUrl = item.getUrl() == null ? "" : item.getUrl().trim();
                 if (TextUtils.isEmpty(textUrl) || "hiker://empty".equals(textUrl)
                         || (textUrl.contains("@lazyRule=") && textUrl.contains("refreshPage"))) {
-                    skipped++;
-                    continue;
+                    skip = "纯文本行";
                 }
             }
             // 图标型「大类切换」卡（聚合大全V2 的影视/音乐/听书/短剧/直播）：脚本只写一个模块变量再
             // refreshPage，语义是切整页模块 —— 它是导航，不是影片。留着就成了一张「分类名当海报」的大卡片。
-            if (isModuleSwitch(item)) {
+            if (skip == null && isModuleSwitch(item)) skip = "大类切换卡";
+            if (skip != null) {
                 skipped++;
-                SpiderDebug.log(TAG, "contents 略过大类切换卡 title=%s col=%s", chipName(item.getTitle()), col);
+                SpiderDebug.log(TAG, "contents 跳过 #%d col=%s 名=%s 原因=%s 地址=%s", index, col,
+                        chipName(item.getTitle()), skip, briefUrl(item.getUrl()));
                 continue;
             }
             // 横幅/轮播在规则里通常是一整行的单图卡（col_type=pic_1 / pic_1_card / pic_1_full / pic_1_center，

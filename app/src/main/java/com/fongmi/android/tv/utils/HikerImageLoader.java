@@ -29,7 +29,7 @@ import okhttp3.Response;
  * 缓存/解码/线程仍交给 Glide。脚本执行失败时回落原始字节并记日志——宁可显示错图，
  * 也不能把整条列表的图片位变成空白而无从排查。
  */
-public final class HikerImageLoader implements ModelLoader<HikerImageModel, InputStream> {
+public final class HikerImageLoader implements ModelLoader<HikerImageModel, HikerImageBytes> {
 
     private static final String TAG = "hiker";
     private static final long TIMEOUT_SEC = 30;
@@ -43,8 +43,8 @@ public final class HikerImageLoader implements ModelLoader<HikerImageModel, Inpu
 
     @Nullable
     @Override
-    public LoadData<InputStream> buildLoadData(@NonNull HikerImageModel model, int width, int height,
-                                               @NonNull com.bumptech.glide.load.Options options) {
+    public LoadData<HikerImageBytes> buildLoadData(@NonNull HikerImageModel model, int width, int height,
+                                                  @NonNull com.bumptech.glide.load.Options options) {
         return new LoadData<>(new CacheKey(model.toString()), new Fetcher(model));
     }
 
@@ -78,7 +78,7 @@ public final class HikerImageLoader implements ModelLoader<HikerImageModel, Inpu
         return !model.getUrl().isEmpty();
     }
 
-    private static final class Fetcher implements DataFetcher<InputStream> {
+    private static final class Fetcher implements DataFetcher<HikerImageBytes> {
 
         private final HikerImageModel model;
 
@@ -87,7 +87,7 @@ public final class HikerImageLoader implements ModelLoader<HikerImageModel, Inpu
         }
 
         @Override
-        public void loadData(@NonNull Priority priority, @NonNull DataCallback<? super InputStream> callback) {
+        public void loadData(@NonNull Priority priority, @NonNull DataCallback<? super HikerImageBytes> callback) {
             long start = System.currentTimeMillis();
             SpiderDebug.log(TAG, "图片取证 开始 url=%s 头=%s js=%d", HikerImageLoader.clip(model.getUrl()),
                     model.getHeaders().keySet(), model.getJs() == null ? 0 : model.getJs().length());
@@ -117,7 +117,9 @@ public final class HikerImageLoader implements ModelLoader<HikerImageModel, Inpu
             // 密文长度和明文长度分开记：只记密文长度时，「解密成功但解出来是空流」看不出来
             SpiderDebug.log(TAG, "hiker 图片 url=%s 密文=%dB 明文=%dB 头=%s js=%d cost=%dms", HikerImageLoader.clip(model.getUrl()),
                     raw.length, result.length, magic(result), model.getJs().length(), System.currentTimeMillis() - start);
-            callback.onDataReady(new ByteArrayInputStream(result));
+            // 交出去的是「解完密的字节」这种专用数据类型，解码交给 HikerImageBitmapDecoder，
+            // 不再让 Glide 的通用 InputStream/ByteBuffer 解码链（ImageDecoder、VideoDecoder/MMR）参与。
+            callback.onDataReady(new HikerImageBytes(result, magic(result), raw.length));
         }
 
         private static byte[] readAll(InputStream stream, byte[] fallback) {
@@ -134,12 +136,7 @@ public final class HikerImageLoader implements ModelLoader<HikerImageModel, Inpu
         }
 
         private static String magic(byte[] bytes) {
-            if (bytes == null || bytes.length < 4) return "empty";
-            String hex = String.format("%02x%02x%02x%02x", bytes[0], bytes[1], bytes[2], bytes[3]);
-            if (hex.startsWith("ffd8ff")) return "jpeg " + hex;
-            if (hex.startsWith("89504e47")) return "png " + hex;
-            if (hex.startsWith("47494638")) return "gif " + hex;
-            return "unknown " + hex;
+            return HikerImageBytes.magicOf(bytes);
         }
 
         private byte[] download() {
@@ -183,8 +180,8 @@ public final class HikerImageLoader implements ModelLoader<HikerImageModel, Inpu
 
         @NonNull
         @Override
-        public Class<InputStream> getDataClass() {
-            return InputStream.class;
+        public Class<HikerImageBytes> getDataClass() {
+            return HikerImageBytes.class;
         }
 
         @NonNull
@@ -200,10 +197,10 @@ public final class HikerImageLoader implements ModelLoader<HikerImageModel, Inpu
         return url.length() > 120 ? url.substring(0, 120) + "…" : url;
     }
 
-    public static final class Factory implements ModelLoaderFactory<HikerImageModel, InputStream> {
+    public static final class Factory implements ModelLoaderFactory<HikerImageModel, HikerImageBytes> {
         @NonNull
         @Override
-        public ModelLoader<HikerImageModel, InputStream> build(@NonNull MultiModelLoaderFactory multiFactory) {
+        public ModelLoader<HikerImageModel, HikerImageBytes> build(@NonNull MultiModelLoaderFactory multiFactory) {
             return new HikerImageLoader();
         }
 

@@ -63,6 +63,9 @@ public final class HikerUi implements HikerHost.UiBridge {
         String content = stringOf(object, "content");
         String confirmJs = stringOf(object, "confirm");
         String cancelJs = stringOf(object, "cancel");
+        // 回调 js 自带的那份规则名（引擎按 MY_TICKET 填进去的）：按钮点完必须带它跑，
+        // 否则回调里的 setItem 拿不到规则、写不进私有存储，对话框会一直再弹。
+        String ruleTitle = stringOf(object, "_ruleTitle");
         App.post(() -> {
             Activity activity = activity();
             if (activity == null || activity.isFinishing()) {
@@ -72,8 +75,8 @@ public final class HikerUi implements HikerHost.UiBridge {
             new WebHtvAlertDialogBuilder(activity)
                     .setTitle(TextUtils.isEmpty(title) ? "提示" : title)
                     .setMessage(content)
-                    .setPositiveButton(android.R.string.ok, (d, w) -> run(confirmJs))
-                    .setNegativeButton(android.R.string.cancel, (d, w) -> run(cancelJs))
+                    .setPositiveButton(android.R.string.ok, (d, w) -> run(confirmJs, ruleTitle))
+                    .setNegativeButton(android.R.string.cancel, (d, w) -> run(cancelJs, ruleTitle))
                     .show();
         });
     }
@@ -238,6 +241,15 @@ public final class HikerUi implements HikerHost.UiBridge {
     private void run(String js) {
         if (TextUtils.isEmpty(js)) return;
         JSEngine.getInstance().runCallbackJs(js, null);
+    }
+
+    private void run(String js, String ruleTitle) {
+        if (TextUtils.isEmpty(js)) return;
+        if (TextUtils.isEmpty(ruleTitle)) {
+            JSEngine.getInstance().runCallbackJs(js, null);
+            return;
+        }
+        JSEngine.getInstance().runCallbackJsForRule(js, ruleTitle);
     }
 
     private static JsonObject parse(String json) {

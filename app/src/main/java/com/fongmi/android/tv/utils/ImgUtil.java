@@ -29,16 +29,35 @@ import com.fongmi.hiker.engine.HikerImageHeaders;
 import com.github.catvod.utils.Json;
 import com.google.common.net.HttpHeaders;
 
-import java.util.Collections;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import jahirfiquitiva.libs.textdrawable.TextDrawable;
 
 public class ImgUtil {
 
-    private static final Set<String> failed = Collections.synchronizedSet(new HashSet<>());
+    /**
+     * 图片地址的「失败冷却」，不是永久拉黑。
+     *
+     * <p>原来是一张进程内的永久失败表：某地址失败一次，本进程里所有卡片都只剩标题首字，
+     * 要重启才恢复。可很多失败是瞬时的（并发解码、图床抖动、首屏抢带宽），把它当永久结论
+     * 就等于把「这次没加载出来」升级成「这张图坏了」——探色那种一小半封面空着、越看越空的主因之一。
+     *
+     * <p>现在的口径：失败后该地址冷却一段时间不再请求，冷却到期自动重新参与加载；
+     * 连续失败按 60s→2min→4min→8min→10min 递增加倍，成功后清零。
+     */
+    private static final class Cooldown {
+        int fails;
+        long until;
+    }
+
+    private static final Map<String, Cooldown> cooldowns = new ConcurrentHashMap<>();
+    private static final long COOLDOWN_BASE_MS = 60_000L;
+    private static final long COOLDOWN_MAX_MS = 10 * 60_000L;
 
     public static void logo(ImageView view) {
         logo(view, VodConfig.get().getConfig().getLogo());
@@ -124,15 +143,15 @@ public class ImgUtil {
         String fallback = TextUtils.equals(url, fallbackUrl) ? "" : fallbackUrl;
         if (!vod) view.setVisibility(TextUtils.isEmpty(url) && TextUtils.isEmpty(fallback) ? View.GONE : View.VISIBLE);
         logHikerCard(text, url, fallback, view, vod, width, height);
-        if (TextUtils.isEmpty(url) || failed.contains(url)) {
-            if (isHikerImageUrl(url)) logHikerSkip(url, TextUtils.isEmpty(url) ? "地址为空" : "已在本次进程失败表");
-            if (!TextUtils.isEmpty(fallback) && !failed.contains(fallback)) load(text, fallback, view, vod, width, height);
+        if (TextUtils.isEmpty(url) || isFailed(url)) {
+            if (isHikerImageUrl(url)) logHikerSkip(url, TextUtils.isEmpty(url) ? "地址为空" : "失败冷却中 剩余" + cooldownLeft(url) + "s");
+            if (!TextUtils.isEmpty(fallback) && !isFailed(fallback)) load(text, fallback, view, vod, width, height);
             else showTextDrawable(text, view);
         } else try {
             Object model = getUrl(url);
             logHikerTask("发起", url, model, null);
             RequestBuilder<Drawable> builder = Glide.with(view).load(model);
-            if (!TextUtils.isEmpty(fallback) && !failed.contains(fallback)) {
+            if (!TextUtils.isEmpty(fallback) && !isFailed(fallback)) {
                 builder.listener(getFallbackListener(text, url, fallback, view, vod, width, height));
             } else {
                 builder.listener(getListener(text, url, view, vod));
@@ -147,9 +166,37 @@ public class ImgUtil {
         }
     }
 
-    /** 当前进程内已经加载失败、历史卡片实际退化为标题首字的图片地址。 */
+    /** 当前是否处于失败冷却期（历史代码里叫「已失败表」）。冷却到期即视为可重试。 */
     public static boolean isFailed(@Nullable String url) {
-        return !TextUtils.isEmpty(url) && failed.contains(url);
+        if (TextUtils.isEmpty(url)) return false;
+        Cooldown cooldown = cooldowns.get(url);
+        if (cooldown == null) return false;
+        if (android.os.SystemClock.elapsedRealtime() >= cooldown.until) {
+            cooldowns.remove(url);
+            return false;
+        }
+        return true;
+    }
+
+    /** 记一次失败并开始（或延长）冷却；连续失败按倍数递增，上限 10 分钟。 */
+    private static void markFailed(String url) {
+        if (TextUtils.isEmpty(url)) return;
+        Cooldown cooldown = cooldowns.computeIfAbsent(url, key -> new Cooldown());
+        synchronized (cooldown) {
+            cooldown.fails++;
+            int shift = Math.min(cooldown.fails - 1, 4);
+            long window = Math.min(COOLDOWN_BASE_MS << shift, COOLDOWN_MAX_MS);
+            cooldown.until = android.os.SystemClock.elapsedRealtime() + window;
+        }
+    }
+
+    /** 冷却剩余秒数，成功或未冷却时返回 0。只给日志用。 */
+    private static long cooldownLeft(String url) {
+        if (TextUtils.isEmpty(url)) return 0;
+        Cooldown cooldown = cooldowns.get(url);
+        if (cooldown == null) return 0;
+        long left = cooldown.until - android.os.SystemClock.elapsedRealtime();
+        return left > 0 ? (left + 999) / 1000 : 0;
     }
 
     public static Object getUrl(String url) {
@@ -236,18 +283,19 @@ public class ImgUtil {
         return new RequestListener<>() {
             @Override
             public boolean onLoadFailed(@Nullable GlideException e, Object model, @NonNull Target<Drawable> target, boolean isFirstResource) {
-                failed.add(url);
+                markFailed(url);
                 logHikerTask("失败", url, model, e);
                 TmdbProxy.RouteSelector.failure(TmdbProxy.RouteSelector.Kind.IMAGE, TmdbProxy.routeForImageUrl(url));
                 String autoFallback = TmdbProxy.nextAutoImageUrl(url);
-                if (!TextUtils.isEmpty(autoFallback) && !failed.contains(autoFallback)) load(text, autoFallback, view, vod, width, height);
-                else if (!TextUtils.isEmpty(fallback) && !failed.contains(fallback)) load(text, fallback, view, vod, width, height);
+                if (!TextUtils.isEmpty(autoFallback) && !isFailed(autoFallback)) load(text, autoFallback, view, vod, width, height);
+                else if (!TextUtils.isEmpty(fallback) && !isFailed(fallback)) load(text, fallback, view, vod, width, height);
                 else showTextDrawable(text, view, false);
                 return true;
             }
 
             @Override
             public boolean onResourceReady(Drawable resource, Object model, Target<Drawable> target, DataSource dataSource, boolean isFirstResource) {
+                cooldowns.remove(url);
                 logHikerReady(url, model, dataSource, resource);
                 TmdbProxy.RouteSelector.success(TmdbProxy.RouteSelector.Kind.IMAGE, TmdbProxy.routeForImageUrl(url), 0);
                 return false;
@@ -259,11 +307,11 @@ public class ImgUtil {
         return new RequestListener<>() {
             @Override
             public boolean onLoadFailed(@Nullable GlideException e, Object model, @NonNull Target<Drawable> target, boolean isFirstResource) {
-                failed.add(url);
+                markFailed(url);
                 logHikerTask("失败", url, model, e);
                 TmdbProxy.RouteSelector.failure(TmdbProxy.RouteSelector.Kind.IMAGE, TmdbProxy.routeForImageUrl(url));
                 String autoFallback = TmdbProxy.nextAutoImageUrl(url);
-                if (!TextUtils.isEmpty(autoFallback) && !failed.contains(autoFallback)) {
+                if (!TextUtils.isEmpty(autoFallback) && !isFailed(autoFallback)) {
                     load(text, autoFallback, view, vod, 0, 0);
                 } else {
                     showTextDrawable(text, view, false);
@@ -273,6 +321,7 @@ public class ImgUtil {
 
             @Override
             public boolean onResourceReady(Drawable resource, Object model, Target<Drawable> target, DataSource dataSource, boolean isFirstResource) {
+                cooldowns.remove(url);
                 logHikerReady(url, model, dataSource, resource);
                 TmdbProxy.RouteSelector.success(TmdbProxy.RouteSelector.Kind.IMAGE, TmdbProxy.routeForImageUrl(url), 0);
                 return false;
@@ -299,9 +348,10 @@ public class ImgUtil {
     /** 卡片这一侧拿到的是什么：空地址、已失败、走的哪条分支——先证明「请求到底有没有发起」。 */
     private static void logHikerCard(String text, String url, String fallback, ImageView view, boolean vod, int width, int height) {
         if (!isHikerImageUrl(url) && !isHikerImageUrl(fallback)) return;
-        com.github.catvod.crawler.SpiderDebug.log("hiker", "图片落图 卡片取值 名=%s url=%s fallback=%s vod=%s 尺寸=%dx%d 已失败表=%s view=%dx%d",
+        com.github.catvod.crawler.SpiderDebug.log("hiker", "图片落图 卡片取值 名=%s url=%s fallback=%s vod=%s 尺寸=%dx%d 冷却=%s view=%dx%d",
                 clip(text), clipImageUrl(url), isHikerImageUrl(fallback) ? clipImageUrl(fallback) : "-",
-                String.valueOf(vod), width, height, String.valueOf(failed.contains(url)),
+                String.valueOf(vod), width, height,
+                isFailed(url) ? ("冷却" + cooldownLeft(url) + "s") : "-",
                 view.getWidth(), view.getHeight());
     }
 
@@ -341,7 +391,13 @@ public class ImgUtil {
         };
     }
 
-    /** GlideException 的日志只留前 3 层因果，够指认「为什么解不出来」。 */
+    /**
+     * GlideException 的日志：除了外层因果链，还要打「每条 root cause 的类名 + 关键栈帧」。
+     *
+     * <p>只打 message 不够：{@code setDataSource failed: status = 0x80000000} 这种文本
+     * ImageDecoder 与 MediaMetadataRetriever（Glide 的 VideoDecoder）都可能抛，只看文本
+     * 定不了是哪条解码分支挂的。带上栈帧，一次日志就能指认。
+     */
     private static String describe(@Nullable GlideException e) {
         if (e == null) return "";
         StringBuilder detail = new StringBuilder();
@@ -351,7 +407,50 @@ public class ImgUtil {
                     .append(cause.getClass().getSimpleName()).append(':').append(cause.getMessage());
             cause = cause.getCause();
         }
+        List<Throwable> roots;
+        try {
+            roots = e.getRootCauses();
+        } catch (Throwable ignored) {
+            return detail.toString();
+        }
+        if (roots == null || roots.isEmpty()) return detail.toString();
+        detail.append(" roots=").append(roots.size());
+        Set<String> seen = new HashSet<>();
+        int shown = 0;
+        for (Throwable root : roots) {
+            if (root == null) continue;
+            String frames = keyFrames(root);
+            if (!seen.add(root.getClass().getName() + '|' + frames)) continue;
+            detail.append(" [").append(++shown).append("] ")
+                    .append(root.getClass().getSimpleName()).append(':').append(clip(root.getMessage(), 60))
+                    .append(" @").append(frames);
+            if (shown >= 4) break;
+        }
         return detail.toString();
+    }
+
+    /** 只留能指认组件的栈帧：跳过 Glide 自身、反射与线程框架。 */
+    private static String keyFrames(Throwable throwable) {
+        StackTraceElement[] trace = throwable.getStackTrace();
+        if (trace == null || trace.length == 0) return "无栈";
+        List<String> keep = new ArrayList<>();
+        for (StackTraceElement frame : trace) {
+            String owner = frame.getClassName();
+            if (owner.startsWith("com.bumptech.glide") || owner.startsWith("java.lang.reflect.")
+                    || owner.startsWith("android.os.") || owner.startsWith("android.app.")
+                    || owner.startsWith("okhttp3.") || owner.startsWith("com.android.internal")) continue;
+            int line = frame.getLineNumber();
+            keep.add(line > 0 ? owner + '.' + frame.getMethodName() + ':' + line : owner + '.' + frame.getMethodName());
+            if (keep.size() >= 5) break;
+        }
+        return keep.isEmpty() ? "无关键帧" : String.join(" <- ", keep);
+    }
+
+    /** 日志用的定长裁剪（换行拍平），与单参数的 {@link #clip(String)} 并存。 */
+    private static String clip(@Nullable String text, int limit) {
+        if (text == null) return "null";
+        String value = text.replace('\n', ' ');
+        return value.length() > limit ? value.substring(0, limit) + "…" : value;
     }
 
     private static boolean isHikerImageUrl(String url) {
