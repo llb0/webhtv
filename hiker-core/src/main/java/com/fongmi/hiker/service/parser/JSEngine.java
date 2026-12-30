@@ -1856,7 +1856,13 @@ public class JSEngine {
                 + "if($.exports!==__own&&__m.exports===__own)__m.exports=$.exports;"
                 + "}finally{$.exports=__ref;}"
                 + "var __out=__m.exports;"
-                + "if(__out===__own&&__ret!==undefined&&__ret!==null)__out=__ret;"
+                // 「完成值就是返回值」只在模块**一个导出都没写**时成立：模块若写了
+                //  {@code $.exports.X = ...}（探色、含羞草这类都这么写），最后一条语句是个赋值表达式，
+                //  它的完成值就是被赋的那个值（一个函数/数组）。以前不看导出就把它顶掉，
+                //  {@code $.require("Cate")} 拿到的是函数本身，规则接着写的是 {@code .Cate(...)}，
+                //  于是整页脚本在那一行抛 TypeError（日志：在对象 function Cate(list, n, d, col) 中找不到函数 Cate），
+                //  首页直接 0 条 → 所有分类无数据、海阔视图「规则脚本没有给出页面内容」。
+                + "if(__out===__own&&!Object.keys(__own).length&&__ret!==undefined&&__ret!==null)__out=__ret;"
                 + "__cache[__key]=__out;"
                 + "return __out;"
                 + "})()";

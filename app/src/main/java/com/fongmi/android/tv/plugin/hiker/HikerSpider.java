@@ -3242,6 +3242,26 @@ public class HikerSpider extends Spider {
                             url.length());
                 }
             }
+            // 手册「从二级页面跳转多图模式」：pics://图1&&图2&&…，海阔自己识别成多图/漫画模式，下拉走下一集。
+            // 必须在下面「按 $ 拆播放列表」之前处理：图片地址后面挂着 @js= 解密脚本，脚本里有 $ 也有换行，
+            // PlayListParser 会把整串当成「集名$地址」从第一个 $ 切开、再按行只取第一行 —— 一批图只剩一张、
+            // 脚本也被截在第一个换行上（日志实证：picked=pics://…00001.webp@js=$.hiker…，count=1，
+            // 紧接着「在函数体后面缺少 }」）。这条通道交付的是 Result.content 一组图，不是播放地址。
+            if (url.toLowerCase().startsWith("pics://")) {
+                JSONArray pics = picsOf(url);
+                if (pics.length() > 0) {
+                    JSONObject root = new JSONObject();
+                    root.put("parse", 0);
+                    root.put("url", "");
+                    root.put("content", pics);
+                    root.put("header", playHeader());
+                    SpiderDebug.log(TAG, "player pics 多图模式 count=%d first=%s", pics.length(),
+                            String.valueOf(pics.optString(0)));
+                    return root.toString();
+                }
+                SpiderDebug.log(TAG, "player pics 地址里没有可用图片：%s", url);
+                return "";
+            }
             // 海阔末层也可能是一整段播放列表文本（剧集名$地址 / 多行 / $$$ 线路 / {"names":[],"urls":[]}）。
             // 这种先按 hiker 的 getPosUrl 取第一条线路的第一集，绝不能把整段当成一个地址丢给播放器。
             String playDataRaw = "";
@@ -3264,24 +3284,6 @@ public class HikerSpider extends Spider {
             boolean taggedDirect = url.contains("#isVideo=true#");
             url = stripMarks(url);
             if (url.startsWith("x5Play://")) url = HikerPlay.stripPlayScheme(url);
-            // 手册「从二级页面跳转多图模式」：pics://图1&&图2&&…，海阔自己识别成多图/漫画模式，下拉走下一集。
-            // webhtv 对应的通道是 Result.content：一串整页图片交给看图链路，不能当成一条视频地址去嗅探
-            // （m3u8 嗅探对一张 jpg 只会超时，最后报「媒体解析失败」）。
-            if (url.toLowerCase().startsWith("pics://")) {
-                JSONArray pics = picsOf(url);
-                if (pics.length() > 0) {
-                    JSONObject root = new JSONObject();
-                    root.put("parse", 0);
-                    root.put("url", "");
-                    root.put("content", pics);
-                    root.put("header", playHeader());
-                    SpiderDebug.log(TAG, "player pics 多图模式 count=%d first=%s", pics.length(),
-                            String.valueOf(pics.optString(0)));
-                    return root.toString();
-                }
-                SpiderDebug.log(TAG, "player pics 地址里没有可用图片：%s", url);
-                return "";
-            }
             // 手册「自动提取视频（视频提取）」：video://https://xxx.html 表示「直接进播放器并对这个网页
             // 做嗅探」，和悬浮嗅探同原理。规则常把它当解析失败时的兜底按钮（麦田：🕸 网页嗅探播放 =
             // video:// + 播放页地址）。宿主以前把 video://… 当普通地址，isHttpUrl 判否直接返回空，
@@ -5243,8 +5245,9 @@ public class HikerSpider extends Spider {
                 continue;
             }
             // 连续的一段 chip 里可能并着两层：规则常把「站点」和「类型」挨着 push 出来，中间没有分隔块。
-            // 「一层」的边界是**点它去哪一份页面**（{@code base@rule=}/{@code base@lazyRule=} 的 base）：
-            // 基址一换就是另一层了。以前整段一起比基址，两行一并就「基址不一致」整段作废，
+            // 「一层」的边界是**点它去哪一份页面**（{@code base@rule=}/{@code base@lazyRule=} 的 base，
+            // 且 base 必须真的是份页面/链接，见 {@link #chipLayerKey}）：基址一换就是另一层了。
+            // 以前整段一起比基址，两行一并就「基址不一致」整段作废，
             // 站点行和类型行一起掉出筛选条（只剩被 pickClassRow 认成分类栏的那一行）。
             List<ArticleList> seg = new ArrayList<>();
             String base = null;
@@ -5486,6 +5489,10 @@ public class HikerSpider extends Spider {
     private static final java.util.regex.Pattern CHIP_VAR = java.util.regex.Pattern.compile(
             "(?:putMyVar\\(\\s*|\\()['\"]([A-Za-z0-9_$]+)['\"]\\s*,");
 
+    /** 同一件事的宽口径版本：键允许任意非引号字符（规则常写中文键），只用来给筛选组取名。 */
+    private static final java.util.regex.Pattern CHIP_VAR_ANY = java.util.regex.Pattern.compile(
+            "(?:putMyVar\\(\\s*|\\()['\"]([^'\"\\s]{1,24})['\"]\\s*,");
+
     /** 「站点/平台」这一层的筛选组名（通用词，不是站点名）。 */
     private static final String SITE_LAYER_GROUP = "站点";
 
@@ -5508,7 +5515,24 @@ public class HikerSpider extends Spider {
     private static String chipLayerKey(ArticleList item) {
         if (item == null) return "";
         String url = item.getUrl() == null ? "" : item.getUrl().trim();
-        return chipBaseOf(url) + "|" + chipColFamily(item.getType());
+        String base = chipBaseOf(url);
+        // 层边界只认「一份页面」：@lazyRule 前面那截是链接（有 scheme，或以 / 开头的站内路径），
+        // 才说明「点它去哪一份页面」。不是链接时它是脚本的入参取值本身
+        // （规则写 $(id).lazyRule((n,title,id)=>{…}, '首页视频', '国产', '4')，基址就是 "4"），
+        // 按取值比基址会把一整排枚举切成 N 个单项段；每段又因「单条不成行」被整段丢掉，
+        // 结果就是整排筛选在宿主里凭空消失（含羞草：5 个类型 + 4 个排序全没了）。
+        // 控件族仍然照切：规则把「站点」和「类型」两排挨着 push、基址都是 #noLoading# 时，
+        // 那两排的分别只剩 flex_button / scroll_button，不能并成一行。
+        String key = isLinkBase(base) ? base : "";
+        return key + "|" + chipColFamily(item.getType());
+    }
+
+    /** 基址是不是「一份页面/链接」。纯取值（"2"、"4"、空串）不算，不作层边界。 */
+    private static boolean isLinkBase(String base) {
+        if (TextUtils.isEmpty(base)) return false;
+        if (base.contains("://")) return true;
+        return base.startsWith("/") || base.startsWith("hiker:") || base.startsWith("file:")
+                || base.startsWith("absolute-path");
     }
 
     private static String chipColFamily(String colType) {
@@ -5824,6 +5848,29 @@ public class HikerSpider extends Spider {
         java.util.regex.Matcher m = CHIP_VAR.matcher(url);
         if (m.find()) return m.group(1);
         return null;
+    }
+
+    /**
+     * 无名 chip 行的组名：取这行每一项脚本里**都出现的同一个**「被写入的键」字面量。
+     *
+     * <p>与 {@link #chipVarKey} 的区别只在「认不认非 ASCII 的键」：那里限制成
+     * {@code [A-Za-z0-9_$]+}，因为它的结论要参与站点层/维度的角色判定，宁严勿宽；
+     * 这里只用来给筛选组起名字，规则常把键写成中文（{@code putMyVar("首页视频分类", v)}），
+     * 收紧就会退化成「分类/筛选2」这种没有信息量的名字。一处取不到、或者各项不一致，就返回空串让调用方兜底。
+     */
+    private static String uniformChipKeyAny(List<ArticleList> row) {
+        if (row == null || row.isEmpty()) return "";
+        String key = null;
+        for (ArticleList item : row) {
+            String url = item == null || item.getUrl() == null ? "" : item.getUrl().trim();
+            java.util.regex.Matcher m = CHIP_VAR_ANY.matcher(url);
+            if (!m.find()) return "";
+            String k = m.group(1);
+            if (TextUtils.isEmpty(k)) return "";
+            if (key == null) key = k;
+            else if (!key.equals(k)) return "";
+        }
+        return key == null ? "" : key;
     }
 
     /**
@@ -6281,10 +6328,43 @@ public class HikerSpider extends Spider {
         //    不挂成筛选，这一页的子类在宿主原生列表里就既没了入口、又被当海报（老问题）。
         //    已有同名组（② 的组名或 ③ 的「分类」）时不重复挂。
         if (!groups.containsKey("分类")) {
-            JSONArray chips = subChipValues(items, classRow);
-            if (chips.length() > 0 && !chipsCoveredByGroups(chips, groups)) {
-                groups.put("分类", chips);
-                SpiderDebug.log(TAG, "筛选 状态 chip 行 → 分类组 选项=%d（本页子类/榜单档位）", chips.length());
+            // 一页上可以有好几排这种无名行，动作都很简单：把**自己那一排**的变量写成新值再重算本页。
+            // 所以「哪一排」就是规则的维度身份，必须按行分开挂组：
+            // 合成一组，两个维度就挤在一排里，而且组名/取值全都混了（点类型值会把排序维度也覆盖掉）。
+            // 含羞草本地就是这样两排：首页视频（今日上新/国产/…）+ 首页视频分类（发布时间/点赞数量/…）。
+            List<List<ArticleList>> unnamedRows = new ArrayList<>();
+            List<JSONArray> unnamedChips = new ArrayList<>();
+            // 直接扫分段（不经过 addChipRow，避免同一条「跳过 chip 行」日志打两遍），
+            // 收的仍是「能进筛选条的那种行」，判据一个字不另写：IS 状态判断 + 不是站点层 + 不是分类栏。
+            for (List<ArticleList> row : chipSegments(items)) {
+                if (row == null || row.size() < 2) continue;
+                if (isSameRow(row, classRow)) continue;
+                if (isSiteLayerRow(row)) continue;
+                if (!isStateChipRow(row, classRow)) continue;
+                JSONArray chips = chipsGroupValues(row);
+                if (chips.length() == 0) continue;
+                unnamedRows.add(row);
+                unnamedChips.add(chips);
+            }
+            if (unnamedRows.size() > 1) {
+                int idx = 0;
+                for (int i = 0; i < unnamedRows.size(); i++) {
+                    JSONArray chips = unnamedChips.get(i);
+                    String key = uniformChipKeyAny(unnamedRows.get(i));
+                    String name = TextUtils.isEmpty(key) ? (idx == 0 ? "分类" : "筛选" + (idx + 1)) : key;
+                    // 组名是 map 的键：同名会互相覆盖，遇到重名加序号，保证每组各有一份。
+                    String head = name;
+                    for (int n = 2; groups.containsKey(name); n++) name = head + n;
+                    groups.put(name, chips);
+                    SpiderDebug.log(TAG, "筛选 无名 chip 行按行挂组 组名=%s 选项=%d", name, chips.length());
+                    idx++;
+                }
+            } else {
+                JSONArray chips = subChipValues(items, classRow);
+                if (chips.length() > 0 && !chipsCoveredByGroups(chips, groups)) {
+                    groups.put("分类", chips);
+                    SpiderDebug.log(TAG, "筛选 状态 chip 行 → 分类组 选项=%d（本页子类/榜单档位）", chips.length());
+                }
             }
         }
         // 顶部分类栏那一排就是「这一页的大类」。任何一组的选项全都落在它里面，就是它的另一份拷贝：
@@ -6838,9 +6918,16 @@ public class HikerSpider extends Spider {
         int at = url.indexOf("@lazyRule=");
         if (at < 0) return;
         String base = url.substring(0, at);
-        String js = url.substring(at + "@lazyRule=".length());
-        if (js.startsWith(".js:")) js = js.substring(4);
-        else if (js.startsWith("js:")) js = js.substring(3);
+        String js = url.substring(at + "@lazyRule=".length()).trim();
+        // 前缀一个字都不能剥：HikerEngine.lazyRule 就是靠它区分「脚本」和「动态解析」
+        // （.js:/js: 走引擎，其余走「取 base 页面再按选择器走」）。
+        // 以前这里先剥掉再交下去，引擎看到的是 "((n,title,id)=>{…})('c1','专题','2')"，
+        // 就按动态解析去抓 base="2" 这个地址 —— fetchText url=2 必然失败，
+        // 脚本一次都没跑过（日志里没有 putVar change），点击只完成了一次空转：
+        // 规则的 putMyVar('c1',…) 没写进去，本页重算读到的还是默认值，
+        // 表现就是「所有大类点进去内容都一样」。
+        // 写成 .js: 的统一归一成 js:（与详情条目自带 @rule 的处理同一口径）。
+        if (js.startsWith(".js:")) js = "js:" + js.substring(4);
         // 必须带上规则上下文：脚本里的 putMyVar 要写进「这条规则」的变量域，
         // 否则后续按规则重算页面时读不到它写的分类/线路状态（点了没反应）。
         String ret = com.fongmi.hiker.engine.HikerEngine.lazyRule(js, base, rule);

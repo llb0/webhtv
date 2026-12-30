@@ -155,6 +155,12 @@ public class WebReaderActivity extends AppCompatActivity {
 
     /** 带 Referer 的图片地址表：token → {url, referer}，只在本 Activity 存活期间有效。 */
     private final java.util.concurrent.ConcurrentHashMap<String, String[]> picTokens = new java.util.concurrent.ConcurrentHashMap<>();
+    /**
+     * 图片 token 的插入顺序。连续无缝翻章时页面里旧章的图还挂在 DOM 上（只解可视区，没滚到的还没取），
+     * 所以不能在换章时整表清掉——清了旧图就 404。改成按上限淘汰最老的，长时间读也不会无限涨。
+     */
+    private final java.util.ArrayDeque<String> picTokenOrder = new java.util.ArrayDeque<>();
+    private static final int MAX_PIC_TOKENS = 800;
     private final java.util.concurrent.atomic.AtomicLong picTokenSeq = new java.util.concurrent.atomic.AtomicLong();
     private final int picNonce = new java.util.Random().nextInt();
 
@@ -780,6 +786,13 @@ public class WebReaderActivity extends AppCompatActivity {
             try { headersJson = new JSONObject(headers).toString(); } catch (Throwable ignore) {}
         }
         picTokens.put(token, new String[]{url, headersJson, js == null ? "" : js});
+        synchronized (picTokenOrder) {
+            picTokenOrder.addLast(token);
+            while (picTokenOrder.size() > MAX_PIC_TOKENS) {
+                String oldest = picTokenOrder.pollFirst();
+                if (oldest != null) picTokens.remove(oldest);
+            }
+        }
         return token;
     }
 
@@ -1958,8 +1971,8 @@ public class WebReaderActivity extends AppCompatActivity {
                     d.put("pdfFile", pdfFile);
                     d.put("images", new JSONArray());
                 } else {
-                    // 上一章的图片 token 不再需要，先清掉，避免长时间连续翻章无限积累
-                    picTokens.clear();
+                    // 不能在这里清 token：无缝追加时上一章的图还在页面上（只解可视区，
+                    // 没滚到的还没取），清掉会让它们变成 404。上限淘汰在 putPicToken 里做。
                     d.put("kind", 2);
                     d.put("images", parsePics(payload));
                     d.put("pdfFile", "");

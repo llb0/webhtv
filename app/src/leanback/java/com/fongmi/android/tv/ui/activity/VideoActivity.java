@@ -4791,10 +4791,24 @@ private boolean runtimeHasSourceBundle;
         searchAutoDanmaku(result, danmakuManager, beforeTrace);
     }
 
-    /** XBPQ 漫画内容：一串整页图片，按图集处理。 */
+    /** XBPQ 漫画内容：一串整页图片，按漫画阅读器（上下拼接长图）打开。 */
     private boolean applyXbpqComic(Result result) {
         List<String> images = com.fongmi.android.tv.utils.XbpqContentUtil.comicImages(result);
         if (images.isEmpty()) return false;
+        // 同手机端：图片数组是阅读内容，交给阅读器的漫画模式（按屏宽铺满、上下拼接连续滚动、
+        // 滚到底接下一话）。看图页一张一屏、小窗又把 @js= 解密脚本当 URL 请求，两头都不成立。
+        List<Episode> chapters = getFlag() == null ? new ArrayList<>() : new ArrayList<>(getFlag().getEpisodes());
+        int position = Math.max(getSelectedEpisodePosition(chapters), 0);
+        if (NovelRouter.handleResult(this, getHistoryKey(), getKey(), getFlag() == null ? "" : getFlag().getFlag(),
+                mHistory == null ? "" : mHistory.getVodName(), mHistory == null ? "" : mHistory.getVodPic(),
+                chapters, position, result)) {
+            mPlaybackRequestActive = false;
+            mPlaybackPlayerStarted = false;
+            hideProgress();
+            stopPlayback();
+            SpiderDebug.log("picture", "xbpq comic 交漫画阅读器 count=%d chapter=%d", images.size(), position + 1);
+            return true;
+        }
         List<Episode> items = new ArrayList<>();
         for (int i = 0; i < images.size(); i++) items.add(Episode.create(String.format(Locale.ROOT, "图%d", i + 1), images.get(i)));
         mPictureEpisodes = items;

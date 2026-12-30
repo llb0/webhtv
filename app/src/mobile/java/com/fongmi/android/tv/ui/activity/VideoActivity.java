@@ -4838,10 +4838,28 @@ private void setupSeekPreview() {
         searchAutoDanmaku(result, danmakuManager, beforeTrace);
     }
 
-    /** XBPQ 漫画内容：内容本身就是一串整页图片，按图集处理（第 1 张起，可全屏翻页）。 */
+    /** XBPQ 漫画内容：内容本身就是一串整页图片，按漫画阅读器（上下拼接长图）打开。 */
     private boolean applyXbpqComic(Result result) {
         List<String> images = com.fongmi.android.tv.utils.XbpqContentUtil.comicImages(result);
         if (images.isEmpty()) return false;
+        // 图片数组是阅读内容（海阔 type=cartoon / XBPQ 漫画）：直接进阅读器的漫画模式。
+        // 阅读器里所有页按屏宽铺满、上下首尾相接排成一列连续滚动，滚到底再下滑就是下一话。
+        // 以前走「小窗预览 + 横向翻页看图」那一套，两个硬伤都在这条路上：
+        // 看图页是一张一屏（漫画单张常是一整条长图，被切成一屏一张就没法连着看）；
+        // 小窗又把 «地址 + @js= 解密脚本» 整串当 URL 去请求，站点必回 404（表现为「这张图没加载出来」）。
+        List<Episode> chapters = getCurrentEpisodeItems();
+        int position = Math.max(getSelectedEpisodePosition(chapters), 0);
+        if (NovelRouter.handleResult(this, getHistoryKey(), getKey(), getFlag() == null ? "" : getFlag().getFlag(),
+                mHistory == null ? "" : mHistory.getVodName(), mHistory == null ? "" : mHistory.getVodPic(),
+                chapters, position, result)) {
+            if (mViewModel != null) mViewModel.cancelPlayerContent();
+            invalidatePlayerContent();
+            mBinding.swipeLayout.setRefreshing(false);
+            stopPlayback();
+            SpiderDebug.log("picture", "xbpq comic 交漫画阅读器 count=%d chapter=%d", images.size(), position + 1);
+            return true;
+        }
+        // 阅读器不肯接（例如它刚从这一页关掉、正在压制重复拉起）：退回图集小窗，至少能看到第一张。
         List<Episode> items = new ArrayList<>();
         for (int i = 0; i < images.size(); i++) items.add(Episode.create(String.format(Locale.ROOT, "图%d", i + 1), images.get(i)));
         mPictureEpisodes = items;
