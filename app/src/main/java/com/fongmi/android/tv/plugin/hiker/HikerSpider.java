@@ -377,6 +377,8 @@ public class HikerSpider extends Spider {
                 SpiderDebug.log(TAG, "homeContent abort reason=no-rule id=%s", siteId);
                 return "";
             }
+            // 先清掉上一次请求留下的「规则声明」，免得把上一页的分类/筛选带进来。
+            com.fongmi.hiker.engine.HikerEngine.takeDeclaredHome();
             // 手册「JS 预处理」：首页解析前先跑 preRule（规则通常用它取 cookie）
             HikerEngine.preRule(rule);
             JSONArray classes;
@@ -402,19 +404,47 @@ public class HikerSpider extends Spider {
                 List<ArticleList> contents = contents(items);
                 // 子类 chips 行的真实地址顺手记进 CATE_URL_CACHE（选中项地址被置空时补地址要用），
                 // 大类模式下它虽然只当筛选，这份缓存同样成立。所以这一步要在大类判断之前跑。
+                // 规则返回体里自己声明的 class/filters（海阔手册的分类结果对象）。
+                // 本体就是按这份出顶部标签与筛选条；宿主以前只取 data、把这两个键丢了再靠 chip 行倒推，
+                // 倒推出来的跟规则写好的那份必然对不上（每个分类的筛选项是规则按分类写死的）。
+                // 有声明就先用声明，没有才回退到下面的倒推——这是兜底，不是主路径。
+                JSONObject declaredHome = com.fongmi.hiker.engine.HikerEngine.takeDeclaredHome();
+                // 声明里的 type_id 是规则自己的地址；点它要走「动态分类」重放，所以建一份
+                // 「规则 type_id → 宿主 type_id」的映射，声明的 filters 键要跟着换。
+                java.util.Map<String, String> declaredIdMap = new java.util.HashMap<>();
+                JSONArray declaredClasses = declaredClasses(declaredHome, declaredIdMap);
+                JSONObject declaredFilters = declaredFilters(declaredHome, declaredIdMap);
+                if (declaredClasses.length() > 0 || declaredFilters.length() > 0) {
+                    SpiderDebug.log(TAG, "首页规则声明了分类/筛选 classes=%d filters=%d",
+                            declaredClasses.length(), declaredFilters.length());
+                }
                 JSONArray cateClasses = cateClasses(items);
                 // 有图标大类卡时：大类行是分类栏（整页模块切换＝站点级），本页的子类 chips 行是它的筛选条。
                 JSONArray moduleClasses = moduleClasses(items);
                 if (moduleClasses.length() > 0) {
                     classes = moduleClasses;
                     filters = moduleFilters(items);
+                    if (!hasFilterGroups(filters) && hasFilterGroups(declaredFilters)) {
+                        filters = new JSONObject(declaredFilters.toString());
+                        SpiderDebug.log(TAG, "module-classes 本页没算出筛选，用规则声明的那份 filters=%d", filters.length());
+                    }
                     mergeCachedFilters(filters);
                     list = toVodList(rule, contents, true);
                     SpiderDebug.log(TAG, "homeContent id=%s url=%s mode=module-classes classes=%d filters=%d items=%d cost=%dms",
                             siteId, url, classes.length(), filters.length(), list.length(), System.currentTimeMillis() - start);
-                } else if (cateClasses.length() > 0) {
-                    classes = cateClasses;
-                    filters = dynFilters(items, cateClasses);
+                } else if (cateClasses.length() > 0 || declaredClasses.length() > 0) {
+                    // 规则自己声明了分类就先用它：type_name 是规则定的，type_id 是规则自己的地址，
+                    // 点了按动态分类重放（与本体的「换分类重算本页」同一条路）。声明在、就用声明，
+                    // 倒推只在规则没给 class 时兜底。
+                    if (declaredClasses.length() > 0) {
+                        classes = declaredClasses;
+                        filters = new JSONObject(declaredFilters.toString());
+                        SpiderDebug.log(TAG, "dyn-classes 用规则声明的分类 classes=%d filters=%d",
+                                classes.length(), filters.length());
+                    } else {
+                        classes = cateClasses;
+                        filters = dynFilters(items, cateClasses);
+                    }
                     // 分类页里算出来的筛选（dynContent 落进缓存）也并进来：
                     // 海阔的筛选行只在分类页渲染时 push，首页这一层本来就没有，
                     // 不合并的话「电影/剧集」进去永远是空筛选条。
@@ -4991,6 +5021,109 @@ public class HikerSpider extends Spider {
         return null;
     }
 
+    /**
+     * 规则返回体里声明的 {@code class}（海阔分类结果对象）→ 宿主分类栏。
+     *
+     * <p>{@code type_id} 是规则自己的东西：可能是页面地址，也可能是 {@code @lazyRule=} 脚本。
+     * 宿主点分类要走「动态分类重放」（{@link #dynContent}），所以不是宿主编码的一律包成 {@link #CATE_ID}，
+     * 并把「规则 type_id → 宿主 type_id」记进 {@code idMap}——声明的 {@code filters} 是按规则 type_id 做键的。
+     */
+    private JSONArray declaredClasses(JSONObject declared, java.util.Map<String, String> idMap) {
+        JSONArray out = new JSONArray();
+        JSONArray list = declared == null ? null : declared.optJSONArray("class");
+        if (list == null) return out;
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject item = list.optJSONObject(i);
+            if (item == null) continue;
+            String name = cleanTitle(item.optString("type_name"));
+            if (TextUtils.isEmpty(name)) name = cleanTitle(item.optString("name"));
+            String raw = item.optString("type_id");
+            if (TextUtils.isEmpty(raw)) raw = item.optString("url");
+            if (TextUtils.isEmpty(name) || TextUtils.isEmpty(raw)) continue;
+            String tid;
+            if (raw.startsWith(CATE_ID) || raw.startsWith(DIR_ID) || raw.startsWith(VOD_ID) || raw.startsWith(TEXT_ID)) {
+                tid = raw;
+            } else {
+                tid = CATE_ID + encode("", name, raw, null, null, null);
+            }
+            idMap.put(raw, tid);
+            JSONObject c = new JSONObject();
+            c.put("type_id", tid);
+            c.put("type_name", name);
+            out.put(c);
+        }
+        return out;
+    }
+
+    /**
+     * 规则返回体里声明的 {@code filters}（海阔分类结果对象）→ 宿主筛选条。
+     *
+     * <p>格式与宿主自己造的一致：{@code {宿主type_id: [{key,name,value:[{n,v,sel}]}]}}。
+     * 键按 {@code idMap} 换成宿主 type_id；名字统一过 {@link #cleanTitle}（规则可能带 ●/✓ 这类状态标记），
+     * {@code v} 原样保留——那是规则写的点击地址/脚本，宿主点它按动态分类重放。
+     * 什么都不改写法，不改规则给的选项与顺序。
+     */
+    private JSONObject declaredFilters(JSONObject declared, java.util.Map<String, String> idMap) {
+        JSONObject out = new JSONObject();
+        JSONObject src = declared == null ? null : declared.optJSONObject("filters");
+        if (src == null) return out;
+        java.util.Iterator<String> keys = src.keySet().iterator();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            JSONArray groups = src.optJSONArray(key);
+            if (groups == null || groups.length() == 0) continue;
+            String mapped = idMap.get(key);
+            if (TextUtils.isEmpty(mapped)) {
+                // 声明里的分类和筛选是两份，键必须完全一致才对得上；对不上就按原键保留并留证据，
+                // 免得「筛选条空着」又要靠猜是映射丢了还是规则本来没给。
+                SpiderDebug.log(TAG, "声明筛选的键没对上任何分类，按原键保留 key=%s", briefUrl(key));
+            }
+            String tid = TextUtils.isEmpty(mapped) ? key : mapped;
+            JSONArray cleanGroups = new JSONArray();
+            for (int i = 0; i < groups.length(); i++) {
+                JSONObject group = groups.optJSONObject(i);
+                if (group == null) continue;
+                JSONArray values = group.optJSONArray("value");
+                if (values == null || values.length() == 0) continue;
+                JSONArray cleanValues = new JSONArray();
+                for (int j = 0; j < values.length(); j++) {
+                    JSONObject value = values.optJSONObject(j);
+                    if (value == null) continue;
+                    String n = cleanTitle(value.optString("n"));
+                    if (TextUtils.isEmpty(n)) n = cleanTitle(value.optString("name"));
+                    if (TextUtils.isEmpty(n)) continue;
+                    JSONObject chip = new JSONObject();
+                    chip.put("n", n);
+                    chip.put("v", value.optString("v"));
+                    if (value.containsKey("sel")) chip.put("sel", value.optBoolean("sel"));
+                    cleanValues.put(chip);
+                }
+                if (cleanValues.length() == 0) continue;
+                JSONObject cleanGroup = new JSONObject();
+                String groupName = cleanTitle(group.optString("name"));
+                if (TextUtils.isEmpty(groupName)) groupName = cleanTitle(group.optString("key"));
+                cleanGroup.put("name", groupName);
+                cleanGroup.put("key", group.optString("key"));
+                cleanGroup.put("value", cleanValues);
+                cleanGroups.put(cleanGroup);
+            }
+            if (cleanGroups.length() == 0) continue;
+            out.put(tid, cleanGroups);
+        }
+        return out;
+    }
+
+    /** filters 里有没有真组（{@code {tid: [组…]}} 这种形态）。 */
+    private static boolean hasFilterGroups(JSONObject filters) {
+        if (filters == null || filters.length() == 0) return false;
+        java.util.Iterator<String> keys = filters.keySet().iterator();
+        while (keys.hasNext()) {
+            JSONArray groups = filters.optJSONArray(keys.next());
+            if (groups != null && groups.length() > 0) return true;
+        }
+        return false;
+    }
+
     /** 大类模式首页的筛选：本页渲染的是哪一类，就只给那一类挂（脚本里的状态属于它自己）。 */
     private JSONObject moduleFilters(List<ArticleList> items) throws Exception {
         JSONObject root = new JSONObject();
@@ -7245,6 +7378,17 @@ public class HikerSpider extends Spider {
         // 接着被判「与上一页相同」到底，表现就是「翻不动」和「翻页内容重复」。
         // 海阔本体翻页同样不重放点击，只按当前状态把页面脚本再跑一遍。
         if (!homeClick && page <= 1) clickRule(clickUrl, rule);
+        // 宿主另外接进来的「声明分类」可能就是一个页面地址（规则没写 @lazyRule= 脚本）。
+        // 海阔本体对这种分类就是「换 MY_URL 重算本页」，而 clickRule 只认 @lazyRule=，
+        // 不走这一步的话点它等于没点，列表一条不变。判据只看「有地址、没点击脚本」，不猜类别。
+        boolean plainClassUrl = !homeClick
+                && !clickUrl.contains("@lazyRule=") && !clickUrl.contains("@rule=")
+                && (clickUrl.startsWith("http://") || clickUrl.startsWith("https://"));
+        if (plainClassUrl && page <= 1) {
+            rule.setUrl(clickUrl);
+            SpiderDebug.log(TAG, "dynContent 分类是纯地址，按本体语义换地址重算 name=%s url=%s",
+                    clickName, briefUrl(clickUrl));
+        }
         if (page > 1) SpiderDebug.log(TAG, "dynContent 翻页不重放分类点击 key=%s|%s page=%d", siteId, clickName, page);
         // 筛选的执行只有一份实现（applyDynChips），四类页面共用，别在这里再写一遍。
         // 第 2 页起仍要重放 @rule 那一类：它代表「选中项换过去的那份页面」，不重放就退回本分类地址，

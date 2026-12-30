@@ -1060,6 +1060,13 @@ public class JSEngine {
             return;
         }
         try {
+            // 手册：分类结果对象可以带 class / filters（本体首页就是按它们出顶部标签与筛选条的）。
+            // 以前这里只取 data，两个键被丢掉，宿主只能从 chip 行倒推，倒推结果和规则给的那份对不上。
+            // 把整份对象留给宿主：有声明就用，没有才回退到倒推。
+            JSONObject declared = (JSONObject) res;
+            if (declared.containsKey("class") || declared.containsKey("filters")) {
+                com.fongmi.hiker.engine.HikerEngine.setDeclaredHome(declared);
+            }
             JSONArray array = ((JSONObject) res).getJSONArray("data");
             if (array == null) array = new JSONArray();
             if (terminal) {
