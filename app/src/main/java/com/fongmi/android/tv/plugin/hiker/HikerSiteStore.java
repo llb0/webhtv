@@ -614,7 +614,13 @@ public final class HikerSiteStore {
         while (keys.hasNext()) {
             String key = keys.next();
             if (excludes.contains(key)) continue;
-            copy.put(key, json.opt(key));
+            try {
+                copy.put(key, json.opt(key));
+            } catch (Exception e) {
+                // org.json 的 put 声明了受检异常；这里键值都来自源对象，出错只可能是键非法，
+                // 记一条日志后跳过该字段，不让整份导出因为一个字段失败。
+                SpiderDebug.log(TAG, "shareJson 复制字段失败 key=%s msg=%s", key, e.getMessage());
+            }
         }
         return copy;
     }

@@ -76,17 +76,22 @@ public final class HikerEngine {
      * 于是「顶部标签」和「筛选条」永远不是规则给的那一份——规则已经把每个分类的筛选项写好了，
      * 倒推出来的自然对不上。这里把整份对象留一份，由宿主优先使用，规则没给时才回退到倒推。
      */
-    private static volatile com.alibaba.fastjson.JSONObject declaredHome;
+    private static volatile String declaredHomeJson;
 
     /** 记录本次首页规则声明了什么（{@code callBackHomePage} 里调用）。 */
     public static void setDeclaredHome(com.alibaba.fastjson.JSONObject value) {
-        declaredHome = value;
+        declaredHomeJson = value == null ? null : value.toJSONString();
     }
 
-    /** 取走并清空上一次记录，避免把上一页的分类/筛选带到下一次请求。 */
-    public static com.alibaba.fastjson.JSONObject takeDeclaredHome() {
-        com.alibaba.fastjson.JSONObject value = declaredHome;
-        declaredHome = null;
+    /**
+     * 取走并清空上一次记录，避免把上一页的分类/筛选带到下一次请求；没有声明返回 {@code null}。
+     *
+     * <p>交接给宿主的是一段 JSON 文本，不是解析后的对象：hiker-core 用 fastjson，宿主模块用
+     * {@code org.json}，两边对象不通用；同时也避免把跨模块的对象生命周期绑在核心引擎上。
+     */
+    public static String takeDeclaredHome() {
+        String value = declaredHomeJson;
+        declaredHomeJson = null;
         return value;
     }
 

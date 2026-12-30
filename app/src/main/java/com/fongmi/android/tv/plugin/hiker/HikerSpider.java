@@ -408,7 +408,7 @@ public class HikerSpider extends Spider {
                 // 本体就是按这份出顶部标签与筛选条；宿主以前只取 data、把这两个键丢了再靠 chip 行倒推，
                 // 倒推出来的跟规则写好的那份必然对不上（每个分类的筛选项是规则按分类写死的）。
                 // 有声明就先用声明，没有才回退到下面的倒推——这是兜底，不是主路径。
-                JSONObject declaredHome = com.fongmi.hiker.engine.HikerEngine.takeDeclaredHome();
+                JSONObject declaredHome = parseDeclaredHome(com.fongmi.hiker.engine.HikerEngine.takeDeclaredHome());
                 // 声明里的 type_id 是规则自己的地址；点它要走「动态分类」重放，所以建一份
                 // 「规则 type_id → 宿主 type_id」的映射，声明的 filters 键要跟着换。
                 java.util.Map<String, String> declaredIdMap = new java.util.HashMap<>();
@@ -5022,13 +5022,27 @@ public class HikerSpider extends Spider {
     }
 
     /**
+     * 规则声明（hiker-core 交接的是 JSON 文本）→ 宿主的 {@code org.json} 对象。
+     * 不是合法对象就当没有声明，让下面回退到倒推。
+     */
+    private static JSONObject parseDeclaredHome(String json) {
+        if (TextUtils.isEmpty(json)) return null;
+        try {
+            return new JSONObject(json);
+        } catch (Exception e) {
+            SpiderDebug.log(TAG, "首页规则声明解析失败 len=%d msg=%s", json.length(), e.getMessage());
+            return null;
+        }
+    }
+
+    /**
      * 规则返回体里声明的 {@code class}（海阔分类结果对象）→ 宿主分类栏。
      *
      * <p>{@code type_id} 是规则自己的东西：可能是页面地址，也可能是 {@code @lazyRule=} 脚本。
      * 宿主点分类要走「动态分类重放」（{@link #dynContent}），所以不是宿主编码的一律包成 {@link #CATE_ID}，
      * 并把「规则 type_id → 宿主 type_id」记进 {@code idMap}——声明的 {@code filters} 是按规则 type_id 做键的。
      */
-    private JSONArray declaredClasses(JSONObject declared, java.util.Map<String, String> idMap) {
+    private JSONArray declaredClasses(JSONObject declared, java.util.Map<String, String> idMap) throws Exception {
         JSONArray out = new JSONArray();
         JSONArray list = declared == null ? null : declared.optJSONArray("class");
         if (list == null) return out;
@@ -5063,11 +5077,11 @@ public class HikerSpider extends Spider {
      * {@code v} 原样保留——那是规则写的点击地址/脚本，宿主点它按动态分类重放。
      * 什么都不改写法，不改规则给的选项与顺序。
      */
-    private JSONObject declaredFilters(JSONObject declared, java.util.Map<String, String> idMap) {
+    private JSONObject declaredFilters(JSONObject declared, java.util.Map<String, String> idMap) throws Exception {
         JSONObject out = new JSONObject();
         JSONObject src = declared == null ? null : declared.optJSONObject("filters");
         if (src == null) return out;
-        java.util.Iterator<String> keys = src.keySet().iterator();
+        java.util.Iterator<String> keys = src.keys();
         while (keys.hasNext()) {
             String key = keys.next();
             JSONArray groups = src.optJSONArray(key);
@@ -5095,7 +5109,7 @@ public class HikerSpider extends Spider {
                     JSONObject chip = new JSONObject();
                     chip.put("n", n);
                     chip.put("v", value.optString("v"));
-                    if (value.containsKey("sel")) chip.put("sel", value.optBoolean("sel"));
+                    if (value.has("sel")) chip.put("sel", value.optBoolean("sel"));
                     cleanValues.put(chip);
                 }
                 if (cleanValues.length() == 0) continue;
@@ -5116,7 +5130,7 @@ public class HikerSpider extends Spider {
     /** filters 里有没有真组（{@code {tid: [组…]}} 这种形态）。 */
     private static boolean hasFilterGroups(JSONObject filters) {
         if (filters == null || filters.length() == 0) return false;
-        java.util.Iterator<String> keys = filters.keySet().iterator();
+        java.util.Iterator<String> keys = filters.keys();
         while (keys.hasNext()) {
             JSONArray groups = filters.optJSONArray(keys.next());
             if (groups != null && groups.length() > 0) return true;
