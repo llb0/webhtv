@@ -151,8 +151,30 @@ public class JSEngine {
                 // 手册 help_js.json 列出的域内对象：应用名、storage0（存 JSON）、window0（atob/btoa）、
                 // _base64（字节编解码）、config/initConfig（规则配置）、http（ajax 风格封装）。
                 "\n var MY_NAME = '海阔视界';" +
-                "\n var storage0 = { putMyVar: putMyVar, getMyVar: getMyVar, putVar: putVar, getVar: getVar," +
-                " setItem: setItem, getItem: getItem, setPublicItem: setPublicItem, getPublicItem: getPublicItem };" +
+                // 8.83 的 storage0 不是原生函数直连，而是 plugin.js 里的一层 JSON 包装（第 280-354 行）：
+                //   toJsonStr(v)：非字符串先 JSON.stringify 再交给 windows.*（存进去的永远是文本）
+                //   toJsonObj(a)：取回来的文本若以 {…} 或 […] 包裹就先 JSON.parse 还原成对象/数组
+                // 直连原生 getMyVar 会把存的 JSON 文本原样交回脚本：规则写
+                // storage0.putMyVar('lists', [[…]]) 之后再 storage0.getMyVar('lists')[页] 取到的是
+                // 字符串下标（"[")，再 .map 就报「无法调用 undefined 的方法 map」——BestJav 选集整页失败
+                // 就是这条。所以这一层必须按本体在 JS 侧补齐，读写口径与 8.83 一致。
+                "\n function __hkToJsonStr(v) { if (v == null) { v = ''; } if ($.type(v) !== 'string') { v = JSON.stringify(v); } return v; }" +
+                "\n function __hkToJsonObj(v) {" +
+                "\n   if (v == null || $.type(v) !== 'string' || v.length < 2) { return v; }" +
+                "\n   var a = v.charAt(0), b = v.charAt(v.length - 1);" +
+                "\n   if ((a === '{' && b === '}') || (a === '[' && b === ']')) { try { return JSON.parse(v); } catch (e) {} }" +
+                "\n   return v;" +
+                "\n }" +
+                "\n var storage0 = {" +
+                "\n   putMyVar: function (k, v) { putMyVar(k, __hkToJsonStr(v)); }," +
+                "\n   getMyVar: function (k, d) { return __hkToJsonObj(getMyVar(k, __hkToJsonStr(d))); }," +
+                "\n   putVar: function (k, v) { putVar(k, __hkToJsonStr(v)); }," +
+                "\n   getVar: function (k, d) { return __hkToJsonObj(getVar(k, __hkToJsonStr(d))); }," +
+                "\n   setItem: function (k, v) { setItem(k, __hkToJsonStr(v)); }," +
+                "\n   getItem: function (k, d) { return __hkToJsonObj(getItem(k, __hkToJsonStr(d))); }," +
+                "\n   setPublicItem: function (k, v) { setPublicItem(k, __hkToJsonStr(v)); }," +
+                "\n   getPublicItem: function (k, d) { return __hkToJsonObj(getPublicItem(k, __hkToJsonStr(d))); }" +
+                "\n };" +
                 "\n var window0 = { atob: atob, btoa: btoa };" +
                 // 8.83 的 plugin.js 把 console 直接映射到宿主 log；规则里 console.log 用得很多，
                 // 没有这个对象就是「找不到对象 console」，整页失败。
