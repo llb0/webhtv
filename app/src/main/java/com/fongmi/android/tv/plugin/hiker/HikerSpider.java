@@ -1335,7 +1335,7 @@ public class HikerSpider extends Spider {
         // 差别只在取流档位。它们必须留下来当 4 条线路，并且每条线路的剧集都裹上该档位的脚本，
         // 播放前先置档位再解析——否则「高品」只是换个名字，音质一个档都不会变。
         boolean qualityLine = isQualityGroup(chips);
-        PlayListParser.Line current = toLine(currentName, items, pageUrl, chips.hasSwitchers, true);
+        PlayListParser.Line current = toLine(currentName, items, pageUrl, chips.hasSwitchers, true, vodName);
         if (current != null) lines.add(current);
         List<ArticleList> switches = chips.clickable;
         if (switches.isEmpty()) return lines;
@@ -1377,7 +1377,7 @@ public class HikerSpider extends Spider {
                     continue;
                 }
                 List<ArticleList> lineItems = run(rule, pageUrl);
-                PlayListParser.Line line = toLine(name, lineItems, pageUrl, chips.hasSwitchers, true);
+                PlayListParser.Line line = toLine(name, lineItems, pageUrl, chips.hasSwitchers, true, vodName);
                 if (line == null) {
                     SpiderDebug.log(TAG, "detailLines 线路「%s」重跑后没有剧集，跳过", name);
                     // 站点被拦/风控时每条线路都会抓空。连续空说明不是这一条的问题，
@@ -1553,6 +1553,17 @@ public class HikerSpider extends Spider {
             String url = item.getUrl() == null ? "" : item.getUrl().trim();
             boolean clickable = url.contains("@lazyRule=");
             boolean selected = isChipSelected(item, trustBg);
+            if (clickable && isPlayCarrier(item)) {
+                // 这一页的播放主图本身带取流脚本，但它是「点它就播」的那张卡，不是换线路的 chip。
+                // 以前它会跟着进线路候选，Best 的 pic_1_full 就这么被当成一条线路。
+                continue;
+            }
+            if (clickable && (col.startsWith("text") || col.startsWith("movie_")
+                    || col.startsWith("banner"))) {
+                // 正文/作品卡/横幅上的动作（展开翻译、片商/演员/标签跳转、推荐卡）也不是线路 chip。
+                // 本体这些条目只是页面内容：线路只有 UI.chip 那一排，选集只有所点那张卡所在的一段同类条目。
+                continue;
+            }
             // 标记判定一律看剥掉 HTML、还没剥符号的原标题（chipName 会把标记去掉，之后就没得判了）。
             String raw = stripHtml(item.getTitle()).trim();
             String name = chipName(item.getTitle());
@@ -1621,7 +1632,7 @@ public class HikerSpider extends Spider {
                         one.candidates().size(), one.selected);
             }
         }
-        pickLineGroup(chips);
+        pickLineGroup(chips, hasPlayCarrier(items));
         // 把读到的控件结构整体记一条（按行记）：线路名/当前线路不对时，先看这里跟海阔页面上显示的差在哪。
         for (DetailGroup one : chips.groups) {
             StringBuilder line = new StringBuilder();
@@ -1656,7 +1667,7 @@ public class HikerSpider extends Spider {
      *
      * <p>退回时不能再把别的行并进来（那是上一版的错）：选集/排序行只改顺序，不能当线路枚举。
      */
-    private static void pickLineGroup(DetailChips chips) {
+    private static void pickLineGroup(DetailChips chips, boolean hasCarrier) {
         DetailGroup best = null;
         // ① 组名写着线路/源的，就是线路行。
         for (DetailGroup group : chips.groups) {
@@ -1676,6 +1687,11 @@ public class HikerSpider extends Spider {
             for (DetailGroup group : chips.groups) {
                 // 排序行（正序/倒序/最新）只改顺序，不产线路。
                 if (group.kind == GRP_SORT) continue;
+                // 这一页已经有播放主图、而这一组又是「点了不重绘本页」的普通 chip 时，它不是线路行：
+                // 详情页尾部的片商/演员/标签/推荐卡这类跳转都会落进这种组（Best 的「片商 : E-BODY」
+                // 就这样成了一条线路，点进去是另一张页面）。本体没有「线路」这个维度，这种卡片
+                // 也不换页内线路，所以只认带 refreshPage 的换线路行；页面没有播放主图时才走这个兜底。
+                if (hasCarrier && group.switchers.isEmpty()) continue;
                 int size = group.candidates().size() + (group.selected.isEmpty() ? 0 : 1);
                 if (size == 0) continue;
                 if (best == null || size > best.candidates().size() + (best.selected.isEmpty() ? 0 : 1)) best = group;
@@ -1738,6 +1754,29 @@ public class HikerSpider extends Spider {
     private static boolean isChipColType(String col) {
         if (TextUtils.isEmpty(col)) return false;
         return col.startsWith("scroll_button") || col.startsWith("flex_button") || col.startsWith("text");
+    }
+
+    /**
+     * 详情页的「播放主图」：{@code pic_*}（大图/海报）且地址上挂着取流脚本。
+     *
+     * <p>判据只认 pic_*：movie_* 是海报墙/列表的卡片类型，详情页尾部的相关推荐就是它
+     * （带 {@code #noHistory#@rule=}），当成播放主图会让选集塞进十几条别的片子。
+     */
+    static boolean isPlayCarrier(ArticleList item) {
+        if (item == null) return false;
+        String t = item.getType() == null ? "" : item.getType().trim();
+        String u = item.getUrl() == null ? "" : item.getUrl();
+        if (!t.startsWith("pic_")) return false;
+        return u.contains("@lazyRule=") || u.contains("@rule=");
+    }
+
+    /** 这一页有没有播放主图（详情页点它取流的那张卡）。 */
+    private static boolean hasPlayCarrier(List<ArticleList> items) {
+        if (items == null) return false;
+        for (ArticleList item : items) {
+            if (isPlayCarrier(item)) return true;
+        }
+        return false;
     }
 
     /**
@@ -1972,19 +2011,30 @@ public class HikerSpider extends Spider {
      */
     static PlayListParser.Line toLine(String lineName, List<ArticleList> items, String pageUrl,
                                        boolean toggleIsChrome, boolean preferCarriers) {
+        return toLine(lineName, items, pageUrl, toggleIsChrome, preferCarriers, null);
+    }
+
+    /**
+     * @param episodeFallback 选集条目没有标题时用的兜底名（详情页的主图条目通常不写 title，
+     *                        本体那边这一集的标题就是「资源名 + 空标题」，宿主用影片名补一位，
+     *                        否则选集里是一个没有文字的空白按钮）。
+     */
+    static PlayListParser.Line toLine(String lineName, List<ArticleList> items, String pageUrl,
+                                       boolean toggleIsChrome, boolean preferCarriers, String episodeFallback) {
         if (items == null || items.isEmpty()) return null;
-        // 详情页里「带脚本的封面/海报条目」（col_type pic_*/movie_*）就是这一部片的播放主图：
+        // 详情页里「带脚本的封面/海报条目」（col_type pic_*）就是这一部片的播放主图：
         // 本体点它取流，同一页的文本行、按钮行都是页面控件。既然主图在，选集就只保留主图，
         // 否则那些「点一下只是 updateItem 再返回 hiker://empty」的文本行会被当成第 1 集，
         // 播放地址解析出来是 hiker://empty（日志：player 取到的不是 http(s) 地址）。
+        //
+        // 只认 pic_*，不再认 movie_*：movie_* 是「列表/海报墙」的卡片类型，规则在详情页尾部
+        // 推相关推荐（Best 就是 movie_2 + #noHistory#@rule= 的推荐卡），把它们当播放主图会让
+        // 选集塞进十几条别的片（日志：13 条「播放主图」，其中 12 条是推荐）。本体
+        // ArticleListFragment.getChapters 也只在「点中的那一张卡」所在的那一段同类条目里选集，
+        // 推荐卡（带 @rule=）一律排除。
         List<ArticleList> carriers = new ArrayList<>();
         if (preferCarriers) for (ArticleList one : items) {
-            if (one == null) continue;
-            String t = one.getType() == null ? "" : one.getType().trim();
-            String u = one.getUrl() == null ? "" : one.getUrl();
-            if (!(t.startsWith("pic_") || t.startsWith("movie_"))) continue;
-            if (!u.contains("@lazyRule=") && !u.contains("@rule=")) continue;
-            carriers.add(one);
+            if (isPlayCarrier(one)) carriers.add(one);
         }
         List<ArticleList> source = carriers.isEmpty() ? items : carriers;
         if (!carriers.isEmpty() && carriers.size() != items.size()) {
@@ -2082,7 +2132,8 @@ public class HikerSpider extends Spider {
                 for (int pi = 0; pi < total; pi++) {
                     String seg = parts[pi].trim();
                     if (TextUtils.isEmpty(seg)) continue;
-                    String segName = total > 1 ? title + "-" + (pi + 1) : title;
+                    String segName = total > 1 ? episodeName(title, episodeFallback) + "-" + (pi + 1)
+                            : episodeName(title, episodeFallback);
                     episodes.add(PlayListParser.newEpisode(segName, seg));
                     kept++;
                 }
@@ -2091,7 +2142,7 @@ public class HikerSpider extends Spider {
                     continue;
                 }
             }
-            episodes.add(PlayListParser.newEpisode(title, itemUrl));
+            episodes.add(PlayListParser.newEpisode(episodeName(title, episodeFallback), itemUrl));
         }
         if (episodes.isEmpty()) {
             if (!toastEpisodes.isEmpty()) {
@@ -2108,6 +2159,12 @@ public class HikerSpider extends Spider {
                     lineName, skipped, otherWork, episodes.size());
         }
         return PlayListParser.newLine(TextUtils.isEmpty(lineName) ? DEFAULT_LINE : lineName, episodes);
+    }
+
+    /** 选集名：条目自带 title 优先，没有再落到兜底名（详情页主图条目一般没有 title）。 */
+    private static String episodeName(String title, String fallback) {
+        if (!TextUtils.isEmpty(title)) return title;
+        return TextUtils.isEmpty(fallback) ? "" : fallback;
     }
 
     private List<String> lineNames(List<PlayListParser.Line> lines) {
