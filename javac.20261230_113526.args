@@ -1,0 +1,9 @@
+-d
+/tmp/jc3
+-proc:none
+-nowarn
+-sourcepath
+app/src/main/java
+-cp
+/home/user/.local/android-sdk/platforms/android-37/android.jar
+app/src/main/java/com/fongmi/android/tv/plugin/hiker/HikerSpider.java

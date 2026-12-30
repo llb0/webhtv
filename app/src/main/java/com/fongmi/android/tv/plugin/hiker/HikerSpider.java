@@ -3944,6 +3944,16 @@ public class HikerSpider extends Spider {
         }
     }
 
+    /** 同一套计分，索引换成详情条目角色（两套角色各自一份 score 数组，互不干扰）。 */
+    private static void credit(int[] score, String[] basis, int[] top, DetailRole role, int points, String why) {
+        int i = role.ordinal();
+        score[i] += points;
+        if (points > top[i]) {
+            top[i] = points;
+            basis[i] = why;
+        }
+    }
+
     /**
      * 大类那一行也走评分：站点 100 > 分类 80 > 本页状态行 60，带选中项的各加 10。
      *
