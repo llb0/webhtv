@@ -49,15 +49,32 @@ public class ImgUtil {
      *
      * <p>现在的口径：失败后该地址冷却一段时间不再请求，冷却到期自动重新参与加载；
      * 连续失败按 60s→2min→4min→8min→10min 递增加倍，成功后清零。
+     *
+     * <p>冷却期间这张卡片不会被丢掉：记下「到期时间 + 该卡片这次要加载的地址」，到期后由
+     * {@link #scheduleRetry} 自动补一次。否则「限流」等于变相拉黑——卡片不重绘就永远空白，
+     * 这正是探色首屏一小半封面一直空着的原因。补图次数另有上限，避免对真失效地址无限重试。
+     *
+     * <p>同时把最近一次失败的三层根因存进来（{@code lastError}），冷却跳过日志直接把原因打出来。
+     * 诊断日志只保留最近十几秒，失败发生到用户抓日志之间往往就差了这点时间，原因一冲就没。
      */
     private static final class Cooldown {
         int fails;
         long until;
+        int autoRetries;
+        String lastError = "-";
     }
 
     private static final Map<String, Cooldown> cooldowns = new ConcurrentHashMap<>();
     private static final long COOLDOWN_BASE_MS = 60_000L;
     private static final long COOLDOWN_MAX_MS = 10 * 60_000L;
+    /** 同一地址在冷却到期后最多自动补图几次（成功即清零）。 */
+    private static final int AUTO_RETRY_LIMIT = 3;
+    private static final long AUTO_RETRY_MARGIN_MS = 300L;
+    /** 卡片当前绑定的地址：自动补图前确认这张卡片还是这张图，避免把旧图贴到复用的 view 上。 */
+    private static final Map<View, String> boundUrls = java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    /** 已排队的补图（view 标识 + 地址）：卡片反复重绘时不要重复排队，也不要把补图次数耗在重绘上。 */
+    private static final Set<String> pendingRetries = ConcurrentHashMap.newKeySet();
+    private static final android.os.Handler MAIN = new android.os.Handler(android.os.Looper.getMainLooper());
 
     public static void logo(ImageView view) {
         logo(view, VodConfig.get().getConfig().getLogo());
@@ -143,11 +160,15 @@ public class ImgUtil {
         String fallback = TextUtils.equals(url, fallbackUrl) ? "" : fallbackUrl;
         if (!vod) view.setVisibility(TextUtils.isEmpty(url) && TextUtils.isEmpty(fallback) ? View.GONE : View.VISIBLE);
         logHikerCard(text, url, fallback, view, vod, width, height);
-        if (TextUtils.isEmpty(url) || isFailed(url)) {
-            if (isHikerImageUrl(url)) logHikerSkip(url, TextUtils.isEmpty(url) ? "地址为空" : "失败冷却中 剩余" + cooldownLeft(url) + "s");
+        boolean cooling = !TextUtils.isEmpty(url) && isFailed(url);
+        if (TextUtils.isEmpty(url) || cooling) {
+            if (isHikerImageUrl(url)) logHikerSkip(url, TextUtils.isEmpty(url) ? "地址为空" : "失败冷却中 剩余" + cooldownLeft(url) + "s 上次失败=" + lastError(url));
             if (!TextUtils.isEmpty(fallback) && !isFailed(fallback)) load(text, fallback, view, vod, width, height);
             else showTextDrawable(text, view);
+            // 冷却不等于放弃：把这张卡片记下来，冷却到期自动补一次（限流，不是拉黑）。
+            if (cooling) scheduleRetry(text, url, fallbackUrl, view, vod, width, height);
         } else try {
+            boundUrls.put(view, url);
             Object model = getUrl(url);
             logHikerTask("发起", url, model, null);
             RequestBuilder<Drawable> builder = Glide.with(view).load(model);
@@ -172,7 +193,9 @@ public class ImgUtil {
         Cooldown cooldown = cooldowns.get(url);
         if (cooldown == null) return false;
         if (android.os.SystemClock.elapsedRealtime() >= cooldown.until) {
-            cooldowns.remove(url);
+            // 到期就放行重试，但保留这条记录：补图次数要跨「到期—再失败」延续，否则每次到期
+            // 都把计数清零，失效地址会被 60s 无限次重试。次数用尽后才真正删掉记录。
+            if (cooldown.autoRetries >= AUTO_RETRY_LIMIT) cooldowns.remove(url);
             return false;
         }
         return true;
@@ -180,13 +203,67 @@ public class ImgUtil {
 
     /** 记一次失败并开始（或延长）冷却；连续失败按倍数递增，上限 10 分钟。 */
     private static void markFailed(String url) {
+        markFailed(url, "-");
+    }
+
+    /** 记一次失败：原因（一行摘要）一并存进冷却记录，供冷却跳过日志直接打出来。 */
+    private static void markFailed(String url, @Nullable String reason) {
         if (TextUtils.isEmpty(url)) return;
         Cooldown cooldown = cooldowns.computeIfAbsent(url, key -> new Cooldown());
         synchronized (cooldown) {
             cooldown.fails++;
+            cooldown.lastError = TextUtils.isEmpty(reason) ? "-" : reason;
             int shift = Math.min(cooldown.fails - 1, 4);
             long window = Math.min(COOLDOWN_BASE_MS << shift, COOLDOWN_MAX_MS);
             cooldown.until = android.os.SystemClock.elapsedRealtime() + window;
+        }
+    }
+
+    /** 冷却记录里的「上次失败原因」，没有记录时返回 "-"。 */
+    private static String lastError(String url) {
+        if (TextUtils.isEmpty(url)) return "-";
+        Cooldown cooldown = cooldowns.get(url);
+        return cooldown == null ? "-" : cooldown.lastError;
+    }
+
+    /**
+     * 冷却到期后自动补图：冷却只是限流，不能把这张卡片变成永久空白。
+     *
+     * <p>三道闸：卡片当前绑定的地址必须还是这张图（View 会被复用）、View 仍挂载、同地址补图次数
+     * 未超上限。补图再次失败会按倍数延长冷却并再排一次，直到上限为止，不会形成忙等。
+     */
+    private static void scheduleRetry(String text, String url, String fallbackUrl, ImageView view, boolean vod, int width, int height) {
+        Cooldown cooldown = cooldowns.get(url);
+        if (cooldown == null) return;
+        long wait;
+        synchronized (cooldown) {
+            if (cooldown.autoRetries >= AUTO_RETRY_LIMIT) {
+                if (isHikerImageUrl(url)) com.github.catvod.crawler.SpiderDebug.log("hiker", "图片落图 放弃补图 已补%d次 url=%s 上次失败=%s",
+                        cooldown.autoRetries, clipImageUrl(url), cooldown.lastError);
+                return;
+            }
+            cooldown.autoRetries++;
+            wait = Math.max(0, cooldown.until - android.os.SystemClock.elapsedRealtime()) + AUTO_RETRY_MARGIN_MS;
+        }
+        String key = System.identityHashCode(view) + "|" + url;
+        if (!pendingRetries.add(key)) return;
+        if (isHikerImageUrl(url)) com.github.catvod.crawler.SpiderDebug.log("hiker", "图片落图 排补图 %dms 后 url=%s 上次失败=%s",
+                wait, clipImageUrl(url), lastError(url));
+        boundUrls.put(view, url);
+        try {
+            MAIN.postDelayed(() -> {
+                pendingRetries.remove(key);
+                try {
+                    if (!TextUtils.equals(boundUrls.get(view), url)) return;
+                    if (!view.isAttachedToWindow()) return;
+                    load(text, url, fallbackUrl, view, vod, width, height);
+                } catch (Throwable e) {
+                    e.printStackTrace();
+                }
+            }, wait);
+        } catch (Throwable e) {
+            pendingRetries.remove(key);
+            e.printStackTrace();
         }
     }
 
@@ -283,7 +360,7 @@ public class ImgUtil {
         return new RequestListener<>() {
             @Override
             public boolean onLoadFailed(@Nullable GlideException e, Object model, @NonNull Target<Drawable> target, boolean isFirstResource) {
-                markFailed(url);
+                markFailed(url, summary(e));
                 logHikerTask("失败", url, model, e);
                 TmdbProxy.RouteSelector.failure(TmdbProxy.RouteSelector.Kind.IMAGE, TmdbProxy.routeForImageUrl(url));
                 String autoFallback = TmdbProxy.nextAutoImageUrl(url);
@@ -307,7 +384,7 @@ public class ImgUtil {
         return new RequestListener<>() {
             @Override
             public boolean onLoadFailed(@Nullable GlideException e, Object model, @NonNull Target<Drawable> target, boolean isFirstResource) {
-                markFailed(url);
+                markFailed(url, summary(e));
                 logHikerTask("失败", url, model, e);
                 TmdbProxy.RouteSelector.failure(TmdbProxy.RouteSelector.Kind.IMAGE, TmdbProxy.routeForImageUrl(url));
                 String autoFallback = TmdbProxy.nextAutoImageUrl(url);
@@ -342,7 +419,13 @@ public class ImgUtil {
         StringBuilder detail = new StringBuilder();
         detail.append(" model=").append(model == null ? "null" : model.getClass().getSimpleName());
         if (e != null) detail.append(describe(e));
-        com.github.catvod.crawler.SpiderDebug.log("hiker", "图片落图 %s url=%s%s", state, clipImageUrl(url), detail);
+        // 失败这条必须是 critical：普通记录只保留最近十几秒，失败往往发生在抓日志之前，
+        // 一被淘汰就只剩「上次失败」这种二手结论。失败本身要能直接看到。
+        if (state.startsWith("失败")) {
+            com.github.catvod.crawler.SpiderDebug.critical("hiker", "图片落图 %s url=%s%s", state, clipImageUrl(url), detail);
+        } else {
+            com.github.catvod.crawler.SpiderDebug.log("hiker", "图片落图 %s url=%s%s", state, clipImageUrl(url), detail);
+        }
     }
 
     /** 卡片这一侧拿到的是什么：空地址、已失败、走的哪条分支——先证明「请求到底有没有发起」。 */
@@ -392,6 +475,30 @@ public class ImgUtil {
     }
 
     /**
+     * 冷却记录用的一行失败摘要：最内层 cause + 首条 root cause（类名、消息、关键栈帧）。
+     *
+     * <p>只存一行，是因为它会被反复打进冷却跳过日志里；完整因果链仍在 {@code 图片落图 失败} 那条里。
+     */
+    private static String summary(@Nullable GlideException e) {
+        if (e == null) return "无异常（可能被取消/清空）";
+        StringBuilder text = new StringBuilder();
+        Throwable leaf = e;
+        for (int depth = 0; depth < 4 && leaf.getCause() != null && leaf.getCause() != leaf; depth++) leaf = leaf.getCause();
+        text.append(leaf.getClass().getSimpleName()).append(':').append(clip(leaf.getMessage(), 80));
+        try {
+            List<Throwable> roots = e.getRootCauses();
+            if (roots != null && !roots.isEmpty()) {
+                Throwable root = roots.get(0);
+                text.append(" roots=").append(roots.size());
+                if (root != null) text.append(" 首因=").append(root.getClass().getSimpleName()).append(':')
+                        .append(clip(root.getMessage(), 60)).append(" @").append(clip(keyFrames(root), 100));
+            }
+        } catch (Throwable ignored) {
+        }
+        return clip(text.toString(), 200);
+    }
+
+    /**
      * GlideException 的日志：除了外层因果链，还要打「每条 root cause 的类名 + 关键栈帧」。
      *
      * <p>只打 message 不够：{@code setDataSource failed: status = 0x80000000} 这种文本
@@ -404,7 +511,7 @@ public class ImgUtil {
         Throwable cause = e;
         for (int depth = 0; cause != null && depth < 3; depth++) {
             detail.append(depth == 0 ? " err=" : " cause=")
-                    .append(cause.getClass().getSimpleName()).append(':').append(cause.getMessage());
+                    .append(cause.getClass().getSimpleName()).append(':').append(clip(cause.getMessage(), 160));
             cause = cause.getCause();
         }
         List<Throwable> roots;

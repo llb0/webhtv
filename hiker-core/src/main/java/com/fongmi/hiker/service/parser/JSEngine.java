@@ -191,6 +191,11 @@ public class JSEngine {
                 // 宿主侧已有同名兼容类，这里把类对象挂成同名全局，脚本才点得到方法。
                 // 取不到类就留 null（规则里 typeof 判断不会炸，比整个前言 eval 失败强）。
                 "\n var FileUtil = null, java = Packages.java;" +
+                // 8.83 的图片/解密脚本常直接点顶层包名：crypto-java.js 的 android.util.Base64、
+                // 漫画 deimg 的 android.graphics.Bitmap/Canvas 与 java.io.*。Rhino 的隐式导入表
+                // 只保证 java/javax/org/com/edu/net 这几个，android 不在里面；缺了这一句，
+                // 脚本第一行取类就 ReferenceError，整段解密会被 catch 成「解不出来」。
+                "\n var android = Packages.android;" +
                 "\n try { FileUtil = Packages.com.example.hikerview.utils.FileUtil; } catch (__fuer) {}" +
                 "\n var config = {};" +
                 "\n function initConfig(o) {" +
@@ -1809,12 +1814,16 @@ public class JSEngine {
     /**
      * 本体 Hikerurl.js 里 {@code $require} 的模块语义（{@code Module.prototype.load}）。
      *
-     * <p>它用 {@code new Function("module","exports","__filename", script)} 把模块体装进函数里执行，
-     * 所以模块顶层写的 {@code const xxx = {…}} 只是这个函数的局部绑定，重复 require 也不会
-     * 「重新声明了常量」；而我们以前是拿 JS 的 {@code eval} 直接在当前脚本作用域里跑模块体，
-     * 同一段脚本里第二次 {@code $.require('hxc')}（规则大量写成
+     * <p>它把模块体装进一个函数里执行，所以模块顶层写的 {@code const xxx = {…}} 只是这个函数的局部绑定，
+     * 重复 require 也不会「重新声明了常量」；而我们以前是拿 JS 的 {@code eval} 直接在当前脚本作用域里跑
+     * 模块体，同一段脚本里第二次 {@code $.require('hxc')}（规则大量写成
      * {@code eval($.require('hxc').rely($.require('hxc').aes))}）就会把 {@code const hxc}
      * 在同一作用域里声明两遍 —— 报错行正是模块第一行，规则解析失败只剩一个红框。
+     *
+     * <p>本体用 {@code new Function(...)}，我们改用「函数内的 eval」：作用域同样隔离，但还能拿到 eval
+     * 的完成值。规则里有不少页面的写法是「最后一个表达式就是返回值」（结尾写 {@code {...}} 或
+     * {@code (()=>{...})()}），它们不写 {@code $.exports}；用 {@code new Function} 跑会把完成值丢掉，
+     * 这些页面就返回一个空对象（实测表现为「某条规则所有分类都没数据」）。
      *
      * <p>同时照搬 {@code Module._cache}：同一次脚本执行里同一个 id 只跑一次模块体，导出同一份对象
      * （本体 {@code require.resolve} 把裸名解析成 {@code hiker://page/名字}，那一份地址就是缓存键）。
@@ -1836,8 +1845,14 @@ public class JSEngine {
                 + "$.exports=__own;"
                 + "var __ret;"
                 + "try{"
-                + "var __fn=new Function('module','exports','__filename'," + JSON.toJSONString(code) + ");"
-                + "__ret=__fn.call(__own,__m,__own,__key);"
+                // 模块体装进函数作用域执行（本体用 new Function），但用「函数内的 eval」跑，
+                // 这样既能拿到 eval 的完成值（规则里有大量「最后一个表达式就是返回值」的写法，
+                // 它们不写 $.exports，丢了完成值就是拿到一个空对象），又不会把模块顶层的
+                // const/var 泄漏到本页脚本作用域去撞「重新声明了常量」。
+                + "var __run=function(module,exports,__filename){"
+                + "return eval(" + JSON.toJSONString(code) + ");"
+                + "};"
+                + "__ret=__run.call(__own,__m,__own,__key);"
                 + "if($.exports!==__own&&__m.exports===__own)__m.exports=$.exports;"
                 + "}finally{$.exports=__ref;}"
                 + "var __out=__m.exports;"
@@ -3250,9 +3265,13 @@ public class JSEngine {
     // 展开态这类 UI 状态时用的都是固定 key（河豚就是 desc），于是上一部片展开过，下一部片的
     // 第一次点击会按存储认为「已经是展开态」而去执行收起——表现就是点一下只闪一下、第二次才好。
     //
-    // 这里按页面身份再加一层作用域：详情页（有 vodId）读写走内存作用域，键是「规则 + 影片」；
+    // 这里按页面身份再加一层作用域：详情页（有 vodId）读写先走内存作用域，键是「规则 + 影片」；
     // 列表页不加作用域，仍是原来的规则级存储，跨会话照旧保留（分类选择这类状态本来就该记住）。
     // 详情页作用域只在内存、随会话释放：UI 状态跨会话记住没有意义，还会把 storage 越堆越大。
+    //
+    // 读是「叠加层」语义：本页写过就用本页的，没写过回落到规则级（本体 getItem 就是规则级全局），
+    // 只有本页 clearItem 过的键才按墓碑挡住回落。规则在首页 setItem('host')、详情页 getItem('host')
+    // 这种写法全靠这条回落，否则详情页拼出 "null/album?id=…"，整页取不到数据。
     private static final ThreadLocal<String> STORAGE_SCOPE = new ThreadLocal<>();
 
     private static final java.util.Map<String, java.util.HashMap<String, String>> SCOPE_ITEMS = new java.util.HashMap<>();
@@ -3279,13 +3298,19 @@ public class JSEngine {
 
     private static final java.util.Set<String> SCOPE_MISS_LOGGED = new java.util.HashSet<>();
 
+    /**
+     * 作用域里的「墓碑」：这个键在本页被 clearItem 过，读它必须给出调用方的默认值，
+     * 也不能再去回落到规则级那份（否则 clear 等于没做）。
+     */
+    private static final String SCOPE_CLEARED = "\u0000cleared";
+
     private void logScopeMiss(String scope, String key) {
         String k = scope + "|" + key;
         boolean first;
         synchronized (SCOPE_MISS_LOGGED) {
             first = SCOPE_MISS_LOGGED.add(k);
         }
-        if (first) HikerLog.d("getItem 页面作用域未命中，按默认值 scope=%s key=%s", scope, key);
+        if (first) HikerLog.d("getItem 页面作用域未命中，回落规则级 scope=%s key=%s", scope, key);
     }
 
     private String scopedGet(String key) {
@@ -3293,7 +3318,19 @@ public class JSEngine {
         if (StringUtil.isEmpty(scope) || StringUtil.isEmpty(key)) return null;
         synchronized (SCOPE_ITEMS) {
             java.util.HashMap<String, String> map = SCOPE_ITEMS.get(scope);
-            return map == null ? null : map.get(key);
+            if (map == null) return null;
+            String value = map.get(key);
+            return SCOPE_CLEARED.equals(value) ? null : value;
+        }
+    }
+
+    /** 这个键在本页作用域里被清过（墓碑），读它要按「没存过」处理且不回落。 */
+    private boolean scopedCleared(String key) {
+        String scope = storageScope();
+        if (StringUtil.isEmpty(scope) || StringUtil.isEmpty(key)) return false;
+        synchronized (SCOPE_ITEMS) {
+            java.util.HashMap<String, String> map = SCOPE_ITEMS.get(scope);
+            return map != null && SCOPE_CLEARED.equals(map.get(key));
         }
     }
 
@@ -3311,6 +3348,21 @@ public class JSEngine {
         HikerLog.d("setItem 页面作用域 scope=%s key=%s", scope, key);
     }
 
+    /** 在作用域里清键：删本页那份、立墓碑，规则级那份一律不动（那是别的页面/别的片的）。 */
+    private void scopedClear(String key) {
+        String scope = storageScope();
+        if (StringUtil.isEmpty(scope) || StringUtil.isEmpty(key)) return;
+        synchronized (SCOPE_ITEMS) {
+            java.util.HashMap<String, String> map = SCOPE_ITEMS.get(scope);
+            if (map == null) {
+                map = new java.util.HashMap<>();
+                SCOPE_ITEMS.put(scope, map);
+            }
+            map.put(key, SCOPE_CLEARED);
+        }
+        HikerLog.d("clearItem 页面作用域 scope=%s key=%s", scope, key);
+    }
+
     /** 释放某个前缀下的全部页面作用域（离开这个源/这部片时调用，避免内存里越攒越多）。 */
     public static void releaseStorageScope(String prefix) {
         if (StringUtil.isEmpty(prefix)) return;
@@ -3321,19 +3373,31 @@ public class JSEngine {
                 if (k != null && k.startsWith(prefix)) it.remove();
             }
         }
+        // 「未命中已记过」的标记跟着作用域一起清：不然日志去重表会随浏览的影片数量一直涨，
+        // 而且重新进同一部片时再也看不到这条诊断（每次只想要一条，不是永远只要一条）。
+        synchronized (SCOPE_MISS_LOGGED) {
+            SCOPE_MISS_LOGGED.removeIf(k -> k != null && k.startsWith(prefix));
+        }
     }
 
     // ---------------- 规则级 storage（$.getItem / $.setItem / $.clearItem） ----------------
 
     private String getItemNow(String key, String defaultValue, String r) {
         String scope = storageScope();
-        if (StringUtil.isNotEmpty(scope)) {
-            // 详情页是一个独立作用域：命中就看这部片自己的值，没命中就是「这部片还没存过」，
-            // 直接返回调用方给的默认值。这里不能回落到规则级——规则级里可能还留着上一步
-            // 写进去的页面状态（desc=1 这种），一回落第一次点击又按「已展开」去执行收起。
+        if (StringUtil.isNotEmpty(scope) && StringUtil.isNotEmpty(key)) {
+            // 详情页作用域是「叠加层」，不是「隔离舱」：本页写过这个键就看本页的值（这一层保证
+            // 同一部片内 desc 这类 UI 状态不被别的片影响）；本页没写过就回落到规则级 storage。
+            //
+            // 以前这里没命中直接返回默认值，等于让详情页「看不见规则自己在首页存的东西」：
+            // 规则普遍先 setItem('host', 域名) / setItem('img_host', 图床)，详情页再
+            // getItem('host') 拼取数地址，回落一断就拼出 "null/album?id=…"，取数必失败
+            // （漫画规则 erji() 就是这么死在「详情页没有内容」上的）。本体 getItem 本来就是
+            // 规则级全局，没有详情页作用域——叠加层才是与本体一致的语义。
             String scoped = scopedGet(key);
             if (scoped != null) return scoped;
-            if (StringUtil.isNotEmpty(key)) logScopeMiss(scope, key);
+            if (scopedCleared(key)) return defaultValue;
+            logScopeMiss(scope, key);
+        } else if (StringUtil.isNotEmpty(key) && StringUtil.isEmpty(r)) {
             return defaultValue;
         }
         if (StringUtil.isNotEmpty(key) && StringUtil.isNotEmpty(r)) {
@@ -3419,13 +3483,9 @@ public class JSEngine {
         String r = getRuleTitle(getString(rule));
         if (StringUtil.isEmpty(key) || StringUtil.isEmpty(r)) return;
         if (StringUtil.isNotEmpty(storageScope())) {
-            // 详情页作用域里的键只在内存里，清它不能顺带去动规则级那份。
-            String scope = storageScope();
-            synchronized (SCOPE_ITEMS) {
-                java.util.HashMap<String, String> map = SCOPE_ITEMS.get(scope);
-                if (map != null) map.remove(key);
-            }
-            HikerLog.d("clearItem 页面作用域 scope=%s key=%s", scope, key);
+            // 详情页作用域里清键只清本页那份并立墓碑：规则级那份是别的页面（首页存 host/img_host）
+            // 写的公共状态，清它会把同一个规则的其它片一起弄坏。
+            scopedClear(key);
             return;
         }
         HikerHost.RuleBridge bridge = HikerHost.rules();
@@ -4570,11 +4630,16 @@ public class JSEngine {
             // 页面域内对象。原来这段独立作用域只有函数表，$ 与 _base64 都不存在，
             // 探色视频那种 @js= 脚本第一句就抛「$ 未定义」，捕获后按原图返回 → 封面全是加密字节。
             // 这里按页面前言里同名的两个对象补上（$ 只需要 require/exports，够资产用）。
-            String env = "var $ = { exports: {}, hiker: { MY_TITLE: undefined, MY_RULE: undefined } };\n"
-                    + "try { $.require = require; } catch (e) {}\n"
+            // 8.83 图片解密脚本有两种写法：
+            // 1) 只要字节：{@code function(input){…}}（探色这类 CryptoUtil 解密）；
+            // 2) 要规则上下文：{@code $.hiker.MY_TITLE = "规则名"; ((picUrl)=>{ … $.require("deimg?rule="+MY_TITLE)(picUrl, input) })("地址")}
+            //    —— 漫画规则的逐张解密就是这样，脚本里点得到的是「裸名 MY_TITLE」。
+            // 所以 $.hiker 不能是个死对象：用存取器把它接到作用域里的同名变量上，
+            // 赋值 {@code $.hiker.MY_TITLE = "…"} 就等于给裸名 MY_TITLE 赋值，脚本后半段才读得到。
+            String env = "var MY_TITLE = '', MY_RULE = {}, MY_URL = '', MY_HOME = '', MY_TYPE = 'image', MY_PAGE = 1;\n"
+                    + "var MY_NAME = '海阔视界';\n"
                     + "var _base64; try { _base64 = Packages.android.util.Base64; } catch (e) {"
                     + "_base64 = { DEFAULT: 0, NO_PADDING: 1, NO_WRAP: 2, CRLF: 4, URL_SAFE: 8 }; }\n"
-                    + "var MY_NAME = '海阔视界';\n"
                     // 函数表（allFunctions）里的宿主函数是包装函数，函数体第一句就读页面级全局：
                     // require 读 MY_TICKET、setError/setResult 读 CALLBACK_KEY、fetch 读 MY_URL…
                     // 这份独立作用域原来只有 $ 和 _base64，包装函数一被调用就 ReferenceError。
@@ -4582,21 +4647,28 @@ public class JSEngine {
                     // 又被 getReplaceJS 的 catch(e){setError(e)} 接管 → setError 自己读 CALLBACK_KEY
                     // 再抛一次，日志里只剩「CALLBACK_KEY 未定义」，真正的错误被彻底盖掉。
                     // 所以页面级全局必须补齐，且解密脚本不能再套 getReplaceJS（下面直接执行 js）。
-                    + "var CALLBACK_KEY = '';\n"
-                    + "var MY_TICKET = '';\n"
-                    + "var my_rule = '';\n"
-                    + "var MY_RULE = {};\n"
-                    + "var MY_URL = '';\n"
-                    + "var MY_HOME = '';\n"
-                    + "var MY_TYPE = 'image';\n"
-                    + "var MY_PAGE = 1;\n"
+                    + "var CALLBACK_KEY = '', MY_TICKET = '', my_rule = '';\n"
                     // crypto-java.js 里直接写 com.example.hikerview.utils.FileUtil 与 android.util.Base64。
                     // 这两个顶层包名在 Rhino 的隐式导入表里并不保证有，缺了第一句取类就 ReferenceError，
                     // 整段解密被 catch 掉当失败。这里显式把包对象挂上，类是 Packages 里点出来的。
-                    + "var com = Packages.com, android = Packages.android, javax = Packages.javax;\n";
-            // 不走 getReplaceJS：它的 try{…}catch(e){setError(e)} 是给页面脚本用的（靠 callbackKey
-            // 把错误交回页面），解密作用域没有 callbackKey，只会把真实错误再盖一层。解密的失败
-            // 由下面这层 catch 记录原文。
+                    // 漫画的逐张解密脚本还直接点 android.graphics.* 与 java.io.*（重排打乱的图），同一套取类。
+                    + "var com = Packages.com, android = Packages.android, javax = Packages.javax;\n"
+                    // 8.83 图片解密脚本有两种写法：
+                    // 1) 只要字节：function(input){…}（探色这类 CryptoUtil 解密）；
+                    // 2) 要规则上下文：$.hiker.MY_TITLE = "规则名"; ((picUrl)=>{ … $.require("deimg?rule="+MY_TITLE)(picUrl, input) })("地址")
+                    //    —— 漫画规则的逐张解密就是这样，脚本里点得到的是「裸名 MY_TITLE」。
+                    // 所以 $.hiker 不能是死对象：存取器接在上面的全局变量上，
+                    // 赋值 $.hiker.MY_TITLE = "…" 就等于给裸名 MY_TITLE 赋值，后半段才读得到。
+                    + "var $ = (function () {\n"
+                    + "  var hiker = {};\n"
+                    + "  Object.defineProperty(hiker, 'MY_TITLE', { enumerable: true, get: function () { return MY_TITLE; }, set: function (v) { MY_TITLE = v; } });\n"
+                    + "  Object.defineProperty(hiker, 'MY_NAME', { enumerable: true, get: function () { return MY_NAME; }, set: function (v) { MY_NAME = v; } });\n"
+                    + "  Object.defineProperty(hiker, 'MY_URL', { enumerable: true, get: function () { return MY_URL; }, set: function (v) { MY_URL = v; } });\n"
+                    + "  Object.defineProperty(hiker, 'MY_RULE', { enumerable: true, get: function () { return MY_RULE; }, set: function (v) { MY_RULE = v; } });\n"
+                    + "  var dollar = { exports: {}, hiker: hiker };\n"
+                    + "  try { dollar.require = require; } catch (e) {}\n"
+                    + "  return dollar;\n"
+                    + "})();\n";
             Object re = rhino.evaluateString(scope, allFunctions + "\n" + env + js, "image-decode", 1, null);
             // 脚本返回的是 Java 对象（InputStream/byte[]）时，Rhino 交回来的是 NativeJavaObject 包装，
             // 不是原类型本身。原来直接 instanceof 判，包装一层就判不中，于是「解出来的图」被当失败

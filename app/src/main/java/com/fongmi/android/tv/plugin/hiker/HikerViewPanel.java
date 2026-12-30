@@ -406,25 +406,7 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
      * 两条取图路径都走这里，免得同一套解密在两处各写一遍。解不出来返回 {@code null}，调用方回退密文。
      */
     public static byte[] decodePicBytes(String js, byte[] raw, Map<String, String> headers, String url) {
-        if (TextUtils.isEmpty(js) || raw == null) return null;
-        try {
-            Object out = com.fongmi.hiker.service.parser.JSEngine.getInstance()
-                    .decodeImage(js, new ByteArrayInputStream(raw), headers);
-            if (out instanceof InputStream) {
-                java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
-                byte[] chunk = new byte[8192];
-                int read;
-                while ((read = ((InputStream) out).read(chunk)) != -1) buffer.write(chunk, 0, read);
-                return buffer.size() > 0 ? buffer.toByteArray() : null;
-            }
-            if (out instanceof byte[]) return ((byte[]) out).length > 0 ? (byte[]) out : null;
-            SpiderDebug.log(TAG, "图片解密返回类型不认识 type=%s url=%s",
-                    out == null ? "null" : out.getClass().getSimpleName(), url);
-            return null;
-        } catch (Throwable e) {
-            SpiderDebug.log(TAG, "图片解密失败 url=%s err=%s", url, e.toString());
-            return null;
-        }
+        return com.fongmi.android.tv.utils.HikerPicDecode.decode(js, raw, headers, url);
     }
 
     private byte[] fetch(String url, String[] mimeOut, Map<String, String> extraHeaders) {

@@ -732,9 +732,16 @@ public class WebReaderActivity extends AppCompatActivity {
     }
 
     /** pics://url1&&url2... → [url1,url2,...]。
-     *  带 @Referer= 防盗链头的图片，转成 readerpic://img?t=token 自定义 scheme，
-     *  真实地址与 Referer 只留在 Java 侧的 {@link #picTokens} 里，不进入页面 —— 页面脚本
-     *  就无法把这个拦截器当成「任意 URL 取回代理」（否则可用它探测回环/内网地址）。 */
+     *
+     *  地址后缀（{@code @Referer=} / {@code @User-Agent=} / {@code @Cookie=} / {@code @headers={…}} /
+     *  {@code @js=…}）一律按 hiker 的链接语义拆（{@code HikerEngine.urlOfLink/jsOfLink/headersOfLink}），
+     *  真实地址与头/解密脚本只留在 Java 侧的 {@link #picTokens} 里，页面拿到的是
+     *  {@code readerpic://img?t=token} —— 页面脚本就无法把这个拦截器当成「任意 URL 取回代理」
+     *  （否则可用它探测回环/内网地址）。
+     *
+     *  {@code @js=} 必须留下来：漫画站的每张图都是「按行打乱 + 逐张解密」的，切掉脚本等于
+     *  交给页面一张乱序的图（表现为图上一条条错位，或者干脆整张空白）。
+     */
     private JSONArray parsePics(String raw) {
         JSONArray arr = new JSONArray();
         if (raw == null) return arr;
@@ -744,27 +751,35 @@ public class WebReaderActivity extends AppCompatActivity {
             if (u == null) continue;
             u = u.trim();
             if (u.isEmpty()) continue;
-            String referer = null;
-            int ref = u.indexOf("@Referer=");
-            if (ref > 0) {
-                referer = u.substring(ref + "@Referer=".length()).trim();
-                u = u.substring(0, ref);
+            if (u.startsWith("//")) u = "https:" + u;
+            String js = com.fongmi.hiker.engine.HikerEngine.jsOfLink(u);
+            String clean = com.fongmi.hiker.engine.HikerEngine.urlOfLink(u);
+            java.util.Map<String, String> headers =
+                    com.fongmi.hiker.engine.HikerEngine.headersOfLink(u);
+            if (clean.isEmpty()) continue;
+            if (clean.startsWith("hiker://files/")) {
+                // 本机文件不归拦截器管（OkHttp 取不了 file://），直接转成绝对路径给页面
+                arr.put(com.fongmi.hiker.engine.HikerEngine.localImageUrl(clean));
+                continue;
             }
-            int ua = u.indexOf("@User-Agent=");
-            if (ua > 0) u = u.substring(0, ua);
-            if (referer != null && !referer.isEmpty()) {
-                arr.put("readerpic://img?t=" + putPicToken(u, referer));
-            } else {
-                arr.put(u);
+            if (js.isEmpty() && headers.isEmpty()) {
+                // 干净地址：直接给页面，省一次代理
+                arr.put(clean);
+                continue;
             }
+            arr.put("readerpic://img?t=" + putPicToken(clean, headers, js));
         }
         return arr;
     }
 
-    /** 登记一条带 Referer 的图片地址，返回只在本次会话有效的 token。 */
-    private String putPicToken(String url, String referer) {
+    /** 登记一条图片地址（含请求头与解密脚本），返回只在本次会话有效的 token。 */
+    private String putPicToken(String url, java.util.Map<String, String> headers, String js) {
         String token = Long.toHexString(picTokenSeq.incrementAndGet()) + "_" + Integer.toHexString(picNonce);
-        picTokens.put(token, new String[]{url, referer});
+        String headersJson = "";
+        if (headers != null && !headers.isEmpty()) {
+            try { headersJson = new JSONObject(headers).toString(); } catch (Throwable ignore) {}
+        }
+        picTokens.put(token, new String[]{url, headersJson, js == null ? "" : js});
         return token;
     }
 
@@ -1326,7 +1341,11 @@ public class WebReaderActivity extends AppCompatActivity {
     }
 
     /**
-     * 拦截 readerpic:// 自定义 scheme，用 OkHttp 加 Referer/UA 头请求图片（解决防盗链图片加载失败）。
+     * 拦截 {@code readerpic://} 自定义 scheme：用 OkHttp 带上规则给的头（Referer/UA/Cookie）取图，
+     * 需要解密（{@code @js=}）的再跑一遍规则的解密脚本，最后把「能看的字节」还给 WebView。
+     *
+     * <p>为什么非拦不可：漫画站的图是「按行打乱」的密文，WebView 自己请求只能拿到乱码；
+     * 而且规则站的图大多校验 Referer/UA，WebView 的请求头由不得我们改。
      *
      * 只接受本次会话登记过的 token，不接受页面自带的 URL —— 否则页面脚本可用它请求任意地址
      * （含 127.0.0.1 上的应用内 HTTP 服务）并伪造 Referer。
@@ -1340,11 +1359,27 @@ public class WebReaderActivity extends AppCompatActivity {
             String[] entry = picTokens.get(token);
             if (entry == null) return null;
             String realUrl = entry[0];
-            String referer = entry[1];
             if (realUrl == null || realUrl.isEmpty()) return null;
-            okhttp3.Request.Builder rb = new okhttp3.Request.Builder().url(realUrl)
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36");
-            if (referer != null && !referer.isEmpty()) rb.header("Referer", referer);
+            java.util.Map<String, String> headers = new java.util.HashMap<>();
+            if (entry.length > 1 && entry[1] != null && !entry[1].isEmpty()) {
+                try {
+                    JSONObject json = new JSONObject(entry[1]);
+                    for (java.util.Iterator<String> it = json.keys(); it.hasNext(); ) {
+                        String key = it.next();
+                        headers.put(key, json.optString(key, ""));
+                    }
+                } catch (Throwable ignore) {
+                }
+            }
+            String js = entry.length > 2 && entry[2] != null ? entry[2] : "";
+            okhttp3.Request.Builder rb = new okhttp3.Request.Builder().url(realUrl);
+            if (!headers.containsKey("User-Agent")) {
+                rb.header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36");
+            }
+            for (java.util.Map.Entry<String, String> one : headers.entrySet()) {
+                if (one.getKey() == null || one.getValue() == null) continue;
+                rb.header(one.getKey(), one.getValue());
+            }
             resp = IMAGE_CLIENT.newCall(rb.build()).execute();
             if (!resp.isSuccessful() || resp.body() == null) return null;
             // 限长读取：URL 来自第三方 spider，服务端可能一直吐数据或谎报 Content-Length，
@@ -1353,11 +1388,25 @@ public class WebReaderActivity extends AppCompatActivity {
             if (declared > MAX_IMAGE_BYTES) return null;
             byte[] body = readCapped(resp.body().byteStream(), MAX_IMAGE_BYTES);
             if (body == null) return null;
+            // 密文跳过取图阶段的格式判定，解完再判（解之前它既不是 PNG 也不是 JPEG）
+            if (!js.isEmpty()) {
+                byte[] plain = com.fongmi.android.tv.utils.HikerPicDecode.decode(js, body, headers, realUrl);
+                if (plain != null && plain.length > 0) {
+                    com.github.catvod.crawler.SpiderDebug.log("WebReader", "漫画图解密 url=%s len=%d->%d",
+                            realUrl, body.length, plain.length);
+                    body = plain;
+                } else {
+                    com.github.catvod.crawler.SpiderDebug.critical("WebReader", "漫画图解密失败，按原图交给页面 url=%s", realUrl);
+                }
+            }
             // Content-Type 可能带 "; charset=..."，WebResourceResponse 只接受纯 mime；
-            // encoding 参数语义是字符集，不是 Content-Encoding（OkHttp 已解压），传 null。
-            String mime = resp.header("Content-Type", "image/jpeg");
-            int semi = mime.indexOf(';');
-            if (semi > 0) mime = mime.substring(0, semi).trim();
+            // 解密后的字节服务端 Content-Type 已经不可信，按字节头定格式。
+            String mime = com.fongmi.android.tv.plugin.hiker.HikerImageTranscoder.sniffMime(body);
+            if (mime == null || mime.isEmpty()) {
+                mime = resp.header("Content-Type", "image/jpeg");
+                int semi = mime.indexOf(';');
+                if (semi > 0) mime = mime.substring(0, semi).trim();
+            }
             return new android.webkit.WebResourceResponse(mime, null, new java.io.ByteArrayInputStream(body));
         } catch (Throwable e) {
             return null;

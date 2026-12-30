@@ -240,12 +240,32 @@ public final class NovelRouter {
         // XBPQ 小说：正文直接放在 content（不是 novel:// 前缀，也没有 url）
         String xbpq = com.fongmi.android.tv.utils.XbpqContentUtil.novelText(r);
         if (notEmpty(xbpq)) return xbpq;
+        // 漫画：content 是图片地址数组（XBPQ 与海阔规则都这么交），归一成阅读器的 pics:// 协议。
+        String comic = comicPayload(r);
+        if (notEmpty(comic)) return comic;
         if (notEmpty(r.getMsg())) return r.getMsg();
         Map<String, String> header = r.getHeader();
         if (header != null) {
             for (String v : header.values()) if (notEmpty(v)) return v;
         }
         return null;
+    }
+
+    /**
+     * content 是图片地址数组时，归一成阅读器的 {@code pics://} 载荷（没有图片返回 null）。
+     *
+     * <p>XBPQ 的漫画 spider 与海阔 {@code type=cartoon} 规则都用这个字段交图：原生播放页原来只认
+     * url/play_url，图片数组落在 content 里没人接——detail 出了章节、点播放却提示「播放地址加载失败」。
+     */
+    private static String comicPayload(Result r) {
+        java.util.List<String> images = com.fongmi.android.tv.utils.XbpqContentUtil.comicImages(r);
+        if (images.isEmpty()) return null;
+        StringBuilder sb = new StringBuilder("pics://");
+        for (int i = 0; i < images.size(); i++) {
+            if (i > 0) sb.append("&&");
+            sb.append(images.get(i));
+        }
+        return sb.toString();
     }
 
     private static boolean isReaderPrefix(String s) {
@@ -256,8 +276,9 @@ public final class NovelRouter {
     /** 判定 play_url 协议类型：0=非阅读/普通视频；1=novel:// 小说；2=pics:///manga:// 漫画。 */
     public static int readerUrlKind(Result r) {
         if (r == null) return 0;
-        // XBPQ 小说正文没有协议前缀，按 content 判定（漫画数组不走这里，由播放页的看图链路接管）
+        // XBPQ 小说正文没有协议前缀，按 content 判定；漫画的图片数组同样按 content 判定（kind=2）
         if (notEmpty(com.fongmi.android.tv.utils.XbpqContentUtil.novelText(r))) return 1;
+        if (notEmpty(comicPayload(r))) return 2;
         String u = readerPayload(r);
         if (u == null) return 0;
         u = u.trim();
