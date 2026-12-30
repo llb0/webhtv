@@ -1329,7 +1329,7 @@ public class HikerSpider extends Spider {
         List<PlayListParser.Line> lines = new ArrayList<>();
         // 先把详情页的控件结构读出来（海阔的线路/排序按钮全是 scroll_button，
         // 靠 extra.backgroundColor 区分选中态、靠「有没有 @lazyRule」区分 tag 与可点 chip）。
-        DetailChips chips = scanChips(items);
+        DetailChips chips = scanChips(items, pageUrl);
         String currentName = TextUtils.isEmpty(chips.selected) ? DEFAULT_LINE : chips.selected;
         // 「当前音质：无损/高品/标准/流畅」这种档位组：每条线路的剧集就是同一批歌，
         // 差别只在取流档位。它们必须留下来当 4 条线路，并且每条线路的剧集都裹上该档位的脚本，
@@ -1531,7 +1531,157 @@ public class HikerSpider extends Spider {
      * 没有就是普通按钮。而 {@code UI.chip} 会把选中项的 url 改写成 {@code hiker://empty}、
      * {@code UI.tag} 的分组标题本身就是 {@code hiker://empty}，两者靠这个字段分开。
      */
+    /** 详情页/播放页里一个条目的身份：只有一个，线路、选集、排版件、其它作品互斥。 */
+    enum DetailRole {
+        CARRIER,     // 播放主图：这一部片的那张卡，点它就取流
+        LINE_NAME,   // 线路名/分组标题：「云播资源 [共 10 集]」「⚡ 最快线路：光速(20)」
+        LINE_SWITCH, // 换线路 chip：点它重绘本页换一条线路
+        TIER,        // 档位选择：无损/高品/标准…，是线路但不是集
+        ACTION,      // 动作按钮：收藏、展开、翻译、投屏、复制、换线路文字按钮…
+        OTHER_WORK,  // 其它作品的卡：相关推荐、热播、同类
+        CHROME,      // 排版件：简介富文本、空白块、分割线、封面同页卡
+        EPISODE      // 一集
+    }
+
+    /** 条目判定结果：角色、分数、最强依据。 */
+    static final class DetailJudge {
+        DetailRole role = DetailRole.EPISODE;
+        int score;
+        String why = "";
+    }
+
+    /**
+     * 详情页一个条目的角色判定：唯一的判据入口，评分制，最高分胜出。
+     *
+     * <p>分值不是凭空定的，每一条都对应一次实际踩到的偏差（括号里是形态与来源）：
+     * <ul>
+     *   <li>{@code pic_*} + 取流脚本 = 播放主图（带推荐位的源把 pic 主图当线路、把 movie 推荐卡当播放主图，
+     *       选集里就混进别的片）；</li>
+     *   <li>带「共 N 集」的分组标题 = 线路名（全能影视「云播资源 [共 10 集]」、咸鱼「▶ z360m3u8 共11集」，
+     *       不认它线路名就全落成「线路1」）；</li>
+     *   <li>{@code refreshPage} / 自读自写的 ⇄ 或「🔁 线路」= 换线路 chip；</li>
+     *   <li>{@code updateItem} 只写变量 = 档位（听书的 无损/高品/标准，混进选集就是 4 个假集）；</li>
+     *   <li>收藏/动作协议/「—— 换线路 ——」这类文字按钮 = 动作（同一种 col_type，只能靠语义认）；</li>
+     *   <li>{@code #noHistory#@rule=} 且地址是另一部片 = 其它作品卡（Best 尾部 12 条推荐）；</li>
+     *   <li>rich_text/blank_block/图片地址/地址就是本页无脚本 = 排版件；</li>
+     *   <li>剩下能播的（http、m3u8、{@code #concat#} 分段、{@code $$} 播放列表）= 集。</li>
+     * </ul>
+     */
+    private static DetailJudge judgeDetail(ArticleList item, String pageUrl) {
+        DetailJudge judge = new DetailJudge();
+        if (item == null) {
+            judge.role = DetailRole.CHROME;
+            judge.why = "空条目";
+            return judge;
+        }
+        String col = item.getType() == null ? "" : item.getType().trim().toLowerCase();
+        String url = item.getUrl() == null ? "" : item.getUrl().trim();
+        String title = stripHtml(item.getTitle() == null ? "" : item.getTitle()).trim();
+        String name = chipName(item.getTitle());
+        boolean clickable = url.contains("@lazyRule=") || url.contains("@rule=");
+        boolean samePage = !TextUtils.isEmpty(pageUrl) && isSamePage(url, pageUrl);
+        int[] score = new int[DetailRole.values().length];
+        String[] basis = new String[DetailRole.values().length];
+        int[] top = new int[DetailRole.values().length];
+
+        // 播放主图：本体里「点中的那一项」就是当前要播的集，脚本挂在它自己身上（@lazyRule=）。
+        // 本体档分最高：点击项是本体给选集定锚的地方，任何适配层判据都不能盖过它。
+        if (isPlayCarrier(item) && url.contains("@lazyRule="))
+            credit(score, basis, top, DetailRole.CARRIER, 130, "本体：点击项即当前集(pic_* + @lazyRule=)");
+        if (col.startsWith("pic_") && url.contains("@lazyRule="))
+            credit(score, basis, top, DetailRole.CARRIER, 95, "适配：播放主图 col=pic_*");
+
+        // 线路名/分组标题。
+        if (!TextUtils.isEmpty(title) && GROUP_TITLE.matcher(title).matches())
+            credit(score, basis, top, DetailRole.LINE_NAME, 95, "分组标题(共 N 集)");
+        if (!clickable && isLineLabel(name)) credit(score, basis, top, DetailRole.LINE_NAME, 70, "不可点的线路名");
+        if (col.startsWith("text") && !clickable) credit(score, basis, top, DetailRole.LINE_NAME, 30, "文本型不可点");
+        if (isPlainLineTag(name)) credit(score, basis, top, DetailRole.LINE_NAME, 25, "行内线路标签");
+
+        // 换线路 chip。
+        if (clickable && url.contains("refreshPage")) credit(score, basis, top, DetailRole.LINE_SWITCH, 80, "重绘本页");
+        if (isToggleChip(url)) credit(score, basis, top, DetailRole.LINE_SWITCH, 40, "只写变量 + 重绘本页");
+        if (clickable && isLineLabel(name)) credit(score, basis, top, DetailRole.LINE_SWITCH, 25, "文案是线路");
+        if (clickable && (col.startsWith("scroll") || col.startsWith("flex")))
+            credit(score, basis, top, DetailRole.LINE_SWITCH, 15, "控件型可点");
+
+        // 档位选择：是线路，但点它没有取流地址。
+        if (isStateChip(url)) credit(score, basis, top, DetailRole.TIER, 95, "updateItem 改档位");
+        if (url.contains("updateItem")) credit(score, basis, top, DetailRole.TIER, 30, "含 updateItem");
+        if (!TextUtils.isEmpty(name) && isQualityName(name)) credit(score, basis, top, DetailRole.TIER, 20, "文案是音质/画质档位");
+        if (col.startsWith("flex") || col.startsWith("scroll")) credit(score, basis, top, DetailRole.TIER, 10, "控件型");
+
+        // 动作按钮。
+        if (isDeadAction(title)) credit(score, basis, top, DetailRole.ACTION, 90, "收藏类动作");
+        if (isActionUrl(url)) credit(score, basis, top, DetailRole.ACTION, 80, "动作协议(toast/copy/share/x5)");
+        if (isNonContentItem(title, url)) credit(score, basis, top, DetailRole.ACTION, 45, "混在集里的按钮文案");
+        if (!TextUtils.isEmpty(name) && isActionName(name)) credit(score, basis, top, DetailRole.ACTION, 35, "动作文案");
+
+        // 其它作品的卡 / 目录载荷：本体 getChapters 明确把带 @rule= 的条目排除在选集之外，
+        // 所以这条是本体档，分要在播放主图之上 —— 主图和目录载荷同挂一张卡时，本体是「点开下一层」。
+        if (url.contains("@rule=")) credit(score, basis, top, DetailRole.OTHER_WORK, 125, "本体：@rule= 不进选集(进下一层)");
+        if (!TextUtils.isEmpty(pageUrl) && opensAnotherWork(url, pageUrl))
+            credit(score, basis, top, DetailRole.OTHER_WORK, 70, "适配：点开是另一部片");
+        if (url.contains("#noHistory#")) credit(score, basis, top, DetailRole.OTHER_WORK, 20, "#noHistory#");
+
+        // 排版件。本体 getChapters 的第一条就是「地址为空不算一集」，rich_text/blank/line/input
+        // 这些在渲染层根本不是可点内容 —— 都属于本体档。
+        if (TextUtils.isEmpty(url)) credit(score, basis, top, DetailRole.CHROME, 120, "本体：空地址不是一集");
+        if (isDetailChrome(col, url)) credit(score, basis, top, DetailRole.CHROME, 100, "本体：渲染层不是可点内容(rich_text/blank/line/图片)");
+        if (col.equals("blank_block") || col.equals("line") || col.startsWith("line_"))
+            credit(score, basis, top, DetailRole.CHROME, 60, "空白块/分割线");
+        if (samePage && !url.contains("@lazyRule=")) credit(score, basis, top, DetailRole.CHROME, 60, "适配：地址就是本页且无脚本");
+        if (col.startsWith("text") && !clickable && title.length() > 40)
+            credit(score, basis, top, DetailRole.CHROME, 30, "适配：长文本正文");
+
+        // 一集：本体 getChapters 的口径是「点击项所在同 col_type 连续段里的内容项」——
+        // 非空地址、不含 ignoreVideo/ignoreMusic、不含 @rule=。前三条已被本体档判据吃掉，
+        // 剩下的内容项在这一档得基线分 60；宿主适配的排除（档位/换线路/动作）分都比它高，
+        // 所以「控件当集」不会因为它有个 http 地址就翻身。
+        credit(score, basis, top, DetailRole.EPISODE, 60, "本体：同 col_type 段内的内容项");
+        if (url.contains("ignoreVideo") || url.contains("ignoreMusic"))
+            credit(score, basis, top, DetailRole.CHROME, 110, "本体：ignoreVideo/ignoreMusic 不进选集");
+        if (url.startsWith("http://") || url.startsWith("https://")) credit(score, basis, top, DetailRole.EPISODE, 20, "http 地址");
+        if (url.contains(".m3u8")) credit(score, basis, top, DetailRole.EPISODE, 15, "m3u8");
+        if (url.contains("#concat#")) credit(score, basis, top, DetailRole.EPISODE, 20, "#concat# 分段");
+        if (url.contains("$$$") || url.contains("$")) credit(score, basis, top, DetailRole.EPISODE, 15, "$$$ 播放列表");
+
+        DetailRole best = DetailRole.EPISODE;
+        int bestScore = 0;
+        for (DetailRole role : DetailRole.values()) {
+            int value = score[role.ordinal()];
+            if (value > bestScore) {
+                bestScore = value;
+                best = role;
+            }
+        }
+        judge.role = best;
+        judge.score = bestScore;
+        judge.why = basis[best.ordinal()] == null ? "-" : basis[best.ordinal()];
+        return judge;
+    }
+
+    /** 音质/画质档位文案（听书、影音类的「无损/高品/标准/流畅/高清/超清/蓝光」）。 */
+    private static boolean isQualityName(String name) {
+        if (TextUtils.isEmpty(name)) return false;
+        return name.contains("无损") || name.contains("高品") || name.contains("标准") || name.contains("流畅")
+                || name.contains("高清") || name.contains("超清") || name.contains("蓝光") || name.contains("标清");
+    }
+
+    /** 动作类文案：收藏、展开、收起、翻译、简介、搜索、投屏、复制、分享。 */
+    private static boolean isActionName(String name) {
+        if (TextUtils.isEmpty(name)) return false;
+        return name.contains("收藏") || name.contains("展开") || name.contains("收起")
+                || name.contains("翻译") || name.contains("简介") || name.contains("搜索")
+                || name.contains("投屏") || name.contains("复制") || name.contains("分享")
+                || name.contains("原网页");
+    }
+
     private static DetailChips scanChips(List<ArticleList> items) {
+        return scanChips(items, null);
+    }
+
+    private static DetailChips scanChips(List<ArticleList> items, String pageUrl) {
         DetailChips chips = new DetailChips();
         if (items == null) return chips;
         // 先看这一页的底色是「选中态」还是「随机配色」：同组带 backgroundColor 的一多就不是选中态。
@@ -1550,6 +1700,19 @@ public class HikerSpider extends Spider {
             if (item == null) continue;
             String col = item.getType() == null ? "" : item.getType().trim().toLowerCase();
             if (!isChipColType(col)) continue;
+            // 身份由判据中心一次定下：播放主图、排版件、其它作品卡、一集、动作按钮都不是线路 chip。
+            // 以前这里是四五条各自写的 skip（pic_*、text/movie_/banner 前缀、@lazyRule…），
+            // 和 toLine 那边一套排除各判各的，同一个条目能在一处算线路、在另一处算控件。
+            DetailJudge judge = judgeDetail(item, pageUrl);
+            if (judge.role == DetailRole.CARRIER || judge.role == DetailRole.CHROME
+                    || judge.role == DetailRole.OTHER_WORK || judge.role == DetailRole.EPISODE
+                    || judge.role == DetailRole.ACTION) {
+                if (SpiderDebug.isEnabled() && judge.score > 0) {
+                    SpiderDebug.log(TAG, "detail 不进线路候选 #%s 角色=%s 分=%d 依据=%s",
+                            chipName(item.getTitle()), judge.role, judge.score, judge.why);
+                }
+                continue;
+            }
             String url = item.getUrl() == null ? "" : item.getUrl().trim();
             boolean clickable = url.contains("@lazyRule=");
             boolean selected = isChipSelected(item, trustBg);
@@ -2036,6 +2199,17 @@ public class HikerSpider extends Spider {
         if (preferCarriers) for (ArticleList one : items) {
             if (isPlayCarrier(one)) carriers.add(one);
         }
+        if (carriers.size() > 1) {
+            // 本体 getChapters 是按「点击项所在的同 col_type 连续段」取选集的：
+            // 一页里有好几种 col_type 的播放卡时，只取锚点（第一条主图）那一种，
+            // 否则段边界就被跨 col_type 的卡抹掉了（推荐位、横幅卡混进来）。
+            String anchorCol = carriers.get(0).getType();
+            List<ArticleList> sameCol = new ArrayList<>();
+            for (ArticleList one : carriers) {
+                if (anchorCol == null || anchorCol.equals(one.getType())) sameCol.add(one);
+            }
+            carriers = sameCol;
+        }
         List<ArticleList> source = carriers.isEmpty() ? items : carriers;
         if (!carriers.isEmpty() && carriers.size() != items.size()) {
             SpiderDebug.log(TAG, "toLine 详情页有 %d 条播放主图，选集只取主图（原条目 %d）",
@@ -2049,6 +2223,18 @@ public class HikerSpider extends Spider {
             if (item == null) continue;
             String title = stripHtml(item.getTitle());
             String itemUrl = item.getUrl() == null ? "" : item.getUrl().trim();
+            // 选集只收两个角色：本体给的「点击项」（CARRIER）和同段内容项（EPISODE）。
+            // 线路名/换线路/档位/动作/其它作品/排版件一条都进不来 —— 以前这里是七八条独立排除，
+            // 现在身份只由 judgeDetail 判一次，排除集天然和线路侧一致（不会这边算线路、那边算集）。
+            DetailJudge judge = judgeDetail(item, pageUrl);
+            if (judge.role != DetailRole.EPISODE && judge.role != DetailRole.CARRIER) {
+                if (itemUrl.startsWith("toast://") && !TextUtils.isEmpty(title)) {
+                    // 规则没片源时 push 一条 toast 当「线路」，海阔里那条线路是看得见的，先记着。
+                    toastEpisodes.add(PlayListParser.newEpisode(title, itemUrl));
+                }
+                if (!TextUtils.isEmpty(title)) skipped++;
+                continue;
+            }
             if (isSamePage(itemUrl, pageUrl)) {
                 // 详情页自己的封面卡：地址就是这张页子，它不是一集。
                 // 例外：这一页地址后面挂着 @lazyRule 时，它就是「播放主图」——本体详情页点封面触发取流，
@@ -3670,103 +3856,129 @@ public class HikerSpider extends Spider {
         return result;
     }
 
-    /** 一行的角色判定：唯一的判据入口，只读这一行的结构，不看站点名。 */
+    /**
+     * 一行的角色判定：唯一的判据入口，只读这一行的结构，不看站点名。
+     *
+     * <p>评分制：每条判据给某个角色加分，得票最高的角色就是这一行的身份；同分按 {@link RowRole}
+     * 的声明顺序（前面的层级更高）。这样「多条判据同时说得通」不会再由 if/else 的书写先后偶然决定，
+     * 强弱关系全写在分值上，一处可核对。
+     *
+     * <p>分值都来自实际修过的冲突（括号里是对应的形态）：
+     * 组名是站点类词（「站点：蕾丝/YTB」）、整行写同一个字面量变量键（短剧 ⇄ 展开的平台枚举）、
+     * 含 ⇄ 切换器（聚合类小程序）、组名是分类（同一页站点下面的子类）、组名夹在行中间（真筛选组）、
+     * 同基址重算本页（听书/音乐的 tab、榜单档位）、updateItem 改状态（排序类按钮）。
+     */
     private CtrlRow classifyRow(int index, List<ArticleList> row) {
         CtrlRow cr = new CtrlRow(index, row);
         if (row == null || row.isEmpty()) return cr;
-        if (isModuleRow(row)) {
-            cr.role = RowRole.MODULE;
-            cr.why = "整行 icon 大类切换卡";
-            return cr;
-        }
         cr.selected = selectedIndexOf(row);
-        // 只改自己状态、不重算本页的 chip 行（updateItem）既不是一层也不是筛选项，
-        // 放它进筛选条，点了列表一条都不动，看着就是「筛选无效」。
-        if (hasStateChip(row)) {
-            cr.role = RowRole.IGNORE;
-            cr.why = "状态选择行(updateItem 改状态)";
-            return cr;
-        }
         int tagAt = filterTagIndex(row);
-        if (tagAt == 0) {
-            cr.label = cleanTitle(row.get(0).getTitle());
-            if (isSiteLayerLabel(cr.label)) {
-                cr.role = RowRole.SITE;
-                cr.why = "行首组名=站点层";
-                return cr;
+        if (tagAt == 0) cr.label = cleanTitle(row.get(0).getTitle());
+        boolean single = row.size() == 1;
+        boolean switcher = single && isSwitcherChip(row.get(0));
+        boolean classLabel = cr.label.contains("分类") || cr.label.contains("分類");
+        int[] score = new int[RowRole.values().length];
+        String[] basis = new String[RowRole.values().length];
+        int[] top = new int[RowRole.values().length];
+
+        // 模块行：整行 icon 切模块（聚合类小程序的 影视/音乐/听书/短剧/直播），层级在站点之上。
+        if (isModuleRow(row)) credit(score, basis, top, RowRole.MODULE, 200, "整行 icon 大类切换卡");
+
+        // 站点/平台层：三种写法都出自规则。
+        if (tagAt == 0 && isSiteLayerLabel(cr.label)) credit(score, basis, top, RowRole.SITE, 180, "行首组名=站点层");
+        if (tagAt < 0 && !TextUtils.isEmpty(rowVarKey(row)))
+            credit(score, basis, top, RowRole.SITE, 160, "整行写同一个字面量变量键");
+        if (!single && hasSwitcher(row)) credit(score, basis, top, RowRole.SITE, 150, "含 ⇄ 平台切换器");
+        if (switcher) credit(score, basis, top, RowRole.SITE, 60, "单按钮 ⇄（站点层入口）");
+
+        // 分类层：组名写着「分类」，或无组名的并列 chip 行（动态分类封装就是这个形状）。
+        if (tagAt == 0 && classLabel) credit(score, basis, top, RowRole.CLASS, 175, "行首组名=分类");
+        if (tagAt < 0 && !single) credit(score, basis, top, RowRole.CLASS, 90, "无组名的并列 chip 行");
+
+        // 维度组：组名夹在行中间的是真筛选组；行首是维度词的也是。
+        if (tagAt > 0) credit(score, basis, top, RowRole.DIM, 170, "组名夹在行中间(真筛选组)");
+        if (tagAt == 0 && !isSiteLayerLabel(cr.label) && !classLabel)
+            credit(score, basis, top, RowRole.DIM, 165, "行首组名=筛选维度");
+
+        // 本页状态行：无组名、同基址、点哪项都在本页重算。
+        if (tagAt < 0 && !single && pageEntryCount(row) >= 2 && sameBaseRow(row))
+            credit(score, basis, top, RowRole.STATE, 150, "同基址、点哪项都在本页重算");
+
+        // 单按钮 ⇄：站点层的展开入口，本身不当大类。
+        if (switcher) credit(score, basis, top, RowRole.SWITCHER, 130, "单按钮 ⇄ 站点层入口");
+
+        // 排不进任何一层的行：分照算，日志里能看出为什么被扔。
+        if (hasStateChip(row)) credit(score, basis, top, RowRole.IGNORE, 190, "状态选择行(updateItem 改状态)");
+        if (single && !switcher) credit(score, basis, top, RowRole.IGNORE, 120, "单条控件不成行");
+        if (tagAt < 0 && !single && pageEntryCount(row) < 2) credit(score, basis, top, RowRole.IGNORE, 110, "可点项不足");
+
+        // 有选中项的行更像分类栏那一层（规则用选中态标「这一行是当前层」）。
+        if (cr.selected >= 0) {
+            score[RowRole.SITE.ordinal()] += 8;
+            score[RowRole.CLASS.ordinal()] += 8;
+            score[RowRole.STATE.ordinal()] += 8;
+        }
+
+        RowRole best = RowRole.IGNORE;
+        int bestScore = 0;
+        for (RowRole role : RowRole.values()) {
+            int value = score[role.ordinal()];
+            if (value > bestScore) {
+                bestScore = value;
+                best = role;
             }
-            if (cr.label.contains("分类") || cr.label.contains("分類")) {
-                cr.role = RowRole.CLASS;
-                cr.why = "行首组名=分类";
-                return cr;
-            }
-            cr.role = RowRole.DIM;
-            cr.why = "行首组名=筛选维度";
-            return cr;
         }
-        if (tagAt > 0) {
-            cr.role = RowRole.DIM;
-            cr.why = "组名夹在行中间(真筛选组)";
-            return cr;
-        }
-        // 没有组名时先看脚本写法：站点/平台这一层一定把同一个字面量变量键写成不同取值
-        // （聚合大全V2 短剧的 ⇄ 展开就是这样：UI.text('河马短剧') + putMyVar('dj_plat','hema')）。
-        if (hasSwitcher(row) || !TextUtils.isEmpty(rowVarKey(row))) {
-            cr.role = RowRole.SITE;
-            cr.why = hasSwitcher(row) ? "含 ⇄ 平台切换器" : "整行写同一个字面量变量键";
-            return cr;
-        }
-        if (row.size() == 1) {
-            cr.role = isSwitcherChip(row.get(0)) ? RowRole.SWITCHER : RowRole.IGNORE;
-            cr.why = cr.role == RowRole.SWITCHER ? "单按钮 ⇄ 站点层入口" : "单条控件不成行";
-            return cr;
-        }
-        if (pageEntryCount(row) >= 2 && sameBaseRow(row)) {
-            cr.role = RowRole.STATE;
-            cr.why = "同基址、点哪项都在本页重算";
-            return cr;
-        }
-        if (pageEntryCount(row) < 2) {
-            cr.role = RowRole.IGNORE;
-            cr.why = "可点项不足";
-            return cr;
-        }
-        cr.role = RowRole.CLASS;
-        cr.why = "无组名的并列 chip 行";
+        cr.role = best;
+        cr.why = bestScore <= 0 ? "无判据命中"
+                : (basis[best.ordinal()] == null ? "-" : basis[best.ordinal()]) + "(分=" + bestScore + ")";
         return cr;
     }
 
+    /** 给某个角色加分，并记下这一票的依据（只留分值最高的那一票 → 日志里是「最强依据(分)」）。 */
+    private static void credit(int[] score, String[] basis, int[] top, RowRole role, int points, String why) {
+        int i = role.ordinal();
+        score[i] += points;
+        if (points > top[i]) {
+            top[i] = points;
+            basis[i] = why;
+        }
+    }
+
     /**
-     * 大类那一行的优先级：站点 → 分类 → 带选中项的本页状态行 → 本页状态行。
+     * 大类那一行也走评分：站点 100 > 分类 80 > 本页状态行 60，带选中项的各加 10。
      *
-     * <p>这就是本体的层级：站点是这一层的名字，站点下面的分类才是子类（筛选）。
-     * 只在页面里根本没有站点行时，分类行才顶上来当大类。「⇄ 单按钮」「维度组」不当大类：
-     * 前者只是站点层的入口，后者是站点下面的筛选维度，拿去当大类会让整页的分类栏变成一个按钮。
+     * <p>层级就是规则自己写的：站点是这一层的名字（「站点：蕾丝/YTB」），它下面的分类才是子类；
+     * 没有站点行时，分类行才顶上来当大类。模块/维度组/单按钮 0 分，永远不当大类
+     * （否则分类栏会变成一个「⇄」按钮或一排「类型/地区」）。
      */
     private CtrlRow pickBar(CtrlPlan plan) {
-        CtrlRow pick = firstRow(plan, RowRole.SITE, true);
-        if (pick != null) return pick;
-        pick = firstRow(plan, RowRole.CLASS, true);
-        if (pick != null) return pick;
-        pick = firstRow(plan, RowRole.STATE, true);
-        if (pick != null) return pick;
-        pick = firstRow(plan, RowRole.CLASS, false);
-        if (pick != null) return pick;
-        pick = firstRow(plan, RowRole.STATE, false);
+        CtrlRow pick = null;
+        int pickScore = 0;
+        for (CtrlRow row : plan.rows) {
+            int value = barScore(row);
+            if (value > pickScore) {
+                pickScore = value;
+                pick = row;
+            }
+        }
         if (pick == null || pick.items.isEmpty()) return null;
-        // 「展开/收起/筛选」这类动作按钮长得和分类 chip 一样，不能兜底成大类。
-        String only = chipName(pick.items.get(0).getTitle());
-        if (only.contains("展开") || only.contains("收起") || only.contains("筛选")) return null;
+        if (pick.role == RowRole.STATE) {
+            // 「展开/收起/筛选」这类动作按钮长得和分类 chip 一样，不能兜底成大类。
+            String only = chipName(pick.items.get(0).getTitle());
+            if (only.contains("展开") || only.contains("收起") || only.contains("筛选")) return null;
+        }
         return pick;
     }
 
-    private static CtrlRow firstRow(CtrlPlan plan, RowRole role, boolean requireSelected) {
-        for (CtrlRow row : plan.rows) {
-            if (row.role != role) continue;
-            if (requireSelected && row.selected < 0) continue;
-            return row;
+    private static int barScore(CtrlRow row) {
+        int base;
+        switch (row.role) {
+            case SITE: base = 100; break;
+            case CLASS: base = 80; break;
+            case STATE: base = 60; break;
+            default: return 0;
         }
-        return null;
+        return row.selected >= 0 ? base + 10 : base;
     }
 
     /** 行内当前选中项的下标：底色/引号标记/标题符号三条路，都是规则自己的表态。 */
@@ -7378,7 +7590,7 @@ public class HikerSpider extends Spider {
      */
     private String detailShapeOf(ArticleListRule rule, List<ArticleList> items, String pageUrl, JSONObject data) throws Exception {
         if (items == null || items.isEmpty()) return "";
-        DetailChips chips = scanChips(items);
+        DetailChips chips = scanChips(items, pageUrl);
         DetailGroup hit = null;
         for (DetailGroup group : chips.groups) {
             if (looksLikeContentRow(group)) {
