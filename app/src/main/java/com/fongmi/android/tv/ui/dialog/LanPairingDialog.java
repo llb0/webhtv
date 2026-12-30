@@ -103,6 +103,9 @@ public final class LanPairingDialog {
         enabled.setText(R.string.lan_pairing_toggle);
         content.addView(enabled);
         MaterialButton generate = button(content, R.string.lan_pairing_new_code);
+        // 「生成配对码」是等对方来配对（本机当接收端）；「配对」是本机主动向已发现的设备发起配对请求，
+        // 两个方向各一个入口，不用先走投屏才能发起配对。
+        MaterialButton pair = button(content, R.string.lan_pairing_pair_device);
         TextView code = LanRemotePairDialog.text(content, true);
         TextView digest = LanRemotePairDialog.text(content, true);
         MaterialButton devices = button(content, R.string.lan_pairing_entry);
@@ -111,6 +114,7 @@ public final class LanPairingDialog {
         // 反而比原对话框更难看清。按钮保留原有填充外观，只在聚焦时描边。
         outlineSwitch(enabled);
         outlineButton(generate);
+        outlineButton(pair);
         outlineButton(devices);
         outlineButton(revokeAll);
         ScrollView scroll = LanRemotePairDialog.scroll(content);
@@ -125,6 +129,7 @@ public final class LanPairingDialog {
             void run(Operation operation) {
                 enabled.setEnabled(false);
                 generate.setEnabled(false);
+                pair.setEnabled(false);
                 devices.setEnabled(false);
                 revokeAll.setEnabled(false);
                 code.setVisibility(View.GONE);
@@ -179,6 +184,9 @@ public final class LanPairingDialog {
                 }));
                 enabled.setEnabled(true);
                 generate.setEnabled(snapshot.enabled);
+                // 主动配对与「接收开关」无关：本机是发起方，能不能配对只看对方是否开启接收，
+                // 所以这个按钮跟着接收开关一起灰掉没有道理，这里始终可点。
+                pair.setEnabled(true);
                 devices.setText(context.getString(R.string.lan_pairing_manage, snapshot.ids.size()));
                 devices.setEnabled(!snapshot.ids.isEmpty());
                 revokeAll.setEnabled(!snapshot.ids.isEmpty());
@@ -214,8 +222,61 @@ public final class LanPairingDialog {
                         })).create();
                 LanRemotePairDialog.open(owner, confirmation, null);
             }
+            /**
+             * 主动发起配对：列出局域网里已发现、且还没配对的设备，选中一台就走现有的「配对接收设备」
+             * 流程（探对方证书指纹 → 核对 → 输对方屏幕上的配对码）。用完的是一次性配对码，
+             * 所以一个方向成功后，另一个方向就不必再走一遍投屏/推送入口。
+             */
+            void chooseTarget() {
+                pair.setEnabled(false);
+                Task.execute(() -> {
+                    List<Device> targets = new ArrayList<>();
+                    List<String> labels = new ArrayList<>();
+                    try {
+                        Set<String> pairedIds = LanPeers.get().partners().keySet();
+                        Set<String> used = new HashSet<>();
+                        for (Device device : Device.getAll()) {
+                            if (device.isDLNA()) continue;
+                            if (device.getIp().isEmpty() || device.getUuid().isEmpty()) continue;
+                            if (pairedIds.contains(device.getUuid())) continue;
+                            String name = LanPeerStore.name(device.getUuid());
+                            if (name.isEmpty()) name = device.getName();
+                            String label = name.isEmpty() ? fallbackLabel(device.getUuid()) : name;
+                            if (!used.add(label)) label = label + " · " + shortId(device.getUuid());
+                            labels.add(label);
+                            targets.add(LanRemotePairDialog.snapshot(device));
+                        }
+                    } catch (RuntimeException ignored) {
+                        // 发现列表读不出来就按「没发现」处理，别把界面卡在这里。
+                    }
+                    App.post(() -> {
+                        if (!dialog.isShowing()) {
+                            pair.setEnabled(true);
+                            return;
+                        }
+                        if (targets.isEmpty()) {
+                            Notify.show(R.string.lan_pairing_pair_no_device);
+                            pair.setEnabled(true);
+                            return;
+                        }
+                        String[] items = labels.toArray(new String[0]);
+                        AlertDialog picker = builder(activity).setTitle(R.string.lan_pairing_pair_pick)
+                                .setItems(items, (popup, which) -> start(targets.get(which)))
+                                .setNegativeButton(android.R.string.cancel, null).create();
+                        LanRemotePairDialog.open(owner, picker, () -> pair.setEnabled(true));
+                    });
+                });
+            }
+
+            void start(Device target) {
+                LanRemotePairDialog.withPairing(activity, target,
+                        () -> dialog.isShowing() && LanRemotePairDialog.visible(activity),
+                        () -> Notify.show(R.string.lan_pairing_pair_done),
+                        () -> {});
+            }
         }
         Manager manager = new Manager();
+        pair.setOnClickListener(view -> manager.chooseTarget());
         generate.setOnClickListener(view -> manager.run(() -> {
             if (fingerprint().isEmpty()) {
                 Server.get().start();
