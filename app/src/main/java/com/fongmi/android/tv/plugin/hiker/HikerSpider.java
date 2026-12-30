@@ -1742,26 +1742,68 @@ public class HikerSpider extends Spider {
     }
 
     /**
-     * 规则手写 layout 时贴在标题前的「状态标记」。
+     * 规则贴在标题上的「状态标记」——<b>全宿主唯一一份清单</b>，判定与剥离都只读它。
      *
-     * <p>引号是 {@code UI.chip}/{@code UI.tag} 的选中标记；{@code ✓ ✔} 是规则自己写的当前项
-     * （麦田影院 {@code ✓ NB源}）；{@code ●} 是南瓜影视那种「当前线路圆点」；{@code ⚡} 是 FoFo 影院的
-     * 「⚡ 最快线路：光速(20)」。都是状态，不是名字的一部分。
+     * <p>每项两位：{@code 符号, 是否表示「当前选中」}。引号是 {@code UI.chip}/{@code UI.tag} 的选中标记；
+     * {@code ✓ ✔} 是规则自己写的当前项（麦田影院 {@code ✓ NB源}）；{@code ●} 是南瓜影视那种「当前线路圆点」；
+     * {@code ⚡} 是 FoFo 影院的「⚡ 最快线路：光速(20)」。{@code ○ • · ▶ ►} 只出现规则的未选中/装饰用法，
+     * 所以只剥不判选中；{@code ” ’} 是引号成对写法的后半，只剥不判。
      *
-     * <p>三处判断必须共用这一份清单：{@link #isChipSelected}（算不算选中）、{@link #chipName}（名字里剥不剥）、
-     * {@code scanChips}（是不是单独一行的当前线路）。以前各写各的，换一个符号就漏——南瓜影视的 ●、
-     * FoFo 影院的 ⚡ 都是这么掉成「线路1」的。
+     * <p>以前这里是 {@code CURRENT_MARK_PREFIXES}（判选中用，6 个符号）＋ {@link #chipName} 里另一条正则
+     * （剥离用，另一套符号），两份清单各自维护：● ○ • · ▶ ► 剥了却不判、✓ ✔ 判了但只在行首剥、
+     * 调用方走 {@link #cleanTitle} 时一个都不剥。结果同一个「●」在不同入口里有三种表现，
+     * 用户看到的就是「圆圈小点、对勾还在名字里」。现在只有这一张表，
+     * {@link #isChipSelected}（判状态）、{@link #cleanTitle}／{@link #chipName}（剥名字）共用它。
      */
-    private static final String[] CURRENT_MARK_PREFIXES = {"“", "‘", "✓", "✔", "●", "⚡"};
+    private static final String[][] TITLE_MARKS = {
+            {"“", "1"}, {"‘", "1"},
+            {"”", "0"}, {"’", "0"},
+            {"✓", "1"}, {"✔", "1"},
+            {"●", "1"}, {"⚡", "1"},
+            {"○", "0"}, {"•", "0"}, {"·", "0"},
+            {"▶", "0"}, {"►", "0"},
+    };
 
-    /** 标题是否以状态标记开头（传入的必须是剥掉 HTML、还没剥符号的原文）。 */
+    /** 标题是否以「表示当前选中」的标记开头（传入的必须是剥掉 HTML、还没剥符号的原文）。 */
     private static boolean startsWithCurrentMark(String title) {
         if (TextUtils.isEmpty(title)) return false;
         String t = title.trim();
-        for (String mark : CURRENT_MARK_PREFIXES) {
-            if (t.startsWith(mark)) return true;
+        for (String[] mark : TITLE_MARKS) {
+            if (!"1".equals(mark[1])) continue;
+            if (t.startsWith(mark[0])) return true;
         }
         return false;
+    }
+
+    /**
+     * 把标题两端的状态标记全部剥掉（循环剥，成对引号、标记叠标记都能剥干净）。
+     *
+     * <p>只剥两端、不动正文中间，所以「A·B」这类正常间隔号不受影响。
+     */
+    private static String stripTitleMarks(String text) {
+        if (TextUtils.isEmpty(text)) return "";
+        String s = text;
+        boolean changed = true;
+        while (changed) {
+            changed = false;
+            for (String[] mark : TITLE_MARKS) {
+                String sym = mark[0];
+                if (s.startsWith(sym)) {
+                    s = s.substring(sym.length());
+                    changed = true;
+                }
+                if (s.endsWith(sym)) {
+                    s = s.substring(0, s.length() - sym.length());
+                    changed = true;
+                }
+            }
+            String t = s.trim();
+            if (!t.equals(s)) {
+                s = t;
+                changed = true;
+            }
+        }
+        return s;
     }
 
     /** 文案是不是「线路/源」这类选线语义（用来把单独一行的当前线路和组名、正文分开）。 */
@@ -1820,20 +1862,15 @@ public class HikerSpider extends Spider {
         }
         String title = item.getTitle();
         if (TextUtils.isEmpty(title)) return false;
-        // 标记清单见 CURRENT_MARK_PREFIXES：引号（UI.chip/UI.tag 的选中）、✓/✔（麦田影院 ✓ NB源）、
+        // 标记清单见 TITLE_MARKS（全宿主唯一一份）：引号（UI.chip/UI.tag 的选中）、✓/✔（麦田影院 ✓ NB源）、
         // ●（南瓜影视 `(i === line ? '● ' + 名字 : 名字)`，它给每个 chip 都上随机底色 → trustBg 被关掉，
         // 只剩标题能判选中）、⚡（FoFo 影院『⚡ 最快线路：光速(20)』）。
         return startsWithCurrentMark(stripHtml(title).trim());
     }
 
+    /** 展示名：与 {@link #cleanTitle} 同一套剥离（判定与剥离读同一份 {@link #TITLE_MARKS}）。 */
     private static String chipName(String title) {
-        String name = stripHtml(title);
-        if (TextUtils.isEmpty(name)) return "";
-        name = name.replaceAll("^[“”‘’\\s]+", "").replaceAll("[“”‘’\\s]+$", "");
-        // 规则常用符号表态：✓✔ 当前线路/分类、⚡ 当前线路、▶► 选集、●○•· 圆点。
-        // 这些是标记，不是名字的一部分；清单与 CURRENT_MARK_PREFIXES 对齐（▶►○•· 只剥不判选中）。
-        name = name.replaceAll("^[✓✔▶►●○•·⚡\\s]+", "");
-        return name.trim();
+        return cleanTitle(title);
     }
 
     /**
@@ -5809,16 +5846,21 @@ public class HikerSpider extends Spider {
         SpiderDebug.log(TAG, "click rule base=%s ret=%s", base, ret);
     }
 
-    /** 标题去掉 hiker 的颜色标记（{@code ““””} 表示不着色）与 html 标签。 */
-    private String cleanTitle(String text) {
+    /**
+     * 标题去掉 html 标签与两端的「状态标记」——<b>全宿主唯一的取名字入口</b>。
+     *
+     * <p>以前这里只清 {@code “”‘’} 四个引号，规则用 {@code ● ✓ ✔ ⚡ ○ • · ▶ ►} 表态的完全不管，
+     * 而 {@link #chipName} 自己另写了一条正则再剥一遍：调用方只要走 cleanTitle（筛选组名、分类名、
+     * 目录条目、extras 里的名字）就会漏标——同一张筛选条上，有的项带「●」有的不带，看着像两套逻辑。
+     * 现在标记剥离只在这里做一次，{@link #chipName} 直接复用，谁取名字都不会漏。
+     *
+     * <p>引号成对写法（{@code ‘‘全部’’}、河豚 {@code ““””标题}）由 {@link #stripTitleMarks} 循环剥两端，
+     * 不再依赖 remove 成对子串。
+     */
+    private static String cleanTitle(String text) {
         if (TextUtils.isEmpty(text)) return "";
-        // 规则用引号给「选中项」做标记，而且常常是一个引号套前面、一个套后面：
-        // Av大聚合 的选中项是 ‘‘全部’’（一对单引号分列标题两侧），河豚 是 ““””标题。
-        // 以前只 remove 成对的 ““””/‘‘’’，两个引号被标题隔开就一条也剥不掉，
-        // 筛选条上于是直接露出 ‘‘全部’’。这里按字符清，成对不成对都干净。
-        String s = text.replaceAll("[“”‘’]", "");
-        s = s.replaceAll("<[^>]+>", "");
-        return s.trim();
+        String s = text.replaceAll("<[^>]+>", "");
+        return stripTitleMarks(s).trim();
     }
 
     /**
