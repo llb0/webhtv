@@ -5656,8 +5656,12 @@ public class HikerSpider extends Spider {
      * 短剧上新写的是 {@code 'dj_area_'+平台} 这种由上层拼出来的键 —— 口径不同，不是枚举。
      * 拼接键本身就是「子类」的标志（键随上层取值变），带它的行一律不当站点层。
      */
-    private static boolean isEnumerationRow(List<ArticleList> row) {
+    private boolean isEnumerationRow(List<ArticleList> row) {
         if (row == null || row.size() < 2) return false;
+        // 整行 icon* 切换卡是「大类」那一层（影视/音乐/听书/短剧），不是站点/平台枚举：
+        // 它们同写一个键（ak_module）也是同键，但那换的是大类，跟站点层的平台没有任何关系。
+        // 把大类行算成平台枚举，站点层就永远只会取到大类的名字，⇄ 也永远不会被代点摊开。
+        if (isModuleRow(row)) return false;
         if (hasSwitcher(row)) return false;
         if (TextUtils.isEmpty(uniformChipKeys(row))) return false;
         return stateOnSamePage(row);
@@ -6484,7 +6488,13 @@ public class HikerSpider extends Spider {
             List<List<ArticleList>> rows = chipSegments(items);
             // 页面上已经能看到平台枚举（规则的 ⇄ 处于展开态）就不用再点：点它只会把枚举收回。
             boolean enumerated = false;
-            for (List<ArticleList> row : rows) if (isEnumerationRow(row)) enumerated = true;
+            for (List<ArticleList> row : rows) {
+                if (!isEnumerationRow(row)) continue;
+                enumerated = true;
+                SpiderDebug.log(TAG, "站点层展开 跳过代点：页面已有平台枚举 项=%d 写入口径=%s %s",
+                        row.size(), uniformChipKeys(row), chipRowNames(row));
+                break;
+            }
             if (!enumerated) {
                 // 收起态就是「⇄ + 收藏/上新/搜索」那一行，⇄ 可能不是整行唯一一项（聚合大全V2 短剧是 4 项），
                 // 所以判据不能要求「站点层是一行一项」，要看这一行里有没有 ⇄。
@@ -6498,7 +6508,10 @@ public class HikerSpider extends Spider {
                     if (switcher != null) break;
                 }
             }
-            if (switcher == null) return null;
+            if (switcher == null) {
+                SpiderDebug.log(TAG, "站点层展开 没找到 ⇄ 平台切换器，本页不做代点");
+                return null;
+            }
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "站点层展开 判定失败 err=%s", e.toString());
             return null;
