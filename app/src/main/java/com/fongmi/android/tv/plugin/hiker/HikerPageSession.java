@@ -250,6 +250,11 @@ public class HikerPageSession {
         page.headerDim = firstHeaderOf(page);
         applyHeaders(page, rule);
         page.url = firstPageUrl(rule);
+        // 进站初始化：规则把页码/当前分类写在变量表里（putMyVar），本体这些变量只在内存、进程重启即丢，
+        // 每次打开都从第 1 页开始。视图这里直接跑规则、不走宿主的 homeContent，所以必须自己清一次，
+        // 否则重进站点会直接落到上次翻到的深页，那一页不带分类行，分类栏在视图里整条消失。
+        HikerEngine.resetRuleVars(page.rule);
+        SpiderDebug.log(TAG, "hikerView open 进站初始化：清规则运行期变量 title=%s", rule.getTitle());
         // 脚本里的 MY_PAGE 取的是规则对象上的页码（HikerEngine.parse → rule.getPage()），
         // 不写回这里，首页之后翻页读到的还是上一次留下的页码。
         page.rule.setPage(page.page);

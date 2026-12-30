@@ -1,0 +1,13 @@
+-d
+/tmp/jc2
+-proc:none
+-nowarn
+-sourcepath
+app/src/main/java:app/src/leanback/java:app/src/mobile/java:hiker-core/src/main/java:catvod/src/main/java
+-cp
+/home/user/.local/android-sdk/platforms/android-37/android.jar
+app/src/main/java/com/fongmi/android/tv/plugin/hiker/HikerSpider.java
+app/src/main/java/com/fongmi/android/tv/plugin/hiker/HikerSiteStore.java
+app/src/main/java/com/fongmi/android/tv/plugin/hiker/HikerPageSession.java
+hiker-core/src/main/java/com/fongmi/hiker/engine/HikerEngine.java
+hiker-core/src/main/java/com/fongmi/hiker/service/parser/JSEngine.java

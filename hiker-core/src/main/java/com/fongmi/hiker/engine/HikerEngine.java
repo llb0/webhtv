@@ -120,6 +120,22 @@ public final class HikerEngine {
         }
     }
 
+    /**
+     * 进站初始化：把这条规则写在变量表里的运行期状态清掉（页码、当前分类、当前线路…）。
+     *
+     * <p>本体这些变量只在内存里（{@code varMap} 是引擎单例的 HashMap），进程一重启就没了，所以每次
+     * 打开小程序都从第 1 页、默认分类开始。宿主是长进程，不清的话重进站点会直接落到上次翻到的深页，
+     * 而那一页通常不带分类行，顶部标签就整条消失（原生列表和海阔视图一起）。
+     */
+    public static void resetRuleVars(ArticleListRule rule) {
+        if (rule == null || StringUtil.isEmpty(rule.getTitle())) return;
+        try {
+            JSEngine.getInstance().clearRuleVars(rule.getTitle());
+        } catch (Throwable e) {
+            HikerLog.w("resetRuleVars 失败 %s：%s", rule.getTitle(), e.getMessage());
+        }
+    }
+
     private static List<ArticleList> parse(ArticleListRule rule, String url, String findRule, String type) {
         boolean search = "search".equals(type);
         List<ArticleList> empty = new ArrayList<>();

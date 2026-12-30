@@ -379,6 +379,11 @@ public class HikerSpider extends Spider {
             }
             // 先清掉上一次请求留下的「规则声明」，免得把上一页的分类/筛选带进来。
             com.fongmi.hiker.engine.HikerEngine.takeDeclaredHome();
+            // 进站初始化：规则把页码/当前分类写在变量表里（putMyVar），而本体这些变量只在内存、
+            // 进程重启即丢，所以每次打开小程序都从第 1 页开始。宿主进程一直活着，不清的话重进站点
+            // 会直接落到上次翻到的深页，那一页一般不带分类行 —— 顶部标签连海阔视图一起整条消失。
+            com.fongmi.hiker.engine.HikerEngine.resetRuleVars(rule);
+            SpiderDebug.log(TAG, "homeContent 进站初始化：清规则运行期变量 id=%s title=%s", siteId, rule.getTitle());
             // 手册「JS 预处理」：首页解析前先跑 preRule（规则通常用它取 cookie）
             HikerEngine.preRule(rule);
             JSONArray classes;
@@ -477,8 +482,22 @@ public class HikerSpider extends Spider {
                         } else {
                             classes = singleClass(rule);
                             list = toVodList(rule, contents, true);
-                            SpiderDebug.log(TAG, "homeContent id=%s url=%s mode=list classes=%d items=%d cost=%dms",
-                                    siteId, url, classes.length(), list.length(), System.currentTimeMillis() - start);
+                            // 这一页连一条分类行都没有（规则把状态存在 setItem/storage 里时，清变量也回不到
+                            // 第 1 页）。本体的顶部分类栏是首页面自带的数组，不会因为翻页消失；宿主每次重建，
+                            // 只能把这条规则上一次给出的那份沿用回来，点一下分类就回到它自己的分类页。
+                            JSONArray remembered = rememberedHomeClasses();
+                            if (remembered.length() >= 2) {
+                                classes = remembered;
+                                JSONObject rememberedFilters = rememberedHomeFilters();
+                                if (rememberedFilters != null && !hasFilterGroups(filters)) {
+                                    filters = new JSONObject(rememberedFilters.toString());
+                                }
+                                SpiderDebug.log(TAG, "homeContent id=%s url=%s mode=remembered-classes classes=%d filters=%d（本页没有分类行，沿用上次那份） items=%d cost=%dms",
+                                        siteId, url, classes.length(), filters.length(), list.length(), System.currentTimeMillis() - start);
+                            } else {
+                                SpiderDebug.log(TAG, "homeContent id=%s url=%s mode=list classes=%d items=%d cost=%dms",
+                                        siteId, url, classes.length(), list.length(), System.currentTimeMillis() - start);
+                            }
                         }
                     }
                 }
@@ -491,6 +510,9 @@ public class HikerSpider extends Spider {
             root.put("class", classes);
             if (filters.length() > 0) root.put("filters", filters);
             root.put("list", list);
+            // 真分类栏（≥2 项）留一份给下一次：规则把状态存在 storage 里、重进站点仍落在不带分类行的
+            // 深页时，这份就是顶上用的那份。单项兜底（singleClass）不记，免得把「本来就没分类」也缓存成分类。
+            if (classes.length() >= 2) rememberHomeClasses(classes, filters);
             return root.toString();
     
         } catch (Throwable e) {
@@ -3764,6 +3786,42 @@ public class HikerSpider extends Spider {
         home.put("type_name", TextUtils.isEmpty(rule.getTitle()) ? "首页" : rule.getTitle());
         result.put(home);
         return result;
+    }
+
+    /** 这条规则上一次给出的分类栏（与 rule.json 同目录的 home.json）。没有就返回空数组。 */
+    private JSONArray rememberedHomeClasses() {
+        try {
+            JSONObject cached = HikerSiteStore.homeCache(siteId);
+            JSONArray classes = cached == null ? null : cached.optJSONArray("class");
+            return classes == null ? new JSONArray() : classes;
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "rememberedHomeClasses 读取失败 id=%s err=%s", siteId, e.toString());
+            return new JSONArray();
+        }
+    }
+
+    private JSONObject rememberedHomeFilters() {
+        try {
+            JSONObject cached = HikerSiteStore.homeCache(siteId);
+            return cached == null ? null : cached.optJSONObject("filters");
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    /** 记下这次真的算出来的分类栏与筛选；分类栏少于 2 项时不动缓存（那只是兜底，不是规则给的分类）。 */
+    private void rememberHomeClasses(JSONArray classes, JSONObject filters) {
+        try {
+            JSONObject cached = new JSONObject();
+            cached.put("class", new JSONArray(classes.toString()));
+            if (filters != null && filters.length() > 0) cached.put("filters", new JSONObject(filters.toString()));
+            // 内容没变就不落盘：首页每次进站都会走到这里，没必要反复覆写同一个文件。
+            JSONObject previous = HikerSiteStore.homeCache(siteId);
+            if (previous != null && previous.length() > 0 && previous.toString().equals(cached.toString())) return;
+            HikerSiteStore.saveHomeCache(siteId, cached);
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "rememberHomeClasses 写入失败 id=%s err=%s", siteId, e.toString());
+        }
     }
 
     /**

@@ -4754,7 +4754,18 @@ public class JSEngine {
     @JSAnnotation(returnType = ReturnType.VOID)
     public void clearVarByRule(@Parameter("ruleTitle") Object o) {
         Object v = argsNativeObjectAdjust(o);
-        String rule = v == null ? "" : String.valueOf(v).trim();
+        clearRuleVars(v == null ? "" : String.valueOf(v));
+    }
+
+    /**
+     * 宿主 Java 侧的同一动作：清掉某条规则的那批变量。
+     *
+     * <p>本体这些变量只活在进程内（{@code varMap} 是引擎单例里的 HashMap，进程重启即丢），
+     * 宿主进程一直活着，重进站点时规则还按上次翻到的深页渲染，那一页常常不带分类行。
+     * 所以进站首页时按本体「刚启动」的口径把这些状态清掉，从第 1 页、默认分类开始。
+     */
+    public void clearRuleVars(String ruleTitle) {
+        String rule = ruleTitle == null ? "" : ruleTitle.trim();
         if (rule.isEmpty()) return;
         String prefix = rule + "@";
         synchronized (varMap) {

@@ -131,6 +131,22 @@ public final class HikerSiteStore {
         return new File(root(), id);
     }
 
+    /**
+     * 首页分类栏缓存（与 rule.json 同目录的 {@code home.json}）。
+     *
+     * <p>用来记住这条规则上一次给出的 class/filters。规则自己把页码存在变量里、重进站点时
+     * 直接从深页渲染，那一页往往不带分类行，宿主每次重建界面就会把顶部标签整条丢掉；
+     * 本体的顶部分类栏是首页面自带的数组，不会因为翻页消失，所以这里把上一次那份留着顶上。
+     */
+    public static JSONObject homeCache(String id) {
+        return readJson(new File(dirOf(id == null ? "" : id), "home.json"));
+    }
+
+    public static void saveHomeCache(String id, JSONObject json) {
+        if (json == null || json.length() == 0) return;
+        writeRule(new File(dirOf(id == null ? "" : id), "home.json"), json);
+    }
+
     /** 规则原文（未做任何改写）。读坏时用 .bak 顶上并恢复主文件。 */
     public static JSONObject rule(String id) {
         String key = id == null ? "" : id;
