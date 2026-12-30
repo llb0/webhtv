@@ -3938,7 +3938,10 @@ public class HikerSpider extends Spider {
         if (tagAt == 0 && isSiteLayerLabel(cr.label)) credit(score, basis, top, RowRole.SITE, 180, "行首组名=站点层");
         // 整行写同一个变量键有两种：短剧那种「⇄ 展开平台枚举」（站点层），和分类栏本身。
         // 页面里另有 ⇄ 才算平台枚举 —— 分类栏点哪项都只是换大类，不会带 ⇄ 展开。
-        if (tagAt < 0 && !TextUtils.isEmpty(rowVarKey(row)))
+        // 单按钮不算一层：规则里「展开/收起」这类折叠按钮也写变量、也只有一个，
+        // 以前它靠这条判据拿了 160 分当上大类，翻过页回来时整页只剩它 + 分类栏两行，
+        // 大类就成了「展开」，分类和筛选一起消失。
+        if (tagAt < 0 && !single && !TextUtils.isEmpty(rowVarKey(row)))
             credit(score, basis, top, RowRole.SITE, pageSwitch ? 165 : 100,
                     pageSwitch ? "整行同一变量键(同页有⇄，平台枚举)" : "整行同一变量键(同页无⇄)");
         if (!single && hasSwitcher(row)) credit(score, basis, top, RowRole.SITE, 150, "含 ⇄ 平台切换器");
@@ -4039,6 +4042,8 @@ public class HikerSpider extends Spider {
     }
 
     private static int barScore(CtrlRow row) {
+        // 大类是一层导航，至少得有两个选项并列；单按钮（展开/收起/换仓）不是一层。
+        if (row.items == null || row.items.size() < 2) return 0;
         int base;
         switch (row.role) {
             case SITE: base = 100; break;
