@@ -5142,6 +5142,18 @@ public class HikerSpider extends Spider {
      */
     private List<List<ArticleList>> subChipRows(List<ArticleList> items, List<ArticleList> classRow) {
         List<List<ArticleList>> out = new ArrayList<>();
+        for (List<ArticleList> seg : chipSegments(items)) addChipRow(out, seg, classRow);
+        return out;
+    }
+
+    /**
+     * 页面上所有「同一层」的 chip 段，**不经过**「这一行能不能进筛选条」的角色过滤。
+     *
+     * <p>站点/平台那一层要的是原始分段：它的角色是 SITE，{@code addChipRow} 会以
+     * 「是站点层那一行」把它拒收，所以只扫 {@link #subChipRows} 的产物永远看不到平台枚举。
+     */
+    private List<List<ArticleList>> chipSegments(List<ArticleList> items) {
+        List<List<ArticleList>> out = new ArrayList<>();
         if (items == null) return out;
         int i = 0;
         while (i < items.size()) {
@@ -5166,7 +5178,7 @@ public class HikerSpider extends Spider {
                 String b = isSubChipItem(item) ? chipLayerKey(item) : "";
                 if (!TextUtils.isEmpty(b)) {
                     if (!seg.isEmpty() && !TextUtils.isEmpty(base) && !base.equals(b)) {
-                        addChipRow(out, seg, classRow);
+                        out.add(seg);
                         seg = new ArrayList<>();
                         base = b;
                     }
@@ -5174,7 +5186,7 @@ public class HikerSpider extends Spider {
                 }
                 seg.add(item);
             }
-            addChipRow(out, seg, classRow);
+            if (!seg.isEmpty()) out.add(seg);
             i = Math.max(j, i + 1);
         }
         return out;
@@ -5516,7 +5528,7 @@ public class HikerSpider extends Spider {
             // 含 ⇄ 的那一行是「站点层入口」：⇆ + 收藏/搜索/上新页 tab 这些按钮挨着排。
             // 它除 ⇆ 之外的成员都不是平台（日志实证：短剧页 站点:1 的唯一一项就是「短剧上新」，
             // 本体那一排站点是 七猫短剧/河马短剧/…）。只有整行都写同一个字面量键、真的在枚举时才收。
-            if (site && hasSwitcher(row) && TextUtils.isEmpty(rowVarKey(row))) {
+            if (site && hasSwitcher(row) && TextUtils.isEmpty(uniformChipKeys(row))) {
                 if (SpiderDebug.isEnabled()) {
                     SpiderDebug.log(TAG, "筛选 跳过站点入口行（含 ⇄、非枚举） 项=%d %s", row.size(), chipRowNames(row));
                 }
@@ -5575,35 +5587,76 @@ public class HikerSpider extends Spider {
         // 竖排文字枚举（text_*）进不了 plan.rows —— controlRows 只认 scroll_button/flex_button ——
         // 但规则确实用它在「站点/平台」这一层取值：聚合大全V2 短剧点 ⇄ 之后 push 的十个平台是
         // text_1，每条都 putMyVar('dj_plat',…)+refreshPage。只按控件行取，站点这一层永远空着。
-        // 带组名的维度行（类型/地区/年份/排序）在 subChipRows 里也会长得像「同键枚举」，
-        // 所以这里按「它属于某个带组名的控件行」把它们排掉，判据不靠名字。
+        // 这里必须扫「原始分段」而不是 subChipRows 的产物：那一行角色是 SITE，addChipRow 会以
+        // 「是站点层那一行」把它拒收（日志实证：扫产物时这一行根本看不见，站点组仍只有一项）。
         java.util.Set<ArticleList> labelled = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
         for (CtrlRow cr : plan.rows) {
             if (filterTagIndex(cr.items) < 0) continue;
             for (ArticleList it : cr.items) labelled.add(it);
         }
-        for (List<ArticleList> row : subChipRows(items, classRow)) {
+        for (List<ArticleList> row : chipSegments(items)) {
             if (!isEnumerationRow(row)) continue;
             if (taken.contains(row.get(0))) continue;
             if (labelled.contains(row.get(0))) continue;
             out.add(row);
             for (ArticleList it : row) taken.add(it);
+            if (SpiderDebug.isEnabled()) {
+                SpiderDebug.log(TAG, "筛选 站点枚举行 项=%d 写入口径=%s %s",
+                        row.size(), uniformChipKeys(row), chipRowNames(row));
+            }
         }
         return out;
     }
 
     /**
      * 这一行是不是「站点/平台」这一层的枚举：≥2 项、不含 ⇄（⇄ 是入口不是取值）、
-     * 每项都写同一个字面量键、且都盯在本页重算（{@code @lazyRule}+{@code refreshPage}）。
+     * 每项写的变量一口径相同且不含拼接键、且都盯在本页重算（{@code @lazyRule}+{@code refreshPage}）。
      *
-     * <p>三件事合起来才是枚举的形状：{@code [七猫短剧 ⇄][收藏][短剧上新][搜索]} 那种入口行
-     * 也会写变量，但键各不相同（{@code dj_showplat}/{@code dj_area_<平台>}），不是枚举。
+     * <p>「一口径相同」才是枚举的形状：平台的每一项都是同一组键
+     * （{@code dj_plat}/{@code dj_flt}/{@code dj_showplat}）写的；
+     * 而 {@code [七猫短剧 ⇄][收藏][短剧上新][搜索]} 那种入口行里，⇄ 只写 {@code dj_showplat}、
+     * 短剧上新写的是 {@code 'dj_area_'+平台} 这种由上层拼出来的键 —— 口径不同，不是枚举。
+     * 拼接键本身就是「子类」的标志（键随上层取值变），带它的行一律不当站点层。
      */
     private static boolean isEnumerationRow(List<ArticleList> row) {
         if (row == null || row.size() < 2) return false;
         if (hasSwitcher(row)) return false;
-        if (TextUtils.isEmpty(rowVarKey(row))) return false;
+        if (TextUtils.isEmpty(uniformChipKeys(row))) return false;
         return stateOnSamePage(row);
+    }
+
+    /** 行内每项「写了哪些字面量键」完全一样时返回那份口径；含拼接键（子类）或有一项不写键就返回空。 */
+    private static String uniformChipKeys(List<ArticleList> row) {
+        String sig = null;
+        for (ArticleList item : row) {
+            String one = chipKeySignature(item);
+            if (TextUtils.isEmpty(one) || one.startsWith(CONCAT_MARK)) return "";
+            if (sig == null) sig = one;
+            else if (!sig.equals(one)) return "";
+        }
+        return sig == null ? "" : sig;
+    }
+
+    /** 拼接键标志：{@code putMyVar('dj_area_'+plat, v)} / {@code ('dj_area_'+p, a)} —— 键由上层拼出来 = 子类。 */
+    private static final String CONCAT_MARK = "+";
+
+    private static final java.util.regex.Pattern CHIP_KEY_CONCAT = java.util.regex.Pattern.compile(
+            "(?:putMyVar\\(\\s*|\\()['\"][^'\"]+['\"]\\s*\\+");
+
+    /** 一项 chip 点击脚本的「写入口径」：写了哪些字面量键（排序后拼接）；含拼接键时前面加 {@link #CONCAT_MARK}。 */
+    private static String chipKeySignature(ArticleList item) {
+        if (item == null) return "";
+        String url = item.getUrl() == null ? "" : item.getUrl().trim();
+        if (TextUtils.isEmpty(url)) return "";
+        java.util.Set<String> keys = new java.util.TreeSet<>();
+        java.util.regex.Matcher m = CHIP_VAR.matcher(url);
+        while (m.find()) keys.add(m.group(1));
+        boolean concat = CHIP_KEY_CONCAT.matcher(url).find();
+        if (keys.isEmpty() && !concat) return "";
+        StringBuilder sb = new StringBuilder();
+        if (concat) sb.append(CONCAT_MARK);
+        for (String key : keys) sb.append(key).append(',');
+        return sb.toString();
     }
 
     /** 把一行控件按「点它去哪一份页面」的基址切段：基址一换就是另一层。 */
@@ -6390,7 +6443,7 @@ public class HikerSpider extends Spider {
         if (items == null || items.isEmpty()) return null;
         ArticleList switcher = null;
         try {
-            List<List<ArticleList>> rows = subChipRows(items, pickClassRow(items));
+            List<List<ArticleList>> rows = chipSegments(items);
             // 页面上已经能看到平台枚举（规则的 ⇄ 处于展开态）就不用再点：点它只会把枚举收回。
             boolean enumerated = false;
             for (List<ArticleList> row : rows) if (isEnumerationRow(row)) enumerated = true;
