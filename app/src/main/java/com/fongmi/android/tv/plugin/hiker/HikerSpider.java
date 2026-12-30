@@ -5426,12 +5426,21 @@ public class HikerSpider extends Spider {
     }
 
     /** chip 地址去掉点击脚本后的那部分（{@code base@rule=…} / {@code base@lazyRule=…}）。 */
+    /**
+     * chip 地址去掉点击脚本、再去掉已知宿主标记后的那部分（{@code base@rule=…} / {@code base@lazyRule=…}）。
+     *
+     * <p>标记（{@code #noLoading#}{@code #noRecordHistory#}…）不进基址：同一条规则渲染同一排 chip 时，
+     * 选中项与其它项的标记本来就不一样（聚合大全V2 影视那一排是 {@code #noLoading#} 对
+     * {@code #noLoading##noRecordHistory#}）。按带标记的原文比，一整排会被劈成两层，
+     * 第一段被当分类栏排掉、第二段被当站点层收走，「精选推荐/电影/剧集/综艺/动漫」就只剩一个。
+     * 真正决定层次的是「点它去哪一份页面」，也就是去掉标记后的地址。
+     */
     private static String chipBaseOf(String url) {
         if (TextUtils.isEmpty(url)) return "";
         int at = url.indexOf("@rule=");
         if (at < 0) at = url.indexOf("@lazyRule=");
         if (at < 0) return "";
-        return url.substring(0, at);
+        return com.fongmi.hiker.engine.HikerEngine.stripPathTags(url.substring(0, at)).trim();
     }
 
     private static int pageEntryCount(List<ArticleList> row) {
@@ -5583,7 +5592,30 @@ public class HikerSpider extends Spider {
     private static boolean isSiteLayerRow(List<ArticleList> row) {
         if (row == null || row.isEmpty()) return false;
         if (hasSwitcher(row)) return true;
+        // 站点/平台枚举是「同页换源」：点它写同一个变量再重算这一页，人不离开本页。
+        // 另一排长得一模一样的 chip 是「换一份页面」（聚合大全V2 音乐的 首页/分类/榜单，
+        // 脚本里没有 refreshPage，返回的是另一个 hiker://page）—— 那属于本页的子类，不是站点层。
+        // 只按「写同一个字面量键」收，这两种就被并成一层：站点组里混进 tab 页、tab 页又进不了
+        // 「分类」组，音乐那一页筛选整条是空的。
+        if (!stateOnSamePage(row)) return false;
         return !TextUtils.isEmpty(rowVarKey(row));
+    }
+
+    /**
+     * 行内每一项都是「盯在本页重算状态」：点击走 {@code @lazyRule=} 并 {@code refreshPage}。
+     *
+     * <p>换页（{@code @rule=}）且不重算本页的那一项，说明点它是打开另一份页面 —— 那不是站点枚举。
+     * 判据只用规则脚本里的这两个事实，不看站点名、不看类名。
+     */
+    private static boolean stateOnSamePage(List<ArticleList> row) {
+        if (row == null || row.isEmpty()) return false;
+        for (ArticleList item : row) {
+            if (item == null) return false;
+            String url = item.getUrl() == null ? "" : item.getUrl().trim();
+            if (TextUtils.isEmpty(url)) return false;
+            if (url.contains("@rule=") && !url.contains("refreshPage")) return false;
+        }
+        return true;
     }
 
     /** 行内所有 chip 都写同一个字面量键时返回该键；有一项不是（键是表达式/没有点击脚本）就返回 null。 */

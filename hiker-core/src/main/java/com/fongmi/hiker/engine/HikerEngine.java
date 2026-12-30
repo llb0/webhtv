@@ -475,6 +475,16 @@ public final class HikerEngine {
      * {@code hiker://page/text#fullTheme#readTheme#}，通配只吃掉第一对（{@code #fullTheme#}），
      * 剩下 {@code textreadTheme#}，页面表里就再也找不到 {@code text} 这一页了。
      */
+    /**
+     * 宿主标记以外的那部分地址：{@code hiker://empty#noLoading##noRecordHistory#} → {@code hiker://empty}。
+     *
+     * <p>判「这条 chip 属于哪一层」时用：标记段是渲染指令，不代表「点它去哪一份页面」，
+     * 同一排 chip 的选中项与非选中项标记本来就不同，按原文比会把一整排劈成两层。
+     */
+    public static String stripPathTags(String path) {
+        return clearPathTag(path);
+    }
+
     private static String clearPathTag(String path) {
         if (TextUtils.isEmpty(path)) return path;
         String out = path;
