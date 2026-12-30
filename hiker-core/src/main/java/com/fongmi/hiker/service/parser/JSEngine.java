@@ -1242,10 +1242,10 @@ public class JSEngine {
         if (isUndefined(options)) {
             options = null;
         }
-        Map<String, Object> op = null;
-        if (options != null) {
-            op = HttpHelper.generatePostOps((Map<String, Object>) options);
-        }
+        // 本体 post(url) 不带 options 时也会生成 POST 选项（generatePostOps(null) → method=POST），
+        // 以前宿主这里留空，post 退化成 GET，站点只接受 POST 时直接拿不到数据。
+        Map<String, Object> op = HttpHelper.generatePostOps(
+                options == null ? null : (Map<String, Object>) options);
         if (request) {
             return text(fetch(url, generateRequestOptions(op), ruleKey));
         }
