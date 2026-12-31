@@ -4858,7 +4858,8 @@ private boolean runtimeHasSourceBundle;
         mBinding.osd.getRoot().setVisibility(View.GONE);
         mPictureView.bindCover(mHistory == null ? "" : mHistory.getVodPic(), null, mHistory == null ? "" : mHistory.getVodName());
         mBinding.video.requestFocus();
-        if (mPiP != null) mPiP.disableAutoEnter(this);
+        // 电视端的 PiP 只有一个出口 setAutoEnterEnabled：小窗没有视频画面，要显式压掉系统切后台自动进画中画。
+        if (mPiP != null) mPiP.setAutoEnterEnabled(this, false);
     }
 
     /** 封面形态（漫画交出播放器之后的小窗），与图集形态互斥判断用。 */
@@ -5032,6 +5033,8 @@ private boolean runtimeHasSourceBundle;
         mComicResult = null;
         mComicChapters = null;
         mComicPosition = -1;
+        // 回到视频链路：把切后台自动进画中画按页面策略恢复（小窗形态压掉过）。
+        if (mPiP != null) mPiP.setAutoEnterEnabled(this, true);
     }
 
     private boolean isPictureMode() {
