@@ -516,7 +516,7 @@ public class HikerPageSession {
                 }
                 if (repainted != null && !repainted.has("error")) {
                     // 重绘后的整页状态里带上提示：页面先转 toast 再照常渲染这一页（见 hiker-view 的 renderState）。
-                    repainted.put("toast", toast);
+                    put(repainted, "toast", toast);
                     return repainted;
                 }
             }
