@@ -188,7 +188,7 @@ public final class HikerEngine {
         HikerLog.d("%s start id=%s jsRule=%s page=%d paramsLen=%d htmlLen=%d", type, rule.getTitle(),
                 StringUtil.isEmpty(findRule) ? "" : findRule.substring(0, Math.min(24, findRule.length())),
                 rule.getPage(), rule.getParams() == null ? 0 : rule.getParams().length(), html.length());
-        if (jsRule) return runPageJs(search, target, rule, findRule, html);
+        if (jsRule) return runPageJs(search, target, rule, findRule, html, localOnly);
 
         final CountDownLatch latch = new CountDownLatch(1);
         final List<ArticleList> holder = new ArrayList<>();
@@ -221,17 +221,43 @@ public final class HikerEngine {
     }
 
     /** 页面 JS 解析（首页/搜索共用一个回调；两者的差别只在 MY_TYPE 与 MY_KEYWORD 注入）。 */
-    private static List<ArticleList> runPageJs(boolean search, String target, ArticleListRule rule, String findRule, String html) {
+    private static List<ArticleList> runPageJs(boolean search, String target, ArticleListRule rule, String findRule,
+                                              String html, boolean localOnly) {
         List<ArticleList> result = new ArrayList<>();
+        String curTarget = target;
+        String curFind = findRule;
+        String curHtml = html;
         // 手册里 refreshPage 就是「重算本页」：宿主没有那个界面可以重刷，等价做法是把这次页面脚本
         // 立即再跑一遍（规则常在第一轮取 cookie / 打时间戳，第二轮才出列表）。最多补两轮，防死循环。
         for (int round = 0; round <= MAX_REFRESH_RERUN; round++) {
-            result = runPageJsOnce(search, target, rule, findRule, html, round);
+            result = runPageJsOnce(search, curTarget, rule, curFind, curHtml, round);
             if (!result.isEmpty()) return result;
             if (!lastRunRefreshed) return result;
             HikerLog.d("%s页面脚本调用 refreshPage，重跑第 %d 次 rule=%s", search ? "搜索" : "首页", round + 1, rule.getTitle());
+            // refreshPage 之前脚本常已把 MY_RULE 改成了另一页（换分类/换「这一期」，8.83 里那是活对象）：
+            // 重跑必须按改后的规则重算地址与解析脚本，否则拿旧 html 再跑一遍只会原样再空一遍。
+            // 搜索的重跑仍用搜索那段的脚本与地址（规则对象上的 url/find_rule 是首页那一套，不能串过来）。
+            String nextFind = search || StringUtil.isEmpty(rule.getFind_rule()) ? curFind : rule.getFind_rule();
+            String nextTarget = search ? curTarget : nextPageTarget(rule, curTarget);
+            if (!TextUtils.equals(nextTarget, curTarget)) {
+                boolean pseudo = isPseudoPageUrl(nextTarget);
+                curHtml = localOnly || pseudo ? "" : fetch(rule, nextTarget);
+                HikerLog.d("%s refreshPage 后按规则新地址重新取页 rule=%s url=%s htmlLen=%d",
+                        search ? "搜索" : "首页", rule.getTitle(), nextTarget, curHtml.length());
+                curTarget = nextTarget;
+            }
+            curFind = nextFind;
         }
         return result;
+    }
+
+    /** refreshPage 重跑用的地址：规则对象上的 url 经 proxy / {@code .js:} 处理，空则沿用原地址。 */
+    private static String nextPageTarget(ArticleListRule rule, String fallback) {
+        String url = rule == null ? "" : rule.getUrl();
+        if (StringUtil.isEmpty(url)) return fallback;
+        if (StringUtil.isNotEmpty(rule.getProxy())) url = proxyUrl(url, rule.getProxy());
+        url = evalUrlScript(url, rule);
+        return StringUtil.isEmpty(url) ? fallback : url;
     }
 
     /** 上一轮页面脚本是不是靠 refreshPage 提前结束的（而不是正常回调了空列表）。 */

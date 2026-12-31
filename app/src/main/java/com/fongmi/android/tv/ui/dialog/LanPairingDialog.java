@@ -22,6 +22,7 @@ import com.fongmi.android.tv.server.LanPeers;
 import com.fongmi.android.tv.server.Server;
 import com.fongmi.android.tv.theme.WebHtvAlertDialogBuilder;
 import com.fongmi.android.tv.utils.ResUtil;
+import com.fongmi.android.tv.utils.ScanTask;
 import com.fongmi.android.tv.utils.Util;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.Task;
@@ -37,6 +38,9 @@ import java.util.Map;
 import java.util.Set;
 
 public final class LanPairingDialog {
+
+    /** 发起配对的同网扫描最多等这么久：扫不齐也先列出来，用户还能自己去推送页扫。 */
+    private static final long SCAN_TIMEOUT_MS = 8000L;
 
     private LanPairingDialog() {
     }
@@ -96,6 +100,9 @@ public final class LanPairingDialog {
         WebHtvAlertDialogBuilder builder = builder(activity);
         Context context = builder.getContext();
         LinearLayout content = LanRemotePairDialog.content(context);
+        // 「发起配对」是主动方向（本机去找对方、由本机核对指纹并输对方屏幕上的配对码），
+        // 它和下面那一整块「接收」不是一件事：放在最上面，按遥控器进页面第一下就能看到。
+        MaterialButton pair = button(content, R.string.lan_pairing_pair_device);
         TextView status = LanRemotePairDialog.text(content, false);
         TextView policy = LanRemotePairDialog.text(content, false);
         policy.setText(R.string.lan_pairing_policy);
@@ -103,9 +110,6 @@ public final class LanPairingDialog {
         enabled.setText(R.string.lan_pairing_toggle);
         content.addView(enabled);
         MaterialButton generate = button(content, R.string.lan_pairing_new_code);
-        // 「生成配对码」是等对方来配对（本机当接收端）；「配对」是本机主动向已发现的设备发起配对请求，
-        // 两个方向各一个入口，不用先走投屏才能发起配对。
-        MaterialButton pair = button(content, R.string.lan_pairing_pair_device);
         TextView code = LanRemotePairDialog.text(content, true);
         TextView digest = LanRemotePairDialog.text(content, true);
         MaterialButton devices = button(content, R.string.lan_pairing_entry);
@@ -123,7 +127,7 @@ public final class LanPairingDialog {
         if (!LanRemotePairDialog.open(owner, dialog, refresh)) return;
         // 遥控器进来时焦点原本落在可选中/可聚焦的说明文字上，要连按几次方向键才走到第一个开关。
         // 这里直接把焦点放到“接收端开关”上，进页面按一下上下左右就能操作。
-        focusFirst(dialog, scroll, content, enabled);
+        focusFirst(dialog, scroll, content, pair);
 
         class Manager {
             void run(Operation operation) {
@@ -229,7 +233,12 @@ public final class LanPairingDialog {
              */
             void chooseTarget() {
                 pair.setEnabled(false);
+                status.setText(R.string.lan_pairing_pair_scanning);
+                // 先扫一遍同网设备：只靠「发现缓存」时，对方如果没被推送/投屏扫过就不在列表里，
+                // 用户看到的就是「两台机在同一局域网却互相发现不了」。扫描与推送同一套探测
+                // （逐个试 9978~9998 的 /device），扫完再把缓存里的设备并进来。
                 Task.execute(() -> {
+                    scanLan();
                     List<Device> targets = new ArrayList<>();
                     List<String> labels = new ArrayList<>();
                     try {
@@ -249,11 +258,21 @@ public final class LanPairingDialog {
                     } catch (RuntimeException ignored) {
                         // 发现列表读不出来就按「没发现」处理，别把界面卡在这里。
                     }
+                    // 扫描期间状态行显示的是「正在扫描…」，回到这一页要把接收状态写回去。
+                    // 快照在后台线程读好再交给界面，别在主线程读控制器/证书。
+                    Snapshot afterScan;
+                    try {
+                        afterScan = read();
+                    } catch (RuntimeException e) {
+                        afterScan = null;
+                    }
+                    Snapshot restore = afterScan;
                     App.post(() -> {
                         if (!dialog.isShowing()) {
                             pair.setEnabled(true);
                             return;
                         }
+                        if (restore != null) render(restore);
                         if (targets.isEmpty()) {
                             Notify.show(R.string.lan_pairing_pair_no_device);
                             pair.setEnabled(true);
@@ -266,6 +285,33 @@ public final class LanPairingDialog {
                         LanRemotePairDialog.open(owner, picker, () -> pair.setEnabled(true));
                     });
                 });
+            }
+
+            /** 同网扫描（不拉起本机接收服务），最多等 SCAN_TIMEOUT_MS，扫到多少算多少。 */
+            void scanLan() {
+                java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+                ScanTask scan = new ScanTask(new ScanTask.Listener() {
+                    @Override
+                    public void onFind(Device device) {
+                        // ScanTask 已经把设备落库（Device.save），这里只需要知道「扫完了」。
+                    }
+
+                    @Override
+                    public void onFinish() {
+                        latch.countDown();
+                    }
+                });
+                try {
+                    scan.startScanOnly();
+                    latch.await(SCAN_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                } catch (RuntimeException e) {
+                    // 扫描本身失败不该挡住配对：缓存里有设备就照样列出来。
+                    android.util.Log.w("LanPairing", "同网扫描失败：" + e);
+                } finally {
+                    scan.stop();
+                }
             }
 
             void start(Device target) {

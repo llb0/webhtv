@@ -1615,6 +1615,14 @@
 
         </FrameLayout>
 
+        <!-- 预览小窗的「封面模式」：小说/漫画线路不喂给播放器，小窗改成显示作品封面，
+             点小窗进阅读器。压在加载圈与详情控制层之上，只在这一模式下可见。 -->
+        <com.fongmi.android.tv.ui.custom.PictureView
+            android:id="@+id/inlineCover"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone" />
+
         <com.fongmi.android.tv.ui.custom.LutQuickPanel
             android:id="@+id/lutQuick"
             android:layout_width="match_parent"

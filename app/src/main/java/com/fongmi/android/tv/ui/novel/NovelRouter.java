@@ -158,6 +158,32 @@ public final class NovelRouter {
         // 刚关闭 / 属于已关阅读器的在途切章：都是返回后残留的回调，不再拉起
         if (shouldSuppressRelaunch()) return false;
 
+        return launch(ctx, kind, result, siteKey, flag, vodId, vodName, vodPic, currentEpisode, chapters);
+    }
+
+    /**
+     * 详情页小窗「封面模式」点开时的入口：确定是阅读器路由就直接重新拉起，不再过
+     * {@link #guardInlinePlay} 里那套「阅读器已在前台 / 刚关闭就抑制」的判断。
+     *
+     * <p>那条抑制判断是为「播放器刚要起播」准备的，用在这里会把「用户明确点了一下小窗」
+     * 吞掉；而这里拿到的 Result 当初就是走阅读器路由进的门，重复拉起不会错。
+     * 不命中阅读器路由时返回 false，调用方保持原样。
+     */
+    public static boolean openReaderAgain(Context ctx, Result result,
+                                          String siteKey, String flag,
+                                          String vodId, String vodName, String vodPic,
+                                          Episode currentEpisode, List<Episode> chapters) {
+        if (ctx == null || result == null) return false;
+        int kind = readerUrlKind(result);
+        if (kind == 0) kind = kindBySiteRule(siteKey, result);
+        if (kind == 0) return false;
+        return launch(ctx, kind, result, siteKey, flag, vodId, vodName, vodPic, currentEpisode, chapters);
+    }
+
+    /** 真正把阅读器拉起来：kind 已确定，payload/章节/缓存键在这里一次性组装。 */
+    private static boolean launch(Context ctx, int kind, Result result, String siteKey, String flag,
+                                  String vodId, String vodName, String vodPic,
+                                  Episode currentEpisode, List<Episode> chapters) {
         if (ctx instanceof NovelReaderHost) setHost((NovelReaderHost) ctx);
 
         String payload = readerPayload(result);

@@ -9,7 +9,8 @@
     <string name="lan_pairing_loading">正在读取局域网授权…</string>
     <string name="lan_pairing_preparing">安全接收尚未就绪。请稍后重试生成配对码。</string>
     <string name="lan_pairing_new_code">生成配对码</string>
-    <string name="lan_pairing_pair_device">配对</string>
+    <string name="lan_pairing_pair_device">发起配对</string>
+    <string name="lan_pairing_pair_scanning">正在扫描同一局域网内的设备…</string>
     <string name="lan_pairing_pair_pick">选择要发起配对的设备</string>
     <string name="lan_pairing_pair_no_device">没有发现可配对的设备。请确认对方已开启局域网控制接收、与本次操作在同一局域网，并且还没有配对过。</string>
     <string name="lan_pairing_pair_done">配对完成，现在可以正常控制了。</string>

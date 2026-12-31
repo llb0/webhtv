@@ -12467,9 +12467,9 @@ private void setupSeekPreview() {
         params.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM);
         mBinding.progressLayout.addOverlayView(mBinding.audioStage, params);
         mBinding.audioStage.bringToFront();
-        // TV 歌曲舞台自动判断已暂时关闭，重挂 overlay 时也必须保持隐藏。
-        mAudioStageVisible = false;
-        mBinding.audioStage.setVisibility(View.GONE);
+        // 与手机端一致：重挂 overlay 不改变音频舞台的显示状态，只由判据决定。
+        mAudioStageVisible = shouldUseImmersiveAudio();
+        mBinding.audioStage.setVisibility(mAudioStageVisible ? View.VISIBLE : View.GONE);
     }
 
 private void setupAudioStageFocusFeedback() {
@@ -13954,11 +13954,13 @@ private void refreshLyrics() {
     }
 
 private void refreshLyricsNow() {
+        // 顺序与手机端 updateAudioOnlyState() 一致：先按当前播放内容认定「这一集是不是音频」，
+        // 再据此决定音频舞台。反过来（先判舞台、后认内容）会让刚交付的音频结果永远进不了舞台。
+        if (service() != null) setAudioOnly(mImmersiveAudioRequested || LyricsController.isAudioOnly(player()));
         boolean audioContent = shouldUseImmersiveAudio();
         setAudioStageVisible(audioContent);
         if (mLyrics == null || service() == null) return;
         int seq = ++mLyricsRefreshSeq;
-        setAudioOnly(LyricsController.isAudioOnly(player()));
         if (!audioContent) {
             mLyrics.refresh(player(), false);
             scheduleRefreshKaraoke(seq, false, 0);
@@ -14021,8 +14023,10 @@ private void setAudioStageVisible(boolean visible) {
     }
 
     private boolean shouldUseImmersiveAudio() {
-        // TV 端只接受音频源入口或用户手动选择，不能再根据标题和早期轨道状态猜测。
-        return PlayerSetting.isImmersiveAudioMode() && mImmersiveAudioRequested;
+        // 与手机端判据一致：显式音频入口（含用户手动选择）+ 结构判据（无视频轨/有音频轨/地址是音频文件）
+        // + 文本判据（站点名/片名像音乐、有声书）。2026-07 曾单端收窄成「只认显式入口」，
+        // 结果只在 url 上标注音频的规则（站点名不含 [音]/[听]）在电视端全部落到视频界面。
+        return PlayerSetting.isImmersiveAudioMode() && (mImmersiveAudioRequested || isAudioOnly() || isMusicLike());
     }
 
 private AudioPlaybackResolver.Resolved takeImmersiveAudioLaunch() {

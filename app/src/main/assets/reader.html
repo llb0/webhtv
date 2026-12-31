@@ -1563,6 +1563,13 @@ $('readingStatusBar').addEventListener('click', function(e){
 
 /* ---------- 正文点击（中间呼出/左右翻页） ---------- */
 var swipeConsumed = false;   // 本次触摸已作为滑动翻页处理，抑制随后触发的 click
+/**
+ * 长按加书签的计时器。触摸处理器里每个分支都会先 clearTimeout(pressTimer)，
+ * 所以它必须在首次触摸之前就有值：以前这里没有声明，第一次触碰就抛
+ * ReferenceError（clearTimeout 读到未声明的标识符），后面的翻页/手势收尾全被跳过，
+ * 表现为「点了没反应、滑完状态还留着」。声明为 null 后 clearTimeout(null) 是空操作。
+ */
+var pressTimer = null;
 $('reader').addEventListener('click', function(e){
     if(swipeConsumed){ swipeConsumed = false; return; }
     if(e.target.closest('.pill-opt') || e.target.closest('button') || e.target.closest('a')) return;
@@ -3307,9 +3314,12 @@ function comicShowPage(i){
     var img = $('comicPageImg');
     if(img){
         img.src = DATA.images[i];
-        // 前后各取一张：左右翻页时下一张已经在路上，不用等；再远的等翻到再取。
+        // 前后各取两张：单张漫画图常有一两兆，取一张要几秒，只预取一张时第二页仍然在等；
+        // 再远的等翻到再取（再多会跟当前页抢同一条带宽）。
         prefetchComicPage(i + 1);
+        prefetchComicPage(i + 2);
         prefetchComicPage(i - 1);
+        prefetchComicPage(i - 2);
     }
     updateComicInfo();
     reportProgress();

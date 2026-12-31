@@ -905,6 +905,10 @@ public class HikerPageSession {
                 // 会话里的规则对象是常驻的，MY_KEYWORD 会跟着它留下来：不主动清空的话，
                 // 搜索完再回首页/目录，脚本读到的还是上一次的关键词。海阔里这不是同一个页面，不该串。
                 page.rule.setEnv("MY_KEYWORD", "");
+                // 非搜索分支以前漏了 preRule：规则靠 preRule 写进去的变量（藏书阁的 myCollection /
+                // remoteUrl）一个都没写，页面脚本里 require 到的地址就成了空串，整页只剩
+                // 「规则脚本没有给出页面内容」。本体首页解析前照样先跑 preRule，这里对齐。
+                HikerEngine.preRule(page.rule);
                 items = HikerEngine.home(page.rule, page.url);
             }
             if (items != null) page.raw.addAll(items);

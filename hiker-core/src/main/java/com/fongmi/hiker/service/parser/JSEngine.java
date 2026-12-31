@@ -21,6 +21,7 @@ import com.fongmi.hiker.engine.HikerEngine;
 import com.fongmi.hiker.model.MovieRule;
 import com.fongmi.hiker.ui.home.model.ArticleList;
 import com.fongmi.hiker.ui.home.model.ArticleListRule;
+import com.fongmi.hiker.ui.home.model.ArticleListPageRule;
 import com.fongmi.hiker.utils.FileUtil;
 import com.fongmi.hiker.utils.HttpParser;
 import com.fongmi.hiker.utils.M3u8Utils;
@@ -394,7 +395,14 @@ public class JSEngine {
             
             ScriptableObject.putProperty(scope, "javaContext", org.mozilla.javascript.Context.javaToJS(this, scope));//配置属性 javaContext:当前类JSEngine的上下文
             ScriptableObject.putProperty(scope, "javaLoader", org.mozilla.javascript.Context.javaToJS(clazz.getClassLoader(), scope));//配置属性 javaLoader:当前类的JSEngine的类加载器
-            Object re = rhino.evaluateString(scope, js, clazz.getSimpleName(), 1, null);
+            Object re;
+            try {
+                re = rhino.evaluateString(scope, js, clazz.getSimpleName(), 1, null);
+            } finally {
+                // 点击脚本（@lazyRule）改写 MY_RULE 之后，宿主紧接着要按改写后的规则重算本页，
+                // 所以回写必须在这一步之前完成（叠在求值的 finally 里，抛错也照样回写）。
+                syncMyRule(scope);
+            }
             if (re instanceof String) {
                 return (String) re;
             } else if (re instanceof Undefined) {
@@ -457,6 +465,7 @@ public class JSEngine {
 
     private void runScript(String js, String callbackKey, boolean isCustomCatchError) {
         String runJSStr = allFunctions + "\n" + getReplaceJS(js);//运行js = allFunctions + js
+        // 这次求值要回写哪条规则：由拼脚本时的 getMyRule 登记，这里取走（取走即清，避免串到下一次）。
         org.mozilla.javascript.Context rhino = org.mozilla.javascript.Context.enter();
         initRhino(rhino);
         try {
@@ -465,7 +474,12 @@ public class JSEngine {
             
             ScriptableObject.putProperty(scope, "javaContext", org.mozilla.javascript.Context.javaToJS(this, scope));//配置属性 javaContext:当前类JSEngine的上下文
             ScriptableObject.putProperty(scope, "javaLoader", org.mozilla.javascript.Context.javaToJS(clazz.getClassLoader(), scope));//配置属性 javaLoader:当前类的JSEngine的类加载器
-            rhino.evaluateString(scope, runJSStr, clazz.getSimpleName(), 1, null);
+            try {
+                rhino.evaluateString(scope, runJSStr, clazz.getSimpleName(), 1, null);
+            } finally {
+                // 脚本中途抛错也要回写：本体里赋值是即时生效的，前面写进去的字段照样算数。
+                syncMyRule(scope);
+            }
         } catch (Exception e) {
             if (!isCustomCatchError) {
                 setError("JS编译出错：" + e.getMessage(), callbackKey, new JSONObject());
@@ -539,6 +553,162 @@ public class JSEngine {
         return "var " + name + " = '" + Utils.escapeJavaScriptString(value == null ? "" : value) + "';\n";
     }
 
+    /**
+     * 「这段脚本要回写哪条规则」：{@link #getMyRule} 拼脚本时按一次性的 {@code __MYRULE_ID} 登记，
+     * 求值结束时 {@link #syncMyRule} 按脚本里那个 id 取回并清掉。
+     *
+     * <p>为什么不用 ThreadLocal 记「当前这条」：拼脚本和求值不一定在同一层紧挨着
+     * （脚本先拼好交给引擎、中间可能又拼了别的规则的 prelude），ThreadLocal 只带「最后一次」，
+     * 会串到别的规则上。id 跟着脚本走，串不了；脚本嵌套求值（{@code require} 另一页）时
+     * 每段脚本也各回各的规则。
+     *
+     * <p>规则对象本身也不走 JS 全局（脚本能拿到它就成了第二条写路径），只回传这份 JSON 副本。
+     */
+    private static final java.util.Map<String, ArticleListRule> LIVE_RULES =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 规则对象「属性名 → setter」，一条规则只反射一次（每次求值都反射 40 个方法太贵）。 */
+    private static final java.util.Map<String, Method> RULE_SETTERS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static volatile boolean RULE_SETTERS_READY;
+
+    private static void ensureRuleSetters() {
+        if (RULE_SETTERS_READY) return;
+        synchronized (JSEngine.class) {
+            if (RULE_SETTERS_READY) return;
+            for (Method method : ArticleListRule.class.getMethods()) {
+                String name = method.getName();
+                if (!name.startsWith("set") || name.length() <= 3) continue;
+                if (method.getParameterTypes().length != 1) continue;
+                String prop = name.substring(3);
+                if (prop.isEmpty()) continue;
+                String field = Character.toLowerCase(prop.charAt(0)) + prop.substring(1);
+                RULE_SETTERS.put(field, method);
+            }
+            RULE_SETTERS_READY = true;
+        }
+    }
+
+    /**
+     * 把脚本改写过的 {@code MY_RULE} 交回宿主规则对象（8.83：MY_RULE 就是那条规则本身）。
+     *
+     * <p>比对口径：以本次下发的那份 JSON 为基准，逐字段比 JSON 文本，只写回**真改过**的字段。
+     * 这样脚本里常见的 {@code Object.assign({}, MY_RULE)}／{@code MY_RULE.pageList = …} 都成立，
+     * 而「只是读了一遍」的字段不会被无意义地重写（写回会覆盖宿主上更完整的对象，例如 pageList 里的对象）。
+     * 基准里没有、跑完也不见了的字段（脚本 {@code delete MY_RULE.xxx}）按清空处理。
+     */
+    private void syncMyRule(Scriptable scope) {
+        if (scope == null) return;
+        ArticleListRule rule = null;
+        try {
+            Object idObj = ScriptableObject.getProperty(scope, "__MYRULE_ID");
+            String id = idObj == null || idObj == Undefined.instance ? "" : Context.toString(idObj);
+            if (id.isEmpty()) return;
+            rule = LIVE_RULES.remove(id);
+            if (rule == null) return;
+            Object obj = ScriptableObject.getProperty(scope, "__MYRULE_OBJ");
+            Object seedObj = ScriptableObject.getProperty(scope, "__MYRULE_SEED");
+            if (!(obj instanceof Scriptable)) return;
+            String seedJson = String.valueOf(Context.toString(seedObj));
+            String nowJson = stringifyScriptable(scope, obj);
+            if (TextUtils.isEmpty(nowJson)) return;
+            JSONObject seed = JSON.parseObject(seedJson);
+            if (seed == null) {
+                // 基准取不出来就不能回写：没有基准时每个字段都会被当成「改过」，
+                // 整对象覆盖一遍反而会把宿主上更完整的对象（pageList/params）写坏。
+                HikerLog.w("MY_RULE 回写跳过（基准解析失败） rule=%s", rule.getTitle());
+                return;
+            }
+            JSONObject now = JSON.parseObject(nowJson);
+            if (now == null) return;
+            ensureRuleSetters();
+            int changed = 0;
+            String changedKeys = "";
+            for (java.util.Map.Entry<String, Object> entry : now.entrySet()) {
+                String key = entry.getKey();
+                Object value = entry.getValue();
+                String nowText = JSON.toJSONString(value);
+                Object old = seed.get(key);
+                String oldText = old == null ? null : JSON.toJSONString(old);
+                if (nowText.equals(oldText)) continue;
+                if (applyRuleField(rule, key, value)) {
+                    changed++;
+                    changedKeys = changedKeys + key + " ";
+                }
+            }
+            for (String key : seed.keySet()) {
+                if (now.containsKey(key)) continue;
+                if (applyRuleField(rule, key, null)) {
+                    changed++;
+                    changedKeys = changedKeys + "-" + key + " ";
+                }
+            }
+            if (changed > 0) {
+                HikerLog.d("MY_RULE 回写 rule=%s 字段=%d %s url=%s", rule.getTitle(), changed,
+                        changedKeys.trim(), rule.getUrl());
+            }
+        } catch (Throwable e) {
+            // 回写失败不能牵连这一页：脚本自己的读写已经在它那次求值里生效过了。
+            HikerLog.w("MY_RULE 回写失败 rule=%s err=%s", rule == null ? "" : rule.getTitle(), e.toString());
+        }
+    }
+
+    /** 单个字段写回：只认宿主规则上真实存在的 setter，认不出的字段留在脚本那份对象里不管。 */
+    private boolean applyRuleField(ArticleListRule rule, String key, Object value) {
+        if (key == null) return false;
+        Method setter = RULE_SETTERS.get(key);
+        if (setter == null) return false;
+        try {
+            Class<?> type = setter.getParameterTypes()[0];
+            if (value == null) {
+                // 脚本 delete 掉一个字段：只有字符串字段能表达「清空」，数字/列表维持原值。
+                if (type == String.class) setter.invoke(rule, (Object) null);
+                else return false;
+                return true;
+            }
+            if (type == String.class) {
+                Object text = value instanceof String ? value : JSON.toJSONString(value);
+                setter.invoke(rule, String.valueOf(text));
+            } else if (type == int.class || type == Integer.class) {
+                if (!(value instanceof Number)) return false;
+                setter.invoke(rule, ((Number) value).intValue());
+            } else if (type == long.class || type == Long.class) {
+                if (!(value instanceof Number)) return false;
+                setter.invoke(rule, ((Number) value).longValue());
+            } else if (java.util.List.class.isAssignableFrom(type)) {
+                setter.invoke(rule, JSON.parseArray(JSON.toJSONString(value), ArticleListPageRule.class));
+            } else {
+                return false;
+            }
+            return true;
+        } catch (Throwable e) {
+            HikerLog.w("MY_RULE 回写字段失败 key=%s err=%s", key, e.toString());
+            return false;
+        }
+    }
+
+    /** 用引擎自己的 JSON.stringify 取脚本那份对象的文本（规则对象可能是 NativeObject/NativeArray 组合）。 */
+    private static String stringifyScriptable(Scriptable scope, Object obj) {
+        Context cx = Context.getCurrentContext();
+        if (cx == null) return "";
+        Object text = NativeJSON.stringify(cx, scope, obj, null, null);
+        if (text == null || text == Undefined.instance) return "";
+        return Context.toString(text);
+    }
+
+    /**
+     * 8.83 的 {@code MY_RULE} 是宿主里那条规则对象本身（活对象），不是副本：
+     * 规则用 {@code MY_RULE.url = …}／{@code Object.assign(MY_RULE, …)} 改写它之后，
+     * 宿主紧接着读 {@code rule.getUrl()/getFind_rule()} 拿到的是**改后的值**——
+     * 藏书阁的 frameLoad 就是靠这一点把「这一期」换成「这一类的文章列表」，
+     * 故事会的分类 chip 用 {@code Object.assign(MY_RULE, {title,url,pages,pageList})} 换一页。
+     *
+     * <p>宿主以前发的是 {@code JSON.parse(my_rule)} 的副本，脚本写进去的值脚本自己能读、
+     * 宿主读不到，于是点完 chip 重算本页拿到的还是旧地址：页面纹丝不动，看着就是「点了没反应」。
+     * 这里按本体的语义补一条回写通道：脚本跑完之后把 {@code MY_RULE} 的最终 JSON 交回 Java
+     * （{@link #syncMyRule}），逐字段比对最初下发的那份副本，只把**真改过的字段**写回同一个规则对象。
+     * 用「跑完回写」而不是「字段级代理」，是因为规则对 MY_RULE 用的是整对象操作
+     * （{@code Object.assign}／{@code delete}／{@code JSON.stringify}），只有真对象才全部成立。
+     */
     public static String getMyRule(Object rule) {
         String ruleTitle = "";
         String displayName = null;
@@ -549,8 +719,23 @@ public class JSEngine {
             ruleTitle = ((MovieRule) rule).getTitle();
             displayName = ((MovieRule) rule).getDisplayName();
         }
-        return "const my_rule = '" + Utils.escapeJavaScriptString(JSON.toJSONString(rule, JSONPreFilter.getSimpleFilter()))
-                + "';\n const MY_RULE = JSON.parse(my_rule);\n " +
+        String ruleJson = Utils.escapeJavaScriptString(JSON.toJSONString(rule, JSONPreFilter.getSimpleFilter()));
+        // 回写只在 ArticleListRule 上做：视频侧（MovieRule）的 MY_RULE 保持原样，
+        // 那里没有「改写规则再重算本页」的写法，多一条通道只会多一处回归面。
+        String liveBind = "";
+        if (rule instanceof ArticleListRule) {
+            // 交回 Java 的两样东西：最初下发的那份 JSON（比对基准）与脚本跑完时的 MY_RULE 本体。
+            // 规则对象本身不走 JS 全局（脚本能改它就成了第二条写路径），由紧跟着的那次求值带着。
+            String liveId = java.util.UUID.randomUUID().toString();
+            if (LIVE_RULES.size() > 64) LIVE_RULES.clear();   // 漏登记的兜底，不让它无限长
+            LIVE_RULES.put(liveId, (ArticleListRule) rule);
+            liveBind = "var __MYRULE_ID = '" + liveId + "';\n"
+                    + "var __MYRULE_SEED = '" + ruleJson + "';\n"
+                    + "var __MYRULE_OBJ = MY_RULE;\n";
+        }
+        return "const my_rule = '" + ruleJson
+                + "';\n const MY_RULE = JSON.parse(my_rule);\n "
+                + liveBind +
                 (StringUtil.isNotEmpty(displayName) ? "const _displayName = '" + Utils.escapeJavaScriptString(displayName) + "';\n" : "") +
                 "const MY_TICKET = '"
                 + Utils.escapeJavaScriptString(generateTicket(ruleTitle)) + "';\n"
