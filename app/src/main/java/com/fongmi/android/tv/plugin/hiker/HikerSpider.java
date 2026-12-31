@@ -3302,6 +3302,15 @@ public class HikerSpider extends Spider {
             }
             // 海阔末层也可能是一整段播放列表文本（剧集名$地址 / 多行 / $$$ 线路 / {"names":[],"urls":[]}）。
             // 这种先按 hiker 的 getPosUrl 取第一条线路的第一集，绝不能把整段当成一个地址丢给播放器。
+            // x5Play:// 是「播放包」前缀，必须先剥再判：本体 UrlDetector.clearTag 第一件事就是
+            // replaceOnce("x5Play://", "")，剩下的 {urls:[…],names:[…],headers:[…]} 才交给 getPlayData。
+            // 以前这段剥离写在下面（stripMarks 之后），带前缀的播放包因此漏过了「是不是播放数据」这一步，
+            // 被当成一个普通地址送进 isHttpUrl 判定后丢掉——手机端播放页走 HikerPlay.resolve() 先剥后解，
+            // 所以同一个源「app 能播、网页端/海阔视图一条都播不了」（麦田影院 XG源 实测）。
+            if (url.startsWith("x5Play://")) {
+                url = HikerPlay.stripPlayScheme(url);
+                SpiderDebug.log(TAG, "player 地址是 x5Play 播放包，剥前缀后按播放数据解析 len=%d", url.length());
+            }
             String playDataRaw = "";
             if (url.contains("$") || url.trim().startsWith("{")) {
                 String picked = PlayListParser.firstUrl(url);
@@ -3329,7 +3338,7 @@ public class HikerSpider extends Spider {
             if (hadVideoTag && !taggedDirect) {
                 SpiderDebug.log(TAG, "player 忽略 isVideo 标记：地址是网页，改走动态解析 url=%s", url);
             }
-            if (url.startsWith("x5Play://")) url = HikerPlay.stripPlayScheme(url);
+            // x5Play:// 的前缀已在上面「取第一条线路第一集」之前剥掉了，这里不再重复剥。
             // 手册「自动提取视频（视频提取）」：video://https://xxx.html 表示「直接进播放器并对这个网页
             // 做嗅探」，和悬浮嗅探同原理。规则常把它当解析失败时的兜底按钮（麦田：🕸 网页嗅探播放 =
             // video:// + 播放页地址）。宿主以前把 video://… 当普通地址，isHttpUrl 判否直接返回空，
@@ -4702,11 +4711,15 @@ public class HikerSpider extends Spider {
         String probe = u.replaceAll("^[\\s'\"`]+", "");
         if (probe.startsWith("hiker://home") || probe.startsWith("hiker://search")
                 || probe.startsWith("hiker://find")) return true;
-        // hiker://empty 有两种用法，要分开：
-        // ① 光秃秃的 hiker://empty（可能带 #noLoading# 之类标记）= 占位行，不是内容；
-        // ② hiker://empty?vod_id=…#@rule=js:… = 拿空地址当壳承载详情规则，这是正片条目的正经写法
-        //    （4K影视 首页海报全用这个形态，误判会把整页正片当占位丢光，只剩 4 个分区标题）。
-        if (u.startsWith("hiker://empty") && !u.contains("@lazyRule=") && !u.contains("@rule=")) return true;
+        // hiker://empty 有三种用法，要按「有没有载荷」分开：
+        // ① 光壳 + 标记（hiker://empty#noLoading##noHistory#）= 占位行，不是内容；
+        // ② hiker://empty?vod_id=…#@rule=js:… = 拿空地址当壳承载详情规则，正片条目的正经写法
+        //    （4K影视 首页海报全用这个形态，误判会把整页正片当占位丢光，只剩 4 个分区标题）；
+        // ③ hiker://empty##<载荷>（没有 @rule=）= 伪地址承载详情参数，detail 脚本从 MY_URL 的
+        //    ## 后面取 id（17K小说 的书卡就是这样）。以前只认「有 @rule= 才算内容」，这类书卡
+        //    整页被当占位丢光，表现就是「分类下无数据」（日志实证：37 条全跳过，保留 0 条）。
+        if (u.startsWith("hiker://empty") && !u.contains("@lazyRule=") && !u.contains("@rule=")
+                && !HikerEngine.isEmptyUrlPayload(u)) return true;
         if (u.startsWith("javascript:") || u.startsWith("js:")) return true;
         // url 不是地址而是一段脚本（搜索框常见写法：url 写成 (function(){…})() 提交时才求值），
         // 它不是可点的片子，点是提交输入框，不该进列表。

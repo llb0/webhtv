@@ -638,12 +638,20 @@ public class HikerPageSession {
             return error("找不到这条目录对应的页面规则");
         }
         if (url.startsWith("hiker://empty")) {
-            // 只有「没有 @rule=、也没有参数」的 hiker://empty 才是真正的什么都不做
+            // 只有「没有 @rule=、也没有载荷」的 hiker://empty 才是真正的什么都不做
             // （选中态 chip、占位按钮：脚本已经把本页条目改完，republishIfChanged 会重绘）。
             // 带 @rule= 的 `hiker://empty?vod_id=…@rule=js:…detail()` 是海报卡最常用的「用参数进详情」写法，
             // 之前一律在这里吃掉，表现就是「点海报只有焦点、什么都不发生」。
+            // 带载荷的 `hiker://empty##<id>`（没有 @rule=）同样是详情入口：detail 脚本从 MY_URL 的
+            // ## 后面取 id（17K小说 的书卡就是这个形态）。以前这条也被当空操作，日志是
+            // 「hikerView 点击 hiker://empty 无 @rule=，按空操作返回」，表现就是「点书没反应」。
             if (!url.contains("@rule=")) {
-                SpiderDebug.log(TAG, "hikerView 点击 hiker://empty 无 @rule=，按空操作返回 index=%d", index);
+                if (HikerEngine.isEmptyUrlPayload(url)) {
+                    SpiderDebug.log(TAG, "hikerView 点击 hiker://empty 带载荷，按详情路由 index=%d url=%s",
+                            index, brief(url));
+                    return openDetail(url, item.getTitle(), item.getExtra(), item, fromScript);
+                }
+                SpiderDebug.log(TAG, "hikerView 点击 hiker://empty 无载荷无 @rule=，按空操作返回 index=%d", index);
                 return json("noop", true);
             }
             SpiderDebug.log(TAG, "hikerView 点击 hiker://empty 带 @rule=，按详情路由 index=%d url=%s", index, brief(url));
@@ -1176,6 +1184,14 @@ public class HikerPageSession {
             put(result, "name", TextUtils.isEmpty(name) ? "" : name);
             put(result, "parse", root.optInt("parse", 0));
             put(result, "header", header == null ? new JSONObject() : header);
+            // 本集自带的嗅探规则（video:// 的 extra：videoRules / videoExcludeRules）必须跟着这一集走。
+            // 原生由 ParseJob.applyPlayerRule 交给 WebView，网页端这条路以前没拷这个字段，
+            // 等于拿宿主固定正则去猜，规则明确要的/排除的地址都无从生效。
+            String playerRule = root.optString("playerRule", "");
+            if (!TextUtils.isEmpty(playerRule)) {
+                put(result, "playerRule", playerRule);
+                SpiderDebug.log(TAG, "hikerView 播放带上本集嗅探规则 len=%d", playerRule.length());
+            }
             SpiderDebug.log(TAG, "hikerView 播放 url=%s headerCount=%d", brief(playUrl), header == null ? 0 : header.length());
             return result;
         } catch (Throwable e) {

@@ -153,6 +153,8 @@ public final class HikerEngine {
         // 替换后的地址继续传下去，页面脚本里的 MY_URL / MY_HOME 拿到的也是替换后地址。
         // 这里照此处理；fetch() 里那次替换对已替换过的地址不会再命中（old 已不在串里），是幂等的兜底。
         if (StringUtil.isNotEmpty(rule.getProxy())) target = proxyUrl(target, rule.getProxy());
+        // 地址上的 .js: 先算出来再往下走：页面脚本里的 MY_URL / 详情页拼接 / 缓存键都该是算完的真地址
+        target = evalUrlScript(target, rule);
         // hiker 里「首页由子规则拼出来」的规则（url=hiker://empty##…）根本不需要网络：
         // 它们靠 find_rule 里的 request('hiker://page/xx') 读 pages 表，抓不到 html 也必须继续解析。
         // 新页面开始解析：上一页绑定的定时任务全部作废（手册：任务绑定当前显示页面）
@@ -337,6 +339,9 @@ public final class HikerEngine {
      * 这里按 {@link com.fongmi.hiker.constants.UAEnum} 换成正真的 UA，auto 不带头。
      */
     public static String fetch(ArticleListRule rule, String url) {
+        // 手册「url链接用JS处理」：地址本身可以挂 .js: 表达式，真正要抓的地址是脚本的返回值。
+        // 必须先算地址再谈别的：算出来的地址才是要抓的那一张页，缓存键也要按它算。
+        url = evalUrlScript(url, rule);
         String ua = com.fongmi.hiker.constants.UAEnum.getByCode(rule.getUa()).getContent();
         // 海阔 ArticleListModel/SearchModel：抓取前先按规则 proxy 表改写地址（镜像域名替换）
         if (rule != null && StringUtil.isNotEmpty(rule.getProxy())) {
@@ -366,7 +371,7 @@ public final class HikerEngine {
      */
     private static String fetchText(String url, ArticleListRule rule) {
         if (TextUtils.isEmpty(url)) return "";
-        String target = url;
+        String target = evalUrlScript(url, rule);
         Map<String, Object> op = new HashMap<>();
         try {
             Map<String, String> headers = new HashMap<>();
@@ -414,7 +419,7 @@ public final class HikerEngine {
 
     /** 页面按 WebView 载入取源码（webview:// 前缀），失败不抛异常，返回空串交给调用方按“没抓到页面”处理。 */
     private static String fetchByWebView(ArticleListRule rule, String raw) {
-        String target = stripLinkOptions(raw);
+        String target = stripLinkOptions(evalUrlScript(raw, rule));
         Map<String, String> headers = new HashMap<>();
         String ua = com.fongmi.hiker.constants.UAEnum.getByCode(rule.getUa()).getContent();
         if (StringUtil.isNotEmpty(ua)) headers.put("User-Agent", ua);
@@ -490,6 +495,25 @@ public final class HikerEngine {
      */
     public static String stripPathTags(String path) {
         return clearPathTag(path);
+    }
+
+    /**
+     * {@code hiker://empty} 后面挂的是不是「真正载荷」而不是宿主标记。
+     *
+     * <p>海阔里 {@code hiker://empty} 有两种语义，必须靠载荷分开：
+     * <ul>
+     *   <li>光壳 + 标记（{@code hiker://empty#noLoading##noHistory#}）：选中态 chip、占位按钮，
+     *       点了只重绘本页，不是内容；</li>
+     *   <li>伪地址承载详情参数（{@code hiker://empty##3669552}）：点它要打开详情页，
+     *       规则的 detail 脚本从 {@code MY_URL} 的 {@code ##} 后面取 id（17K小说 的书卡就是这样）。</li>
+     * </ul>
+     * 判据是「清掉已知标记后还剩不剩东西」，不看具体字符含义——标记表以外的都是载荷。
+     */
+    public static boolean isEmptyUrlPayload(String url) {
+        if (TextUtils.isEmpty(url) || !url.startsWith("hiker://empty")) return false;
+        String rest = clearPathTag(url).replaceFirst("^hiker://empty", "");
+        rest = rest.replaceAll("[#?&]", " ").trim();
+        return !rest.isEmpty();
     }
 
     private static String clearPathTag(String path) {
@@ -884,6 +908,55 @@ public final class HikerEngine {
                     System.currentTimeMillis() - started, briefScript(code), describeError(e));
             return "";
         }
+    }
+
+    /**
+     * 8.83 手册「url链接用JS处理」：链接本身可以挂 {@code .js:} 表达式，
+     * 形如 {@code http://a.com/list.php?fy=**.js:input+'&&p=2'}，真正要抓的地址是脚本的返回值。
+     *
+     * <p>口径（与轻合集类规则自带的 {@code runCode} 一致，也就是本体实现）：以第一个 ASCII
+     * {@code ;} 切出「地址段」和「{@code ;method;charset;{头表}} 尾巴」，地址段里按第一个
+     * {@code .js:} 切成 {@code input} 与脚本，脚本返回值就是新地址；返回值里还挂着 {@code .js:}
+     * 就继续算（手册里的链式写法）。脚本内要写分号一律用全角 {@code ；；}——本体正是靠这个
+     * 规避与尾巴的冲突，所以「第一个 ASCII ; 就是尾巴起点」是安全口径。
+     *
+     * <p>不算的两种：没有 {@code .js:} 的地址；以及 {@code @lazyRule=}/{@code @rule=}/{@code @js=}
+     * 等后缀里出现的 {@code .js:}（那是取值脚本，归 {@link #lazyRule} 那套）。
+     */
+    public static String evalUrlScript(String url, ArticleListRule rule) {
+        if (TextUtils.isEmpty(url) || !url.contains(".js:")) return url;
+        int scriptAt = url.indexOf(".js:");
+        // 后缀范围内的 .js: 是取值脚本，不动
+        if (scriptAt > suffixStart(url)) return url;
+        int cut = url.indexOf(';');
+        String head = cut < 0 ? url : url.substring(0, cut);
+        String tail = cut < 0 ? "" : url.substring(cut);
+        if (!head.contains(".js:")) return url;
+        String current = head;
+        for (int round = 0; round < 5 && current.contains(".js:"); round++) {
+            int at = current.indexOf(".js:");
+            // 交给脚本的 input 要先去掉宿主标记：轻合集规则里的 indexUrl 是
+            // {@code JSON.parse(param.split('###')[1])}，标记不清掉就是 {@code #noHistory##noRecordHistory}
+            // 打头，split('###') 出来带一个前导 #，JSON.parse 直接爆（本体也是先 clearTag 再算地址）。
+            String input = clearPathTag(current.substring(0, at));
+            String code = current.substring(at + ".js:".length());
+            long started = System.currentTimeMillis();
+            String out = "";
+            try {
+                out = com.fongmi.hiker.service.parser.JSEngine.getInstance().evalJS(code, input, true, rule);
+            } catch (Throwable e) {
+                HikerLog.e("地址上的 .js: 执行失败（地址段 %s，脚本 %s）：%s",
+                        input, briefScript(code), describeError(e));
+            }
+            if (TextUtils.isEmpty(out) || "undefined".equalsIgnoreCase(out) || "null".equalsIgnoreCase(out)) {
+                // 算不出新地址就退回地址段本身：至少还是一个能请求的地址（带着脚本去抓必然是 404/残页）
+                HikerLog.w("地址上的 .js: 没有算出新地址，按地址段抓取 url=%s 脚本=%s", input, briefScript(code));
+                return input + tail;
+            }
+            HikerLog.d("地址上的 .js: %s → %s（%dms）", input, out.trim(), System.currentTimeMillis() - started);
+            current = out.trim();
+        }
+        return current + tail;
     }
 
     /**

@@ -2730,7 +2730,10 @@
         var target = pickTarget(data.url !== undefined ? data.url : data.urls);
         if (!target) throw new Error('站源返回的播放地址无法识别（可能是本地文件或 SMB，网页端不支持）');
         if (!/^http/i.test(target)) {
-            tip('这条是本地文件或 SMB 线路，网页端暂不支持，请在手机端播放。');
+            // 原生能接这些：磁力/电驴/迅雷交给 P2P 边下边播，ftp/ftps 交给宿主 FTP 代理，
+            // file/smb 走本地播放器。网页端确实播不了（浏览器 + 局域网服务给不出这些通路），
+            // 但提示必须按协议说清楚，混成一句「本地文件或 SMB」只会把人带偏。
+            tip(schemeTip(target));
             return;
         }
         if (data.drm && !data.drm.key) {
@@ -2739,7 +2742,8 @@
         }
         if (Number(data.parse) === 1 && !looksLikeMedia(target)) {
             var sniffView = { view: 'play', item: item, group: group, index: index, ep: ep,
-                target: target, headers: pickHeaders(data.header || data.headers), drm: data.drm || null, title: ep.name || '' };
+                target: target, headers: pickHeaders(data.header || data.headers), drm: data.drm || null,
+                playerRule: data.playerRule || '', title: ep.name || '' };
             state.fallbackView = sniffView;
             // 这条要「动态解析」才能拿到流。手机端有这能力（隐藏 WebView 跑内置嗅探脚本），
             // 以前网页端只能停在「需要嗅探、请复制地址」的提示上——麦田影院这类站于是每条线路都播不了，
@@ -2776,6 +2780,12 @@
         busy(true);
         var params = { u: url, site: siteKey, filter: '' };
         if (state.configKey) params.configKey = state.configKey;
+        // 本集 UA/Referer/Cookie 必须跟着嗅探过去：页面要这些头才肯给出播放器，
+        // 手机端同一条地址能嗅到、网页端嗅不到，差的就是这一份头。
+        var sniffHeaders = view.headers || {};
+        if (Object.keys(sniffHeaders).length) params.h = JSON.stringify(sniffHeaders);
+        // 规则自带的嗅探条件（video:// 的 videoRules/videoExcludeRules）：不传就只能用宿主固定正则猜。
+        if (view.playerRule) params.rule = view.playerRule;
         request(SNIFF, params, 90000).then(function (data) {
             // 播放包里的当前集带着媒体地址和 headerKey：headerKey 是手机端登记好的请求头，
             // 播放时走 /stream 由手机端带上，这条才是能播的关键（裸地址在浏览器里没有 Referer/Cookie）。
@@ -2809,6 +2819,24 @@
                 noHandoff: true
             });
         }).finally(function () { busy(false); });
+    }
+
+    /** 非 http 地址按协议说明「为什么网页端播不了、该去哪播」。 */
+    function schemeTip(url) {
+        var lower = String(url || '').toLowerCase();
+        if (lower.indexOf('magnet:') === 0 || lower.indexOf('thunder://') === 0 || lower.indexOf('ed2k://') === 0) {
+            return '这条是磁力/电驴/迅雷线路，网页端不能做 P2P 下载播放，请在手机端播放。';
+        }
+        if (lower.indexOf('ftp://') === 0 || lower.indexOf('ftps://') === 0) {
+            return '这条是 FTP 线路，网页端不能直连 FTP，请在手机端播放（手机会用本机代理出流）。';
+        }
+        if (lower.indexOf('smb://') === 0) {
+            return '这条是 SMB 共享线路，网页端播不了，请在手机端播放。';
+        }
+        if (lower.indexOf('rtsp://') === 0 || lower.indexOf('rtmp://') === 0) {
+            return '这条是直播协议（RTSP/RTMP），浏览器不支持，请在手机端播放。';
+        }
+        return '这条是本地文件线路，网页端播不了，请在手机端播放。';
     }
 
     function looksLikeMedia(url) {
