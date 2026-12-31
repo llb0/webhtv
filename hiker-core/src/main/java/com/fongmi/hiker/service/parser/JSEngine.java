@@ -361,9 +361,25 @@ public class JSEngine {
     }
 
     public String evalJS(String jsStr, String input, boolean decodeConflict, Object rule) {
+        return evalJS(jsStr, input, decodeConflict, rule, null);
+    }
+
+    /**
+     * 同 {@link #evalJS(String, String, boolean, Object)}，但 {@code MY_URL} 单独给值。
+     *
+     * <p>只在「脚本挂载地址不是真实网址」时才用得上：{@code hiker://empty#noLoading#@lazyRule=…}
+     * 这类伪地址拿去当相对地址的基准（{@code CommonParser.joinUrl}）会拼出 {@code http://#noLoading#/…}
+     * 这种废地址，宿主解析出来的封面/播放地址就全废了。这时 MY_URL 取规则的站内根地址，
+     * 也就是这段 HTML 真正所在的那个站。伪地址本身仍作为 {@code input} 传下去（脚本可能读它）。
+     */
+    public String evalJS(String jsStr, String input, boolean decodeConflict, Object rule, String myUrl) {
         //运行js = allFunctions + js
         String ru = jsStr.contains("const my_rule = '") ? "" : getMyRule(rule);
-        String js = getMyInput(input) + ru + getMyType("eval") + getMyPage(1) + getMyEnv(null) + getMyCallbackKey(HikerEnv.uuid());
+        // MY_URL/MY_HOME 必须跟着脚本一起注入：宿主函数表（allFunctions）里带 urlKey 的包装函数
+        // 第一句就是 {@code param = param || MY_URL}（pd/pdfa 的第三参数、getUrl、getHome、getParam），
+        // 缺了它，点击脚本里任何一次 {@code pd(data, 规则)} 都会在包装函数内部抛 ReferenceError，
+        // 而且报的是「行数 786」（函数表里的行），界面上只剩一个解析失败弹窗，看不出是哪条脚本。
+        String js = getMyInput(input) + getMyUrl(myUrl != null ? myUrl : input) + ru + getMyType("eval") + getMyPage(1) + getMyEnv(null) + getMyCallbackKey(HikerEnv.uuid());
         if (decodeConflict) {
             js = js + StringUtil.decodeConflictStr(jsStr);
         } else {
@@ -684,7 +700,9 @@ public class JSEngine {
         }
         String name = (String) res;
         if (varMap.containsKey(name)) {
-            HikerLog.d("getVar: " + name + "===" + varMap.get(name));
+            // 变量常是整页 HTML（规则把列表源码存进变量），原文落日志就是几万字、几十段：
+            // 只留开头和总长度，既能看出是谁读的、也能看出值有多大。
+            HikerLog.d("getVar: %s===%s", name, briefVar(varMap.get(name)));
             return varMap.get(name);
         }
         return varText(val);
@@ -1801,6 +1819,22 @@ public class JSEngine {
             code = pageRuleSoft(getRuleTitle(getString(r)), "hiker://page/" + url);
         } else {
             throw new Exception("require 地址不支持：" + url);
+        }
+        if (StringUtil.isEmpty(code) && url.indexOf("://") < 0 && url.indexOf('?') < 0 && url.indexOf('#') < 0) {
+            // 手册「全局模块引用」：{@code require('a')} 与 {@code requirejs('a')} 等价，加载
+            // libs/a.js（「一次加载全局生效」）。所以裸名要先按子页面找，找不到再按全局模块找。
+            // 日志实证：𝐉𝐌𝐂𝐨𝐦𝐢𝐜 的 csdown/deimg 里写着 {@code require('crypto')}，
+            // 宿主只认子页面 → 空串 → 解密脚本拿不到 crypto，漫画图就只能是白框。
+            // 只在这个名字真的有 libs 文件时才接管：没有文件仍旧走「没有这页」返回空串（本体语义不变）。
+            String lib = "hiker://files/libs/" + (url.endsWith(".js") ? url : url + ".js");
+            Object fetched = fetchByHiker(lib, null, false);
+            String libCode = fetched instanceof String ? (String) fetched : "";
+            if (StringUtil.isNotEmpty(libCode)) {
+                HikerLog.d("require 子页面未命中，按全局模块加载 %s", lib);
+                if (libCode.startsWith("js:")) libCode = libCode.substring(3);
+                return loadModule(obj, lib, libCode);
+            }
+            HikerLog.w("require 子页面与全局模块都没有：%s（libs 里无同名文件）", url);
         }
         if (StringUtil.isEmpty(code)) {
             // 与本体一致：取不到就是空串，交给脚本按「没有这页」处理，宿主不抛也不塞 undefined。
@@ -3003,12 +3037,27 @@ public class JSEngine {
 
     private final java.util.List<ArticleList> pageItems = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
     private Runnable pageItemsPublish;
+    /**
+     * 这张条目表属于哪条规则（规则名，空串表示还没登记主人）。
+     *
+     * <p>引擎是进程级单例，条目表也只有一份：手机上一边刷着 A 站、网播那边同时在开 B 站时，
+     * 后一次解析会把表整个换掉。宿主拿「表变了」当「脚本改了本页」，就会把 A 站的条目
+     * 塞进 B 站的页面里（日志实证：B 站详情页 45 条，点一话后重绘成 66 条 A 站的首页条目，
+     * 且这份错位跟着页面栈留下来，两个站来回切都一样，重启才干净）。
+     * 所以表必须带主人：取值方要能证明「这表就是我这一页的」。
+     */
+    private volatile String pageItemsOwner = "";
 
     /** 由解析桥在把结果交给页面前调用，登记本页条目表与回推方式。 */
     public void setPageItems(java.util.List<ArticleList> items, Runnable publish) {
+        setPageItems(items, publish, "");
+    }
+
+    public void setPageItems(java.util.List<ArticleList> items, Runnable publish, String owner) {
         pageItems.clear();
         if (items != null) pageItems.addAll(items);
         pageItemsPublish = publish;
+        pageItemsOwner = owner == null ? "" : owner;
     }
 
     /** 本页条目表的一份快照（宿主侧取结果时用同一个对象顺序）。 */
@@ -3016,6 +3065,21 @@ public class JSEngine {
         synchronized (pageItems) {
             return new java.util.ArrayList<>(pageItems);
         }
+    }
+
+    /** 这张表现在归谁（规则名，未登记时为空串）。 */
+    public String pageItemsOwner() {
+        return pageItemsOwner;
+    }
+
+    /**
+     * 只在表确实属于 {@code owner} 这条规则的时候给出快照；主人对不上返回 {@code null}。
+     * 宿主判断「脚本改没改本页」必须走这个入口，否则读到的是别人的页。
+     */
+    public java.util.List<ArticleList> getPageItemsIfOwner(String owner) {
+        String want = owner == null ? "" : owner;
+        if (!want.equals(pageItemsOwner)) return null;
+        return getPageItems();
     }
 
     private void publishPageItems() {

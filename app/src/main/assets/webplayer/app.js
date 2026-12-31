@@ -2741,10 +2741,10 @@
             var sniffView = { view: 'play', item: item, group: group, index: index, ep: ep,
                 target: target, headers: pickHeaders(data.header || data.headers), drm: data.drm || null, title: ep.name || '' };
             state.fallbackView = sniffView;
-            showFallback(sniffView, {
-                hint: '该线路需要站点解析（嗅探），网页端只能取到站源给的原始地址；下面是实际地址，可复制到支持嗅探的播放器。',
-                noHandoff: true
-            });
+            // 这条要「动态解析」才能拿到流。手机端有这能力（隐藏 WebView 跑内置嗅探脚本），
+            // 以前网页端只能停在「需要嗅探、请复制地址」的提示上——麦田影院这类站于是每条线路都播不了，
+            // 而手机端点同一集是能播的。这里先让手机端解析一次，成功就照它的结果起播，失败才退回提示。
+            dynamicResolveAndPlay(sniffView, item, group, index, ep, opts);
             return;
         }
         var view = {
@@ -2761,6 +2761,54 @@
         pushView(view);
         openPlayerFrom(view);
         if (opts.forceFullscreen || (settings && settings.autoFullscreen)) autoFullscreen();
+    }
+
+    /**
+     * 让手机端对「需要动态解析」的地址跑一次内置嗅探（/webplayer/sniff），拿到媒体地址后再走正常起播。
+     *
+     * <p>语义与手机端的动态解析一致：页面在隐藏 WebView 里加载、内置脚本截获媒体。
+     * 解析到就当作这条线路的直链播放；解析不到才把原始地址与提示交给用户。
+     */
+    function dynamicResolveAndPlay(view, item, group, index, ep, opts) {
+        var siteKey = item.__site || state.site;
+        var url = view.target || '';
+        remoteLog('dynamic resolve start site=' + siteKey + ' url=' + url);
+        busy(true);
+        var params = { u: url, site: siteKey, filter: '' };
+        if (state.configKey) params.configKey = state.configKey;
+        request(SNIFF, params, 90000).then(function (data) {
+            // 播放包里的当前集带着媒体地址和 headerKey：headerKey 是手机端登记好的请求头，
+            // 播放时走 /stream 由手机端带上，这条才是能播的关键（裸地址在浏览器里没有 Referer/Cookie）。
+            var flags = (data && data.play && data.play.flags) || [];
+            var flag = flags[Number(data.play && data.play.currentFlag) || 0] || flags[0] || null;
+            var first = flag && flag.episodes ? flag.episodes[0] : null;
+            var media = (data && data.media) || (first && first.mediaUrl) || '';
+            if (!media) throw new Error('没有解析到媒体地址');
+            remoteLog('dynamic resolve ok site=' + siteKey + ' media=' + media);
+            hideFallback();
+            hideBanner();
+            var view2 = {
+                view: 'play', item: item, group: group, index: index, ep: ep,
+                target: media, headerKey: (first && first.headerKey) || '', headers: {}, drm: null,
+                title: ep.name || '', fullTitle: (item.vod_name || '') + (ep.name ? ' - ' + ep.name : ''),
+                seekTo: Number(opts.seekTo) || 0,
+                introSeconds: seriesTiming(item).intro, outroSeconds: seriesTiming(item).outro
+            };
+            rememberHistory(item, {
+                position: view2.seekTo, duration: 0, groupFlag: group.flag || '',
+                epIndex: index, epName: ep.name || ''
+            });
+            pushView(view2);
+            openPlayerFrom(view2);
+            if (opts.forceFullscreen || (settings && settings.autoFullscreen)) autoFullscreen();
+        }).catch(function (e) {
+            var message = (e && e.message) || '动态解析失败';
+            remoteLog('dynamic resolve failed url=' + url + ' ' + message);
+            showFallback(view, {
+                hint: '这条线路需要动态解析：手机端没能解析出媒体（' + message + '）。下面是站源给的原始地址。',
+                noHandoff: true
+            });
+        }).finally(function () { busy(false); });
     }
 
     function looksLikeMedia(url) {

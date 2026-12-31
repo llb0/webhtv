@@ -2495,6 +2495,44 @@ public class HikerSpider extends Spider {
      * <p>公开成 static 是为了让海阔视图在交给播放页时算出「同一个」值：播放页定位这一集
      * 比的是 {@code episode.getUrl()}，也就是这里包过之后的结果，视图递原始地址会定位不上。
      */
+    /**
+     * 地址去掉「脚本后缀 / 页面标签」之后的页面身份。
+     *
+     * <p>{@code …/voddetail/171139.html@rule=js:(function () { … })()} 与 {@code …/voddetail/171139.html}
+     * 是同一页，{@code …/xx.html#immersiveTheme#} 也是同一页。判断「这条条目是不是本页自己」
+     * 只能比这个形态，比原串永远不等（脚本和后缀一改就变）。
+     */
+    public static String urlWithoutScript(String url) {
+        if (TextUtils.isEmpty(url)) return "";
+        String out = url.trim();
+        int at = out.indexOf("@lazyRule=");
+        if (at < 0) at = out.indexOf("@rule=");
+        if (at > 0) out = out.substring(0, at);
+        int hash = out.indexOf('#');
+        if (hash > 0) out = out.substring(0, hash);
+        return out.trim();
+    }
+
+    /**
+     * 这条地址看起来是不是一个「网页」而不是媒体流。
+     *
+     * <p>只认路径部分的扩展名（{@code .html/.htm/.shtml/.php/.asp/.aspx/.jsp}），不碰查询串：
+     * 规则里 {@code …/api.php?m3u8=xxx} 这类播放接口是带 {@code .php} 的真取流地址，
+     * 一刀切会把它当网页丢去嗅探。判的是「路径末段」有没有这些扩展名。
+     */
+    public static boolean isPageLikeUrl(String url) {
+        if (TextUtils.isEmpty(url)) return false;
+        String path = url.trim();
+        int q = path.indexOf('?');
+        if (q > 0) path = path.substring(0, q);
+        int h = path.indexOf('#');
+        if (h > 0) path = path.substring(0, h);
+        String lower = path.toLowerCase();
+        int slash = lower.lastIndexOf('/');
+        String tail = slash >= 0 ? lower.substring(slash + 1) : lower;
+        return tail.endsWith(".html") || tail.endsWith(".htm") || tail.endsWith(".shtml");
+    }
+
     public static String playListUrl(String url) {
         String u = url == null ? "" : url;
         if (TextUtils.isEmpty(u)) return "";
@@ -3281,8 +3319,16 @@ public class HikerSpider extends Spider {
             // 它们是给海阔自己的 UI 看的，不能带进播放器地址，否则播放器会把 #后面整段当 fragment。
             // 但 isVideo=true 的语义是「这一条就是取流直链，不要嗅探」：剥之前先记下来，
             // 参与下面的直链判定。以前只剥不用，标了这个标记的取流地址照样被判成网页去嗅探。
-            boolean taggedDirect = url.contains("#isVideo=true#");
+            // isVideo=true 的语义是「这一条就是取流直链，不要嗅探」，但它常被规则拿来兜底：
+            // 取流脚本失败时 return playPath + '#isVideo=true#'，交出来的其实是一个网页地址。
+            // 以前照标记当直链交付 parse=0，播放器和浏览器都只会失败（麦田影院 vodplay/…-4-1.html 就是这样）。
+            // 判据只认地址事实：路径是 .html/.htm 的一律不当直链，改按「需要解析」交付，让动态解析接。
+            boolean hadVideoTag = url.contains("#isVideo=true#");
             url = stripMarks(url);
+            boolean taggedDirect = hadVideoTag && !isPageLikeUrl(url);
+            if (hadVideoTag && !taggedDirect) {
+                SpiderDebug.log(TAG, "player 忽略 isVideo 标记：地址是网页，改走动态解析 url=%s", url);
+            }
             if (url.startsWith("x5Play://")) url = HikerPlay.stripPlayScheme(url);
             // 手册「自动提取视频（视频提取）」：video://https://xxx.html 表示「直接进播放器并对这个网页
             // 做嗅探」，和悬浮嗅探同原理。规则常把它当解析失败时的兜底按钮（麦田：🕸 网页嗅探播放 =
@@ -6912,6 +6958,13 @@ public class HikerSpider extends Spider {
         return m.find() ? m.group(1) : "";
     }
 
+    /** 能不能当取值的基准地址：只有带 http(s) 的才算，其余（hiker://、#noLoading#、裸串）都不能拿去拼相对地址。 */
+    private static boolean isRealUrl(String url) {
+        if (TextUtils.isEmpty(url)) return false;
+        String lower = url.toLowerCase();
+        return lower.startsWith("http://") || lower.startsWith("https://");
+    }
+
     /** 执行可点条目（分类/筛选/折叠按钮）的点击脚本：写 MY_VAR，页面下次重算时生效。 */
     private void clickRule(String url, ArticleListRule rule) {
         if (TextUtils.isEmpty(url)) return;
@@ -6930,8 +6983,12 @@ public class HikerSpider extends Spider {
         if (js.startsWith(".js:")) js = "js:" + js.substring(4);
         // 必须带上规则上下文：脚本里的 putMyVar 要写进「这条规则」的变量域，
         // 否则后续按规则重算页面时读不到它写的分类/线路状态（点了没反应）。
-        String ret = com.fongmi.hiker.engine.HikerEngine.lazyRule(js, base, rule);
-        SpiderDebug.log(TAG, "click rule base=%s ret=%s", base, ret);
+        // 脚本里的 pd(data, 规则) 要按 MY_URL 拼相对地址：base 是 hiker://empty#noLoading# 这类伪地址时
+        // 拼出来的是 http://#noLoading#/… 这种废地址（封面全灭）。伪地址时把 MY_URL 换成规则的站内根，
+        // 也就是这段 HTML 真正所在的站；真实 http(s) 地址一律照用，不干预规则自己的取值基准。
+        String myUrl = isRealUrl(base) ? base : (rule == null ? "" : rule.getUrl());
+        String ret = com.fongmi.hiker.engine.HikerEngine.lazyRule(js, base, rule, isRealUrl(myUrl) ? myUrl : null);
+        SpiderDebug.log(TAG, "click rule base=%s my=%s ret=%s", base, myUrl, ret);
     }
 
     /**

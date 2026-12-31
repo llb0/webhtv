@@ -388,6 +388,20 @@ public class HikerPageSession {
     }
 
     /**
+     * 引擎条目表的主人：规则名（与解析桥写入时同一口径）。
+     *
+     * <p>只用规则名，不带页面地址：同一页的两边拿到的地址写法并不完全一样
+     * （解析桥拿到的是规则给的 {@code …/##1}，页面对象里是 {@code …/}），带上就会把
+     * 本页自己的改动判成「别人的表」，chip 展开/简介展开这些靠 {@code updateItem} 的动作全失效。
+     * 要挡的是「另一个站/另一条规则」的解析把表换掉，规则名足够区分。
+     */
+    private static String engineOwner(Page page) {
+        if (page == null || page.rule == null) return "";
+        String title = page.rule.getTitle();
+        return title == null ? "" : title;
+    }
+
+    /**
      * 让引擎里的「本页条目表」与当前显示的页一致。
      *
      * <p>引擎那份表是每次 {@code load} 重建的，所以翻页（more）追加、回退（back）换页之后，
@@ -398,7 +412,7 @@ public class HikerPageSession {
     private void syncEngineItems(Page page) {
         try {
             com.fongmi.hiker.service.parser.JSEngine.getInstance()
-                    .setPageItems(page == null ? null : page.raw, null);
+                    .setPageItems(page == null ? null : page.raw, null, engineOwner(page));
             SpiderDebug.log(TAG, "hikerView 引擎条目表与本页对齐 size=%d", page == null ? 0 : page.raw.size());
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "hikerView 对齐引擎条目表失败 page=%s err=%s",
@@ -478,6 +492,13 @@ public class HikerPageSession {
         } else {
             result = route(url, page, item, 0, index);
         }
+        // 这一次点击要展示的东西（图集/正文/起播/外跳/提示）直接交给页面，不再参与「本页条目变了没有」的判断：
+        // 图集是规则算出来的成品（54 张图 + 每张的解密脚本），拿它去比条目、再换成本页列表等于把它扔掉。
+        // 日志实证：pics 54 张刚下发，紧接着「点击后条目变化，按 refreshPage 重绘 count=66」把它换成了列表。
+        if (isPresentationResult(result)) {
+            SpiderDebug.log(TAG, "hikerView 点击结果是展示内容，直接交给页面 site=%s index=%d", siteId, index);
+            return result;
+        }
         // 页面已经被这次点击推到新一层（进了详情/目录）就不该再重算旧页。
         if (stack.peek() == page
                 && com.fongmi.hiker.service.parser.JSEngine.getInstance().refreshPageCount() != refreshBefore) {
@@ -496,6 +517,13 @@ public class HikerPageSession {
         return republishIfChanged(page, before, result);
     }
 
+    /** 这次点击的结果是不是「要直接展示/执行的东西」，而不是「本页条目重绘」。 */
+    private static boolean isPresentationResult(JSONObject result) {
+        if (result == null) return false;
+        return result.has("pics") || result.has("text") || result.has("playing")
+                || result.has("external") || result.has("toast") || result.has("error") || result.has("back");
+    }
+
     /**
      * 点击脚本常常不返回新地址，而是用 {@code setResult / addItemAfter / deleteItemByCls} 直接改本页条目
      * （分类切换、局部重绘都是这么写的），最后返回 {@code hiker://empty}。海阔收到这些调用会立刻重绘，
@@ -511,12 +539,18 @@ public class HikerPageSession {
         if (stack.peek() != page) return unchanged;
         List<ArticleList> latest;
         try {
-            latest = com.fongmi.hiker.service.parser.JSEngine.getInstance().getPageItems();
+            // 必须按主人取：引擎是进程级单例，一份条目表会被「另一个站/另一页」的解析整个换掉，
+            // 读到别人的表就会把它的条目当成「本页被脚本改了」推上去（串站）。
+            latest = com.fongmi.hiker.service.parser.JSEngine.getInstance().getPageItemsIfOwner(engineOwner(page));
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "hikerView 点击后取本页条目失败 site=%s err=%s", siteId, describe(e));
             return unchanged;
         }
-        if (latest == null || latest.isEmpty()) return unchanged;
+        if (latest == null) {
+            SpiderDebug.log(TAG, "hikerView 引擎条目表已属别的页，不按它重绘本页 site=%s 本页=%s", siteId, brief(engineOwner(page)));
+            return unchanged;
+        }
+        if (latest.isEmpty()) return unchanged;
         String after = signatureOf(latest);
         if (after.equals(before)) return unchanged;
         SpiderDebug.log(TAG, "hikerView 点击后条目变化，按 refreshPage 重绘 site=%s before=%s after=%s count=%d",
@@ -1210,7 +1244,15 @@ public class HikerPageSession {
         // 青花瓷影视 6 集的详情页后面跟了 12 条推荐，交给播放页就成了 18 集（集名全是别的片）。
         // 按片 id 认：地址指向另一部片的详情页（hiker://page/…?vid=<别的>）的条目不属于这一页的集。
         String pageVid = HikerSpider.vidOfDetailUrl(page.url);
+        // 详情页顶部那张「影片卡」的地址就是本页自己的地址（{@code …/voddetail/171139.html@rule=…}）：
+        // 它和选集同一种 col_type、也带脚本，按 isEpisodeItem 一定会被当成一集，而且排在最前面 → 成了「第 1 集」。
+        // 点它就是「回到这一页」，任何播放器都取不到流。日志实证（麦田影院）：
+        // 网页端起播 {@code groups[0].episodes[0]} 拿到的正是这条详情页地址，于是每条线路都播不了。
+        // 只在「地址归一化后等于本页地址」时排除；排掉会一条不剩的话仍旧保留（绝不出现空选集）。
+        String selfUrl = HikerSpider.urlWithoutScript(page.url);
         int skippedOther = 0;
+        int skippedSelf = 0;
+        List<ArticleList> selfCards = new ArrayList<>();
         for (ArticleList item : page.raw) {
             if (!HikerSpider.isEpisodeItem(item)) continue;
             String link = item.getUrl() == null ? "" : item.getUrl().trim();
@@ -1221,12 +1263,37 @@ public class HikerPageSession {
             }
             // 图集条目（pics://）不是一集：海阔视图自己出图集浮层，塞进播放器只会是一集播不出来的空白。
             if (link.isEmpty() || link.startsWith("pics://") || !seen.add(link)) continue;
+            if (!selfUrl.isEmpty() && selfUrl.equalsIgnoreCase(HikerSpider.urlWithoutScript(link))) {
+                selfCards.add(item);
+                continue;
+            }
             JSONObject ep = new JSONObject();
             put(ep, "n", HikerSpider.stripHtml(item.getTitle()));
             put(ep, "u", link);
             episodes.put(ep);
             episodeList.add(com.fongmi.hiker.engine.PlayListParser.newEpisode(
                     HikerSpider.stripHtml(item.getTitle()), link));
+        }
+        if (!selfCards.isEmpty()) {
+            if (episodes.length() == 0) {
+                // 这一页除了自己那张卡没有别的条目：排掉就空了，宁可保留也不让选集变空。
+                for (ArticleList item : selfCards) {
+                    String link = item.getUrl() == null ? "" : item.getUrl().trim();
+                    if (link.isEmpty() || !seen.add(link)) continue;
+                    JSONObject ep = new JSONObject();
+                    put(ep, "n", HikerSpider.stripHtml(item.getTitle()));
+                    put(ep, "u", link);
+                    episodes.put(ep);
+                    episodeList.add(com.fongmi.hiker.engine.PlayListParser.newEpisode(
+                            HikerSpider.stripHtml(item.getTitle()), link));
+                }
+                SpiderDebug.log(TAG, "hikerView 本页卡片与本页同址，但排掉后无选集，保留 %d 条 本页=%s",
+                        selfCards.size(), brief(selfUrl));
+            } else {
+                skippedSelf = selfCards.size();
+                SpiderDebug.log(TAG, "hikerView 选集排除本页卡片 %d 条（地址=本页）本页=%s 余=%d",
+                        skippedSelf, brief(selfUrl), episodes.length());
+            }
         }
         if (skippedOther > 0) {
             SpiderDebug.log(TAG, "hikerView 选集跳过别的片的推荐条目 %d 条 本页vid=%s 片名=%s",

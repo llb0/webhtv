@@ -1751,6 +1751,18 @@ public class WebPlayerApi implements Process {
                 if (isHttp(img)) item.put("img", proxiedPic(img, siteKey, token));
             }
         }
+        // 图集（pics://）的每组图也在这里换成本机代取地址：浏览器没有 WebView 的
+        // shouldInterceptRequest，拿到的又是「图床直链 + @js= 解密脚本」，直连一律防盗链 403，
+        // 而 @js= 也只有走 hikerPic 才会被执行（漫画要按它切条重排）。以前只改 items[].pic，
+        // 漫画页于是 54 张全白（日志实证：pics 下发后浏览器一次图床请求都没有）。
+        org.json.JSONArray pics = result.optJSONArray("pics");
+        if (pics != null) {
+            for (int i = 0; i < pics.length(); i++) {
+                String raw = pics.optString(i);
+                if (!isHttp(raw)) continue;
+                pics.put(i, proxiedPic(raw, siteKey, token));
+            }
+        }
         // 详情/播放入口也带一张封面（{ok,vod,episode,name,pic}），同样要走代取。
         String pic = result.optString("pic");
         if (isHttp(pic)) result.put("pic", proxiedPic(pic, siteKey, token));

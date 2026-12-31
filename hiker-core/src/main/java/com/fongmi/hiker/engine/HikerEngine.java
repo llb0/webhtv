@@ -840,6 +840,16 @@ public final class HikerEngine {
      * 后续页面重算才读得到。{@code rule} 传 null 时退回旧行为（无规则变量域）。
      */
     public static String lazyRule(String js, String url, ArticleListRule rule) {
+        return lazyRule(js, url, rule, null);
+    }
+
+    /**
+     * 同 {@link #lazyRule(String, String, ArticleListRule)}，可另给 {@code MY_URL}：
+     * 点击脚本挂在 {@code hiker://empty#noLoading#} 这类伪地址上时，脚本里的 {@code pd(data, 规则)}
+     * 需要一个真实的站内根地址才拼得出封面地址（见 {@link JSEngine#evalJS(String, String, boolean, Object, String)}）。
+     * {@code url} 仍原样交给「动态解析」分支取页面，不受影响。
+     */
+    public static String lazyRule(String js, String url, ArticleListRule rule, String myUrl) {
         if (TextUtils.isEmpty(js)) return "";
         // 海阔的 $.lazyRule / URL 里的 @lazyRule= 生成的写法固定是 ".js:" + IIFE，
         // 手册里的 LazyRuleParser 也是先判 ".js:" 再判 "js:"，两处都要剥；
@@ -858,7 +868,7 @@ public final class HikerEngine {
         }
         long started = System.currentTimeMillis();
         try {
-            String result = JSEngine.getInstance().evalJS(code, url == null ? "" : url, rule);
+            String result = JSEngine.getInstance().evalJS(code, url == null ? "" : url, true, rule, myUrl);
             long cost = System.currentTimeMillis() - started;
             if (cost >= 3000L) {
                 // 慢脚本是「点开转圈很久」的唯一线索：规则自己的网络请求都写在这段脚本里，
