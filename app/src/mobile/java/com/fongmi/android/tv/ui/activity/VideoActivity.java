@@ -164,6 +164,7 @@ import com.fongmi.android.tv.subtitle.SubtitlePlaybackSession;
 import com.fongmi.android.tv.ui.adapter.EpisodeAdapter;
 import com.fongmi.android.tv.ui.adapter.EpisodeGroupAdapter;
 import com.fongmi.android.tv.ui.adapter.FlagAdapter;
+import com.fongmi.android.tv.ui.adapter.RelateAdapter;
 import com.fongmi.android.tv.ui.adapter.ParseAdapter;
 import com.fongmi.android.tv.ui.adapter.QualityAdapter;
 import com.fongmi.android.tv.ui.adapter.QuickAdapter;
@@ -518,6 +519,11 @@ private int mAudioBackgroundRandomNonce;
     private LinearLayout mCustomPortraitButtonRow;
     private SiteViewModel mViewModel;
     private FlagAdapter mFlagAdapter;
+    private RelateAdapter mRelateAdapter;
+    /** 换季来源栈：相关作品点了非 folder 项就压一层，返回键先退季，退空了才退出详情页。 */
+    private final java.util.ArrayDeque<Vod> mRelateBackStack = new java.util.ArrayDeque<>();
+    /** 本次 onNewIntent 是「自己换季」发起的，别把季栈当成外部新片清掉。 */
+    private boolean mRelateSwitching;
     private VodPlayerUiController mPlayerUi;
     private PlayerOsdController mOsd;
     private final IntroSkipPlayback mIntroSkipPlayback = new IntroSkipPlayback();
@@ -1620,6 +1626,17 @@ private final Task.Scope mPersonalRecommendationTasks = new Task.Scope(Task.reco
         return Objects.toString(getIntent().getStringExtra("id"), "");
     }
 
+    /**
+     * 历史/位置缓存落库用的 vodId：一律取 mHistory 自己那条的 id。
+     *
+     * <p>换季时 {@code onNewIntent} 已经把 Intent 换成新季 id，此时再用 {@link #getId()} 去 put
+     * 位置缓存，旧季的进度就会被写到新季头上（两季互相串味）。正常流程两者相同，只有换季期间不同。
+     */
+    private String historyVodId() {
+        String id = mHistory == null ? "" : mHistory.getVodId();
+        return TextUtils.isEmpty(id) ? getId() : id;
+    }
+
     private String getHistoryKey() {
         if (isOriginSession()) return mOrigin.historyKey();
         // 本机 SMB 播放的 id 是带随机端口/token 的回环地址，直接当 vodId 会让同一文件每次打开
@@ -2037,6 +2054,8 @@ private final Task.Scope mPersonalRecommendationTasks = new Task.Scope(Task.reco
 
     @Override
     protected void onNewIntent(Intent intent) {
+        // 从列表/搜索/历史点进来的新片：季栈作废；自己换季发的 onNewIntent 不动栈。
+        if (!mRelateSwitching) mRelateBackStack.clear();
         clearMetadataContent();
         if (mAudioMiniMode && (intent.getFlags() & Intent.FLAG_ACTIVITY_REORDER_TO_FRONT) != 0 && miniTrack() != null) {
             mAudioMiniExpanding = true;
@@ -2469,11 +2488,91 @@ private void setupSeekPreview() {
         return ResUtil.dp2px(EPISODE_CARD_HEIGHT_DP + EPISODE_CARD_VERTICAL_MARGIN_DP);
     }
 
+    /** 相关作品/季行：只有响应里给了 vod_relates 才画，源不给就整行 GONE（老样子）。 */
+    private void bindRelates(Vod item) {
+        if (mRelateAdapter == null) return;
+        java.util.List<Vod> relates = item == null ? java.util.Collections.<Vod>emptyList() : item.getRelates();
+        mRelateAdapter.addAll(relates, getId());
+        boolean has = !relates.isEmpty();
+        mBinding.relate.setVisibility(has ? View.VISIBLE : View.GONE);
+        SpiderDebug.log("video-flow", "relates id=%s count=%d visible=%s", getId(), relates.size(), has);
+    }
+
+    private void onRelateClick(Vod item) {
+        if (item == null) return;
+        // folder：进下一层目录（与列表卡 vod_tag=folder 同一出口）；其余：就地换片，重取详情。
+        if (item.isFolder()) openRelateFolder(item);
+        else switchRelate(item);
+    }
+
+    /** 二级目录：拿 vod_id 当 typeId、type_flag=1，走列表页那套逐层下潜，返回键自然退回本页。 */
+    private void openRelateFolder(Vod item) {
+        com.fongmi.android.tv.bean.Class type = new com.fongmi.android.tv.bean.Class();
+        type.setTypeId(item.getId());
+        type.setTypeName(item.getName());
+        type.setTypeFlag("1");
+        SpiderDebug.log("video-flow", "relate folder key=%s id=%s name=%s", getKey(), item.getId(), item.getName());
+        FolderActivity.start(this, getKey(), Result.type(App.gson().toJson(type)));
+    }
+
+    /**
+     * 就地换季：不新开页面，把新 vod_id/名字塞回本页 Intent 后走同一套 onNewIntent 收口，
+     * 旧季进度先存，随后重新取详情并重绑线路与选集。
+     */
+    private void switchRelate(Vod item) {
+        SpiderDebug.log("video-flow", "relate switch from=%s to=%s name=%s", getId(), item.getId(), item.getName());
+        // 压一层当前季，返回键照原路退回（层层返回）。
+        mRelateBackStack.push(relateStub(getId(), getName()));
+        loadRelate(item);
+    }
+
+    private Vod relateStub(String id, String name) {
+        Vod stub = new Vod();
+        stub.setId(id == null ? "" : id);
+        stub.setName(name == null ? "" : name);
+        return stub;
+    }
+
+    /** 就地换片：同一详情页换 id/name 后重走 onNewIntent 收口，季栈不在这里动。 */
+    private void loadRelate(Vod item) {
+        Intent intent = new Intent(getIntent());
+        intent.putExtra("key", getKey());
+        intent.putExtra("id", item.getId());
+        intent.putExtra("name", item.getName());
+        intent.removeExtra("playId");
+        mRelateSwitching = true;
+        try {
+            onNewIntent(intent);
+        } finally {
+            mRelateSwitching = false;
+        }
+    }
+
+    /** 返回键层层返回：先退季，季栈空了才交回原来的返回逻辑。 */
+    @Override
+    public void onBackPressed() {
+        // 正在全屏播放时不抢返回键：那一下照旧是「退出全屏/收起控制面板」，不是换季。
+        if (isFullscreen()) {
+            super.onBackPressed();
+            return;
+        }
+        Vod prev = mRelateBackStack.poll();
+        if (prev != null) {
+            SpiderDebug.log("video-flow", "relate back from=%s to=%s depth=%d", getId(), prev.getId(), mRelateBackStack.size());
+            loadRelate(prev);
+            return;
+        }
+        super.onBackPressed();
+    }
+
     private void setRecyclerView() {
         mBinding.flag.setHasFixedSize(true);
         mBinding.flag.setItemAnimator(null);
         mBinding.flag.addItemDecoration(new SpaceItemDecoration(8));
         mBinding.flag.setAdapter(mFlagAdapter = new FlagAdapter(this));
+        mBinding.relate.setLayoutManager(new LinearLayoutManager(this, RecyclerView.HORIZONTAL, false));
+        mBinding.relate.addItemDecoration(new SpaceItemDecoration(8));
+        mBinding.relate.setAdapter(mRelateAdapter = new RelateAdapter(this::onRelateClick));
         mBinding.quick.setAdapter(mQuickAdapter = new QuickAdapter(this));
         if (mBinding.tmdbPersonalTmdbRecommendations != null) {
             mBinding.tmdbPersonalTmdbRecommendations.setHasFixedSize(true);
@@ -3592,6 +3691,7 @@ private void setupSeekPreview() {
         mBinding.name.setVisibility(View.VISIBLE);
         if (mMetadataMatchButton != null) mMetadataMatchButton.setVisibility(metadataEligible() ? View.VISIBLE : View.GONE);
         mFlagAdapter.addAll(item.getFlags());
+        bindRelates(item);
         App.removeCallbacks(mR4);
         if (!checkHistory(item)) return;
         VodPlaybackController.restoreTorrentSelection(item.getFlags(), mHistory.getFlag(), getPlayId());
@@ -4546,7 +4646,7 @@ private void setupSeekPreview() {
         if (!TextUtils.isEmpty(cacheName) && !skipEpisodePositionCache()) {
             long savedPosition = position > 0 ? position : mHistory.getPosition();
             long savedDuration = duration > 0 ? duration : mHistory.getDuration();
-            EpisodePositionCache.get().put(getKey(), getId(), getFlag().getFlag(), cacheName,
+            EpisodePositionCache.get().put(getKey(), historyVodId(), getFlag().getFlag(), cacheName,
                     savedPosition, savedDuration);
         }
     }
@@ -8573,7 +8673,7 @@ private void setupSeekPreview() {
                 if (!TextUtils.isEmpty(cacheName) && !skipEpisodePositionCache()) {
                     EpisodePositionCache.get().put(
                         getKey(),
-                        getId(),
+                        historyVodId(),
                         getFlag().getFlag(),
                         cacheName,
                         player().getPosition(),
@@ -8630,7 +8730,7 @@ private void setupSeekPreview() {
             if (!tmdbHistoryResumePending) {
                 String cacheName = getCurrentHistoryEpisodeCacheName();
                 if (!TextUtils.isEmpty(cacheName) && !skipEpisodePositionCache()) {
-                    EpisodePositionCache.get().put(getKey(), getId(), getFlag().getFlag(), cacheName,
+                    EpisodePositionCache.get().put(getKey(), historyVodId(), getFlag().getFlag(), cacheName,
                             player().getPosition(), player().getDuration());
                 }
                 updatePlaybackHistoryPosition();
@@ -11156,7 +11256,7 @@ private void setupSeekPreview() {
         String cacheName = getCurrentHistoryEpisodeCacheName();
         if (!TextUtils.isEmpty(cacheName) && !skipEpisodePositionCache()) {
             // 位置写 0 而不是删记录：删了会被「保存进度」用旧的播放器位置再写回来。
-            EpisodePositionCache.get().put(getKey(), getId(), flag.getFlag(), cacheName, 0, mHistory.getDuration());
+            EpisodePositionCache.get().put(getKey(), historyVodId(), flag.getFlag(), cacheName, 0, mHistory.getDuration());
             Task.execute(() -> EpisodePositionCache.get().save());
         }
         mHistory.setPosition(0);

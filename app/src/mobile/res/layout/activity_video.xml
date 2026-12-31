@@ -664,6 +664,19 @@
 
                     </androidx.appcompat.widget.LinearLayoutCompat>
 
+                    <!-- 相关作品（季）：源给了 vod_relates 才出现，位置在线路上方 -->
+                    <androidx.recyclerview.widget.RecyclerView
+                        android:id="@+id/relate"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:clipToPadding="false"
+                        android:orientation="horizontal"
+                        android:paddingStart="16dp"
+                        android:paddingEnd="12dp"
+                        android:visibility="gone"
+                        app:layoutManager="androidx.recyclerview.widget.LinearLayoutManager" />
+
                     <androidx.appcompat.widget.LinearLayoutCompat
                         android:id="@+id/flagTitleBar"
                         android:layout_width="match_parent"

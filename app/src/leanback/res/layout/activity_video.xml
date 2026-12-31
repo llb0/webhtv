@@ -950,6 +950,19 @@
                     android:paddingEnd="24dp" />
             </HorizontalScrollView>
 
+            <!-- 相关作品（季）：源给了 vod_relates 才出现，位置在线路上方 -->
+            <androidx.leanback.widget.HorizontalGridView
+                android:id="@+id/relate"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:clipChildren="false"
+                android:clipToPadding="false"
+                android:paddingStart="24dp"
+                android:paddingEnd="24dp"
+                android:visibility="gone"
+                tools:visibility="visible" />
+
             <!-- 线路选择 -->
             <androidx.leanback.widget.HorizontalGridView
                 android:id="@+id/flag"
