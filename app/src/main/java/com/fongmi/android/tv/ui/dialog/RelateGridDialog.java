@@ -11,7 +11,11 @@ import com.fongmi.android.tv.bean.Vod;
 import com.fongmi.android.tv.databinding.AdapterRelateGridBinding;
 import com.fongmi.android.tv.utils.ImgUtil;
 import com.fongmi.android.tv.utils.ResUtil;
+import com.google.android.flexbox.AlignItems;
+import com.google.android.flexbox.FlexDirection;
+import com.google.android.flexbox.FlexWrap;
 import com.google.android.flexbox.FlexboxLayout;
+import com.google.android.flexbox.JustifyContent;
 
 import java.util.List;
 
@@ -33,10 +37,10 @@ public class RelateGridDialog {
         int pad = ResUtil.dp2px(12);
         int gap = ResUtil.dp2px(6);
         FlexboxLayout flex = new FlexboxLayout(activity);
-        flex.setFlexWrap(FlexboxLayout.FLEX_WRAP_WRAP);
-        flex.setFlexDirection(FlexboxLayout.FLEX_DIRECTION_ROW);
-        flex.setJustifyContent(FlexboxLayout.JUSTIFY_CONTENT_FLEX_START);
-        flex.setAlignItems(FlexboxLayout.ALIGN_ITEMS_CENTER);
+        flex.setFlexWrap(FlexWrap.WRAP);
+        flex.setFlexDirection(FlexDirection.ROW);
+        flex.setJustifyContent(JustifyContent.FLEX_START);
+        flex.setAlignItems(AlignItems.CENTER);
         flex.setPadding(pad, pad, pad, pad);
         ScrollView scroll = new ScrollView(activity);
         scroll.addView(flex, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
