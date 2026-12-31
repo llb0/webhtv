@@ -392,6 +392,7 @@ public class TmdbDetailActivity extends PlaybackActivity implements TrackDialog.
     private TmdbDetailModeController modeController;
     private com.fongmi.android.tv.ui.dialog.TmdbEpisodeMatchDialog.Session manualEpisodeSession;
     private Vod vod;
+    private com.fongmi.android.tv.ui.adapter.RelateAdapter relateAdapter;
     private String sourceVodName;
     private History history;
     private OriginHistoryPlayback mOrigin;
@@ -4600,6 +4601,7 @@ public class TmdbDetailActivity extends PlaybackActivity implements TrackDialog.
         bindRatings();
         bindOverview();
         bindSource();
+        bindRelates();
         bindFlags();
         loadRelatedVideosForCurrentContext();
         bindTmdbSection();
@@ -5411,6 +5413,64 @@ public class TmdbDetailActivity extends PlaybackActivity implements TrackDialog.
         if (binding.overview.getLineCount() > 5) return true;
         android.text.Layout layout = binding.overview.getLayout();
         return layout != null && layout.getLineCount() >= 5 && layout.getEllipsisCount(layout.getLineCount() - 1) > 0;
+    }
+
+    /**
+     * 相关作品：源在详情里给了 vod_relates（与 vod_play_from 同级）就画在线路上方。
+     *
+     * <p>TMDB 模式下这排同样要显示——数据是源给的，跟 TMDB 有没有匹配无关；源不给就整行 GONE，
+     * 页面跟没有这个功能时一模一样。每格用小图标 + 自己的名字，点了开新的一层详情页。
+     */
+    private void bindRelates() {
+        List<Vod> relates = vod == null ? java.util.Collections.<Vod>emptyList() : vod.getRelates();
+        boolean has = relates != null && !relates.isEmpty();
+        binding.relateBar.setVisibility(has ? View.VISIBLE : View.GONE);
+        if (!has) {
+            binding.relateMore.setVisibility(View.GONE);
+            if (relateAdapter != null) relateAdapter.clear();
+            return;
+        }
+        if (relateAdapter == null) {
+            relateAdapter = new com.fongmi.android.tv.ui.adapter.RelateAdapter(this::onRelateClick);
+            binding.relateList.setLayoutManager(new LinearLayoutManager(this, RecyclerView.HORIZONTAL, false));
+            binding.relateList.setAdapter(relateAdapter);
+            binding.relateMore.setOnClickListener(v -> com.fongmi.android.tv.ui.dialog.RelateGridDialog.show(this, relateAdapter.getItems(), vod == null ? "" : vod.getId(), this::onRelateClick));
+        }
+        relateAdapter.addAll(relates, vod == null ? "" : vod.getId());
+        binding.relateList.post(() -> {
+            if (binding == null) return;
+            binding.relateMore.setVisibility(binding.relateList.canScrollHorizontally(1) ? View.VISIBLE : View.GONE);
+        });
+    }
+
+    private void onRelateClick(Vod item) {
+        if (item == null || TextUtils.isEmpty(item.getId())) return;
+        if (item.isFolder()) {
+            openRelateFolder(item);
+            return;
+        }
+        // 开新的一层详情页，保持当前详情模式；返回键天然一层层退。
+        SpiderDebug.log("tmdb-detail-flow", "relate open key=%s from=%s to=%s name=%s", getKey(), vod == null ? "" : vod.getId(), item.getId(), item.getName());
+        TmdbDetailActivity.start(this, getKey(), item.getId(), item.getName(), item.getPic(), item.getRemarks(), null, getDetailMode());
+    }
+
+    /**
+     * folder 类关联条目是二级目录，要走原生列表页；这两个页面在 leanback / mobile 两个 source set 里，
+     * main 只能按类名反射调用（与其它 main 内跨端调用同样的做法）。
+     */
+    private void openRelateFolder(Vod item) {
+        com.fongmi.android.tv.bean.Class type = new com.fongmi.android.tv.bean.Class();
+        type.setTypeId(item.getId());
+        type.setTypeName(item.getName());
+        type.setTypeFlag("1");
+        Result result = Result.type(App.gson().toJson(type));
+        String clazz = Util.isLeanback() ? "com.fongmi.android.tv.ui.activity.VodActivity" : "com.fongmi.android.tv.ui.activity.FolderActivity";
+        try {
+            Class.forName(clazz).getMethod("start", android.app.Activity.class, String.class, Result.class).invoke(null, this, getKey(), result);
+        } catch (Throwable e) {
+            SpiderDebug.log("tmdb-detail-flow", "relate folder open failed clazz=%s error=%s", clazz, e);
+            Notify.show("目录打开失败");
+        }
     }
 
     private void bindSource() {

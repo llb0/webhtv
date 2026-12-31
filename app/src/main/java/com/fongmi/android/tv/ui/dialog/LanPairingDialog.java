@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Rect;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -114,6 +115,25 @@ public final class LanPairingDialog {
         TextView digest = LanRemotePairDialog.text(content, true);
         MaterialButton devices = button(content, R.string.lan_pairing_entry);
         MaterialButton revokeAll = button(content, R.string.lan_pairing_revoke_all);
+        // 顶部「免授权访问」：开着的时候下面这一整块跟授权有关的东西全部藏起来，只剩这个开关。
+        MaterialSwitch free = new MaterialSwitch(context);
+        free.setText(R.string.lan_free_toggle);
+        content.addView(free, 0);
+        outlineSwitch(free);
+        ScrollView scroll = LanRemotePairDialog.scroll(content);
+        View[] gated = new View[]{pair, status, policy, enabled, generate, code, digest, devices, revokeAll};
+        Runnable applyFree = () -> {
+            int visibility = free.isChecked() ? View.GONE : View.VISIBLE;
+            for (View view : gated) view.setVisibility(visibility);
+            // 授权块全藏起来后不能让对话框留一大片空白：容器高度跟着内容收。
+            App.post(() -> fitToContent(scroll, content));
+        };
+        free.setChecked(com.fongmi.android.tv.setting.Setting.isLanFreeAccess());
+        free.setOnCheckedChangeListener((view, checked) -> {
+            com.fongmi.android.tv.setting.Setting.putLanFreeAccess(checked);
+            applyFree.run();
+        });
+        applyFree.run();
         // 电视端走遥控器焦点，但只加外框、不铺底色：铺浅底会把开关文字和按钮文字压住，
         // 反而比原对话框更难看清。按钮保留原有填充外观，只在聚焦时描边。
         outlineSwitch(enabled);
@@ -121,13 +141,14 @@ public final class LanPairingDialog {
         outlineButton(pair);
         outlineButton(devices);
         outlineButton(revokeAll);
-        ScrollView scroll = LanRemotePairDialog.scroll(content);
         AlertDialog dialog = builder.setTitle(R.string.lan_pairing_entry).setView(scroll)
                 .setNegativeButton(android.R.string.cancel, null).create();
         if (!LanRemotePairDialog.open(owner, dialog, refresh)) return;
         // 遥控器进来时焦点原本落在可选中/可聚焦的说明文字上，要连按几次方向键才走到第一个开关。
         // 这里直接把焦点放到“接收端开关”上，进页面按一下上下左右就能操作。
-        focusFirst(dialog, scroll, content, pair);
+        // 免授权开关排在第一位，焦点直接给它。
+        focusFirst(dialog, scroll, content, free);
+        fitToContent(scroll, content);
 
         class Manager {
             void run(Operation operation) {
@@ -371,6 +392,23 @@ public final class LanPairingDialog {
      * 弹窗内容里的状态、策略说明、本机地址都是可选中文字，遥控器从第一个可聚焦控件开始按，
      * 要按三次方向键才落到按钮上。这里在布局完成后再请求一次焦点，并把该行滚到可见区域。
      */
+    /**
+     * 滚动容器高度贴住内容。
+     *
+     * <p>免授权开关开着的时候，下面整块授权组件都是 GONE，若容器还按整屏高度撑开，
+     * 开关底下就会留一大片空白。这里把 ScrollView 的高度直接改成内容的实测高度。
+     */
+    private static void fitToContent(ScrollView scroll, View content) {
+        content.post(() -> {
+            int height = content.getHeight();
+            if (height <= 0) return;
+            ViewGroup.LayoutParams params = scroll.getLayoutParams();
+            if (params == null || params.height == height) return;
+            params.height = height;
+            scroll.setLayoutParams(params);
+        });
+    }
+
     private static void focusFirst(AlertDialog dialog, ScrollView scroll, View row, View target) {
         View decor = dialog.getWindow() == null ? null : dialog.getWindow().getDecorView();
         if (decor == null) return;
