@@ -759,6 +759,9 @@
         var screenMinus = /screen\s*-\s*(\d+)/i.exec(desc);
         if (screenMinus) height = 'calc(100vh - ' + screenMinus[1] + 'px)';
         else if (/screen/i.test(desc)) height = '100vh';
+        // 「float&&100%」是网页块铺满窗口的意思（藏书阁的「全网热搜」就是这么写的）。
+        // 以前掉进下面的 px 兜底，被读成 100px —— 一块只有一百像素高的网页，看着像没打开。
+        else if (/float/i.test(desc)) height = 'calc(100vh - 96px)';
         else if (/video/i.test(desc)) height = '56.25vw';
         else if (/auto/i.test(desc)) height = '70vh';
         else {
