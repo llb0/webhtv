@@ -70,6 +70,15 @@ public class Vod implements Parcelable, Diffable<Vod> {
     private String vodPlayId;
     @SerializedName("vod_tag")
     private String vodTag;
+    /**
+     * 季/关联条目：格式与分类那套一致（{@code vod_id/vod_name/vod_tag/vod_remarks}）。
+     *
+     * <p>{@code vod_tag=folder} 的项是**二级目录**（进去再列一层），没有 folder 的项点了
+     * **就地重取详情**：同一详情页换片名/简介/线路/选集，不新开一页。
+     * 源不提供这个字段时列表为空，详情页与以前完全一样（季行不创建、不占焦点）。
+     */
+    @SerializedName("vod_relates")
+    private List<Vod> vodRelates;
     @SerializedName("action")
     private String action;
     @SerializedName("tmdb")
@@ -115,6 +124,7 @@ public class Vod implements Parcelable, Diffable<Vod> {
         this.cate = in.readParcelable(Cate.class.getClassLoader());
         this.style = in.readParcelable(Style.class.getClassLoader());
         this.vodFlags = in.createTypedArrayList(Flag.CREATOR);
+        this.vodRelates = in.createTypedArrayList(Vod.CREATOR);
         this.site = in.readParcelable(Site.class.getClassLoader());
     }
 
@@ -316,6 +326,15 @@ public class Vod implements Parcelable, Diffable<Vod> {
         return "folder".equals(getTag()) || getCate() != null;
     }
 
+    /** 季/关联条目；没有就是空表（详情页据此决定要不要画季行）。 */
+    public List<Vod> getRelates() {
+        return vodRelates == null ? new ArrayList<>() : vodRelates;
+    }
+
+    public void setRelates(List<Vod> relates) {
+        this.vodRelates = relates;
+    }
+
     public boolean isAction() {
         return !getAction().isEmpty();
     }
@@ -419,6 +438,7 @@ public class Vod implements Parcelable, Diffable<Vod> {
         dest.writeParcelable(this.cate, flags);
         dest.writeParcelable(this.style, flags);
         dest.writeTypedList(this.vodFlags);
+        dest.writeTypedList(this.vodRelates);
         dest.writeParcelable(this.site, flags);
     }
 
