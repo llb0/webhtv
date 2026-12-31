@@ -722,6 +722,10 @@ private int mAudioBackgroundRandomNonce;
     private boolean followingActionPending;
     private long playerStartTime;
     private com.fongmi.android.tv.ui.custom.PictureView mPictureView;
+    // 漫画交出去之后小窗显示的是「作品封面」，点它要回到阅读器：留住抬起阅读器所需的上下文。
+    private Result mComicResult;
+    private List<Episode> mComicChapters;
+    private int mComicPosition = -1;
     private com.fongmi.android.tv.ui.custom.NovelPreviewView mNovelView;
     private Result mNovelResult;
     private List<Episode> mNovelEpisodes;
@@ -4852,32 +4856,85 @@ private void setupSeekPreview() {
         if (NovelRouter.handleResult(this, getHistoryKey(), getKey(), getFlag() == null ? "" : getFlag().getFlag(),
                 mHistory == null ? "" : mHistory.getVodName(), mHistory == null ? "" : mHistory.getVodPic(),
                 chapters, position, result)) {
-            if (mViewModel != null) mViewModel.cancelPlayerContent();
-            invalidatePlayerContent();
-            mBinding.swipeLayout.setRefreshing(false);
-            stopPlayback();
+            // 交出去之后小窗必须换形态：播放器已被 stopPlayback 清空，而画面区如果只留一页黑，
+            // 顶层那个加载圈（转圈 + KB/s）就没有任何人负责收——看上去正是「小窗还是视频播放器」。
+            String name = chapters != null && position >= 0 && position < chapters.size() ? chapters.get(position).getDisplayName() : "";
+            enterComicPreview(images, result, name, chapters, position);
             SpiderDebug.log("picture", "xbpq comic 交漫画阅读器 count=%d chapter=%d", images.size(), position + 1);
             return true;
         }
-        // 阅读器不肯接（例如它刚从这一页关掉、正在压制重复拉起）：退回图集小窗，至少能看到第一张。
-        List<Episode> items = new ArrayList<>();
-        for (int i = 0; i < images.size(); i++) items.add(Episode.create(String.format(Locale.ROOT, "图%d", i + 1), images.get(i)));
-        mPictureEpisodes = items;
-        int remembered = PictureViewerActivity.rememberedIndex(getKey(), getFlag() == null ? "" : getFlag().getFlag(),
-                mHistory == null ? "" : mHistory.getVodName());
-        mPictureIndex = remembered >= 0 && remembered < images.size() ? remembered : 0;
-        mPictureTotal = images.size();
-        mPictureUrl = images.get(mPictureIndex);
-        mPictureHeaders = new HashMap<>();
-        if (result.getHeader() != null) mPictureHeaders.putAll(result.getHeader());
-        mPictureHeaders.putAll(PictureUtil.inlineHeaders(mPictureUrl));
+        // 阅读器不肯接（例如它刚从这一页关掉、正在压制重复拉起）：同样退回图集小窗，至少能看到第一张。
+        enterComicPreview(images, result, "", chapters, position);
+        SpiderDebug.log("picture", "xbpq comic fallback images=%d chapter=%d", images.size(), position + 1);
+        return true;
+    }
+
+    /**
+     * 漫画内容交出去（阅读器接了，或阅读器不肯接）之后，小窗统一换成「作品封面」。
+     *
+     * <p>两条路都要走这里，是因为两条路的共同前提都是「播放器已被清空」：此时画面区没有任何
+     * 内容，加载圈也不会自己收，于是小窗看起来仍是视频播放器在缓冲。这里一次性把播放器、
+     * 加载圈、错误层全都收掉，铺上作品封面，并把这一次的解析结果留住——点封面重新进阅读器。
+     */
+    private void enterComicPreview(List<String> images, Result result, String name, List<Episode> chapters, int position) {
+        if (mBinding == null) return;
+        mComicResult = result;
+        mComicChapters = chapters == null ? null : new ArrayList<>(chapters);
+        mComicPosition = chapters == null || position < 0 || position >= chapters.size() ? -1 : position;
         if (mViewModel != null) mViewModel.cancelPlayerContent();
         invalidatePlayerContent();
         mBinding.swipeLayout.setRefreshing(false);
         stopPlayback();
-        enterPictureMode(mPictureUrl, mPictureHeaders, items.get(mPictureIndex).getDisplayName(), mPictureIndex, mPictureTotal);
-        SpiderDebug.log("picture", "xbpq comic count=%d url=%s", mPictureTotal, mPictureUrl);
-        return true;
+        // stopPlayback 之后仍可能有只剩空的 BUFFERING 回调要把圈亮回来，所以先切形态再收圈
+        enterComicCoverMode();
+        hideProgress();
+        hideError();
+        SpiderDebug.log("picture", "comic cover name=%s images=%d chapter=%d", name, images == null ? 0 : images.size(), mComicPosition + 1);
+    }
+
+    /**
+     * 漫画小窗的封面形态：显示作品封面（不是图集里的一页，所以不带「第 x/y 张」），
+     * 点封面重新进阅读器 —— 与电视端详情页小窗封面同一语义。
+     *
+     * <p>封面取不到时只留标题、不留转圈（取图链路失败会自己把进度收掉）。
+     */
+    private void enterComicCoverMode() {
+        String cover = mHistory == null ? "" : mHistory.getVodPic();
+        // 封面不是图集里的一页：清掉图集字段，免得「阅读器拒接」时拿上一部作品的页去开全屏看图
+        mPictureUrl = "";
+        mPictureEpisodes = null;
+        if (mPictureView == null) {
+            mPictureView = new com.fongmi.android.tv.ui.custom.PictureView(this);
+            mPictureView.setLayoutParams(new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            mPictureView.setOnClickListener(v -> {
+                // 这一层是漫画封面：点它回阅读器；只有普通图集形态才进全屏看图
+                if (mComicResult != null && reopenComicReader()) return;
+                openPictureFullscreen();
+            });
+            mBinding.video.addView(mPictureView);
+        }
+        mPictureView.setVisibility(View.VISIBLE);
+        mBinding.exo.setVisibility(View.INVISIBLE);
+        mBinding.widget.getRoot().setVisibility(View.INVISIBLE);
+        mBinding.control.getRoot().setVisibility(View.GONE);
+        mBinding.progress.getRoot().setVisibility(View.GONE);
+        mBinding.osd.getRoot().setVisibility(View.GONE);
+        mPictureView.bindCover(cover, null, mHistory == null ? "" : mHistory.getVodName());
+        if (mPiP != null) mPiP.disableAutoEnter(this);
+    }
+
+    /** 点封面回阅读器：不解析、不重取详情，用当初那份结果重新拉起（与电视端封面点击同一套）。 */
+    private boolean reopenComicReader() {
+        Result result = mComicResult;
+        if (result == null) return false;
+        List<Episode> chapters = mComicChapters != null ? mComicChapters : getCurrentEpisodeItems();
+        Episode current = chapters == null || mComicPosition < 0 || mComicPosition >= chapters.size() ? null : chapters.get(mComicPosition);
+        boolean opened = NovelRouter.openReaderAgain(this, result, getKey(),
+                getFlag() == null ? "" : getFlag().getFlag(), getId(),
+                mHistory == null ? "" : mHistory.getVodName(), mHistory == null ? "" : mHistory.getVodPic(),
+                current, chapters);
+        SpiderDebug.log("picture", "comic cover click opened=%s", opened);
+        return opened;
     }
 
     /**
@@ -5040,6 +5097,10 @@ private void setupSeekPreview() {
         mBinding.exo.setVisibility(View.VISIBLE);
         mBinding.widget.getRoot().setVisibility(View.VISIBLE);
         mPictureUrl = "";
+        // 离开封面形态：漫画上下文一起清掉，免得后面点小窗又拉起阅读器
+        mComicResult = null;
+        mComicChapters = null;
+        mComicPosition = -1;
         if (mPiP != null) mPiP.restoreAutoEnter(this);
     }
 
@@ -5221,6 +5282,11 @@ private void setupSeekPreview() {
         // 预览小窗里点集标题：只有「点的就是当前选中那一集」（焦点已经在它上面）才直接进全屏；
         // 点其它集仍然只是在小窗里切换，并把焦点移过去。否则一次点击跳两级，还会因为选中集
         // 尚未切换而永远停在前一张。
+        if (mComicResult != null && item != null && item.isSelected()) {
+            // 漫画封面形态：点当前话就是「回阅读器」，没有图集可翻
+            reopenComicReader();
+            return;
+        }
         if ((isPictureMode() || isNovelPreviewMode()) && item != null && item.isSelected()) {
             if (isNovelPreviewMode()) openNovelFullscreen();
             else openPictureFullscreen();
@@ -7732,6 +7798,14 @@ private void setupSeekPreview() {
     private void showProgress() {
         logProgressVisibility("show");
         if (mAudioStageVisible) {
+            hideProgress();
+            hideError();
+            return;
+        }
+        // 图集 / 正文接管小窗时画面区根本没有播放器：这里再亮圈就是「圈一直转、画面上没有任何东西」，
+        // 用户看到的就是「小窗还是视频播放器」。这两个形态自己的收圈由 enterPictureMode /
+        // enterNovelPreviewMode 负责，这里坚绝不亮。
+        if (isPictureMode() || isNovelPreviewMode()) {
             hideProgress();
             hideError();
             return;

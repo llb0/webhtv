@@ -254,6 +254,9 @@ public class HikerPageSession {
         // 每次打开都从第 1 页开始。视图这里直接跑规则、不走宿主的 homeContent，所以必须自己清一次，
         // 否则重进站点会直接落到上次翻到的深页，那一页不带分类行，分类栏在视图里整条消失。
         HikerEngine.resetRuleVars(page.rule);
+        // 视图打开一页＝本体新开一个列表窗口：页面变量（putVar/getVar）也跟着从空开始，
+        // 否则上一个窗口写的「当前展开的栏目」会带进这一页。
+        HikerEngine.resetPageVars();
         SpiderDebug.log(TAG, "hikerView open 进站初始化：清规则运行期变量 title=%s", rule.getTitle());
         // 脚本里的 MY_PAGE 取的是规则对象上的页码（HikerEngine.parse → rule.getPage()），
         // 不写回这里，首页之后翻页读到的还是上一次留下的页码。
@@ -496,6 +499,27 @@ public class HikerPageSession {
         // 图集是规则算出来的成品（54 张图 + 每张的解密脚本），拿它去比条目、再换成本页列表等于把它扔掉。
         // 日志实证：pics 54 张刚下发，紧接着「点击后条目变化，按 refreshPage 重绘 count=66」把它换成了列表。
         if (isPresentationResult(result)) {
+            // 例外的组合是「只弹一句提示 + refreshPage」：规则常用它做本页状态的开关
+            // （{@code putVar('item', …)；；refreshPage(false)；；return 'toast://已展开 …'}）。
+            // 以前一律直接返回，refreshPage 就被这一次 return 吞掉：界面只弹「已展开」，
+            // 状态变量却在翻转，于是再点一次变成「已收起」，页面始终不动。
+            // 只认「纯 toast」：带 pics/text/playing/external/back/error 的结果照旧直接交给页面。
+            if (isToastOnly(result) && stack.peek() == page
+                    && com.fongmi.hiker.service.parser.JSEngine.getInstance().refreshPageCount() != refreshBefore) {
+                String toast = result.optString("toast", "");
+                JSONObject repainted = republishIfChanged(page, before, null);
+                if (repainted == null) {
+                    SpiderDebug.log(TAG, "hikerView 点击脚本 toast+refreshPage，条目未变，重跑本页 site=%s index=%d", siteId, index);
+                    repainted = refresh();
+                } else {
+                    SpiderDebug.log(TAG, "hikerView 点击脚本 toast+refreshPage，按内存条目重绘 site=%s index=%d", siteId, index);
+                }
+                if (repainted != null && !repainted.has("error")) {
+                    // 重绘后的整页状态里带上提示：页面先转 toast 再照常渲染这一页（见 hiker-view 的 renderState）。
+                    repainted.put("toast", toast);
+                    return repainted;
+                }
+            }
             SpiderDebug.log(TAG, "hikerView 点击结果是展示内容，直接交给页面 site=%s index=%d", siteId, index);
             return result;
         }
@@ -522,6 +546,13 @@ public class HikerPageSession {
         if (result == null) return false;
         return result.has("pics") || result.has("text") || result.has("playing")
                 || result.has("external") || result.has("toast") || result.has("error") || result.has("back");
+    }
+
+    /** 结果只有一句提示，没有再要展示别的东西（可以和 refreshPage 叠加的那种）。 */
+    private static boolean isToastOnly(JSONObject result) {
+        if (result == null || !result.has("toast")) return false;
+        return !result.has("pics") && !result.has("text") && !result.has("playing")
+                && !result.has("external") && !result.has("back") && !result.has("error");
     }
 
     /**
@@ -1244,7 +1275,9 @@ public class HikerPageSession {
         // 换成两个更硬的证据：进去的那条就是这一页的一集，且这一页确实有 ≥2 条剧集（见下）。
         // 没有入口条目的页（首页/搜索/翻页）算不出 vod_id，上面的判据已经把它们挡住了。
         if (index < 0 || index >= page.raw.size()) return null;
-        if (!HikerSpider.isEpisodeItem(page.raw.get(index))) return null;
+        // 阅读类详情页的章节行（地址#@rule=…）在这一页上就是「读这一章」，判据要带上这个身份。
+        boolean readPage = HikerSpider.isReadRule(page.rule);
+        if (!HikerSpider.isEpisodeItem(page.raw.get(index), readPage)) return null;
         // 只递「当前这一页」的剧集，不再逐条去点线路 chip 枚举全部线路：
         // 点一条 chip 就要重跑一次整页脚本（实测 1.1~1.3 秒），8 条线路 = 11 秒才回到用户手里，
         // 网页端早就以为点空了；而且 chip 行里混着「收藏」这类会改状态的按钮，
@@ -1274,7 +1307,7 @@ public class HikerPageSession {
         int skippedSelf = 0;
         List<ArticleList> selfCards = new ArrayList<>();
         for (ArticleList item : page.raw) {
-            if (!HikerSpider.isEpisodeItem(item)) continue;
+            if (!HikerSpider.isEpisodeItem(item, readPage)) continue;
             String link = item.getUrl() == null ? "" : item.getUrl().trim();
             String otherVid = HikerSpider.otherVodVid(link, pageVid);
             if (!TextUtils.isEmpty(otherVid)) {
@@ -1461,7 +1494,12 @@ public class HikerPageSession {
         put(o, "desc", item.getDesc() == null ? "" : item.getDesc());
         put(o, "pic", HikerSpider.cleanPicUrl(item.getPic()));
         put(o, "img", item.getImg() == null ? "" : item.getImg());
-        put(o, "type", item.getType() == null ? "" : item.getType());
+        String type = item.getType() == null ? "" : item.getType();
+        put(o, "type", type);
+        // 网页块（x5_webview_single）整块内容就是这个地址：渲染层拿不到 url 就只能画一句
+        // 「该网页块没有可直接打开的地址」（藏书阁的「全网热搜」就是一张 x5 块，规则给的地址完全正常）。
+        // 只给网页块补，其余条目照旧不给：渲染层会把「像图片的 url」当封面用，多给会改变已有排版。
+        if (type.trim().startsWith("x5_webview")) put(o, "url", item.getUrl() == null ? "" : item.getUrl());
         put(o, "extra", item.getExtra() == null ? "" : item.getExtra());
         put(o, "content", item.getContent() == null ? "" : item.getContent());
         return o;

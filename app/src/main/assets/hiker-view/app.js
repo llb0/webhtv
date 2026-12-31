@@ -268,7 +268,10 @@
         }
         if (result.toast) {
             toast(result.toast);
-            return;
+            // 只弹提示的响应就到此为止；带上条目的是「提示 + 重绘本页」
+            // （规则写成 putVar(...)；；refreshPage(false)；；return 'toast://已展开 …'），
+            // 提示要弹，这一页也要照常渲染，否则界面停在旧内容上。
+            if (!result.items) return;
         }
         if (result.external) {
             HOST && HOST.action('external', result.external);

@@ -111,6 +111,17 @@ public class JSEngine {
     private String allFunctions = "";
     private volatile static JSEngine engine;
     private Map<String, String> varMap = new HashMap<>();
+    /**
+     * 页面变量（{@code putVar}/{@code getVar}）在 {@link #varMap} 里的键前缀。
+     *
+     * <p>本体这两套变量活在不同地方：{@code putMyVar/getMyVar} 是小程序变量（键为 {@code 规则名@名字}，
+     * 进程内常驻），{@code putVar/getVar} 是**页面变量**，挂在列表窗口上，窗口一关就没了。
+     * 宿主是长进程、又只有一张表，页面变量不带前缀就只能一直留在表里：上一页写的「当前展开的栏目」
+     * （故事会的 {@code item}）、页码、状态全被下一页读到，重进站点还带着上次的深页状态。
+     * 加前缀之后，{@link #resetPageVars()} 能按前缀一次性清干净，{@code putMyVar} 那一套完全不受影响。
+     */
+    private static final String PAGE_VAR_PREFIX = "pv:";
+
     /** 「源码复用」作用域内的请求缓存（方法+地址+body+头 → 响应正文）；null 表示没开。 */
     private Map<String, String> sourceReuse;
     private int sourceReuseHits;
@@ -180,6 +191,28 @@ public class JSEngine {
                 // 8.83 的 plugin.js 把 console 直接映射到宿主 log；规则里 console.log 用得很多，
                 // 没有这个对象就是「找不到对象 console」，整页失败。
                 "\n var console = { log: log, info: log, warn: log, error: log, debug: log, clear: function () {} };" +
+                // 规则上下文栈：宿主函数表里带 ruleTitleKey 的包装函数一律取 __hkTicket()。
+                // 平常栈是空的，取到的就是本页 MY_TICKET；用 $.require("hiker://page/x?rule=T") 载入的
+                // 子页面模块在求值/被调用期间会压入 T —— 这就是手册里「?rule= 指定这个子页面属于哪条规则」。
+                // 没有这一层，模块里的 getMyVar('remoteUrl') 会读调用方那页的规则（日志实证：
+                // 轻合集点开合集条目时读成了动态子规则「故事会♢」的变量，取到空串 → 数据列表为空）。
+                "\n var __hkTicketStack = [];" +
+                // 取 MY_TICKET 要能防住「前言阶段还没有它」：plug-in（Hikerurl.js）在页面前言里就会
+                // 调 getMyVar('$:extend')，那一刻 MY_TICKET 的 const 还没求值，直接读会抛 ReferenceError，
+                // 被插件自己的 try/catch 吞掉（现在仍然按空串处理，与本条改动前的外部表现一致）。
+                "\n function __hkTicket() {" +
+                "\n   if (__hkTicketStack.length) return __hkTicketStack[__hkTicketStack.length - 1];" +
+                "\n   try { return MY_TICKET; } catch (e) { return ''; }" +
+                "\n }" +
+                "\n function __hkWrapTicket(v, t) {" +
+                "\n   function wrap(fn) { return function () { __hkTicketStack.push(t);" +
+                "\n     try { return fn.apply(this, arguments); } finally { __hkTicketStack.pop(); } }; }" +
+                "\n   if (typeof v === 'function') return wrap(v);" +
+                "\n   if (v && typeof v === 'object') {" +
+                "\n     for (var k in v) { try { if (typeof v[k] === 'function') v[k] = wrap(v[k]); } catch (e) {} }" +
+                "\n   }" +
+                "\n   return v;" +
+                "\n }" +
                 // 手册里的 _base64 就是 android.util.Base64 本体（v6 的 $、plugin.js、探色这类解密脚本
                 // 都直接点 _base64.NO_WRAP / _base64.decode / _base64.encodeToString）。原来给的是只有几个
                 // 常量的小对象，点 decode 就「找不到函数」。取不到类时才回落常量表（那时脚本只能读常量）。
@@ -567,6 +600,18 @@ public class JSEngine {
     private static final java.util.Map<String, ArticleListRule> LIVE_RULES =
             new java.util.concurrent.ConcurrentHashMap<>();
 
+    /**
+     * 规则标题 → 进程里活着的那条规则对象（最近一次下发过的）。
+     *
+     * <p>给 {@code getItem/setItem/clearItem} 兜底用：合集类规则（轻合集把子规则拼出来的那种，
+     * 例如「故事会♢」）只活在内存里，从来不在小程序落库清单里，
+     * {@code HikerHost.rules().jsonByTitle(标题)} 永远查不到它，
+     * 于是它的 preRule 写 {@code setItem('fontsize', ...)} 被静默丢掉、{@code getItem} 永远拿默认值。
+     * 本体这条规则的 storage 就挂在规则对象上，这里按标题找回同一个对象，算是等价实现。
+     */
+    private static final java.util.Map<String, ArticleListRule> LIVE_RULE_BY_TITLE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     /** 规则对象「属性名 → setter」，一条规则只反射一次（每次求值都反射 40 个方法太贵）。 */
     private static final java.util.Map<String, Method> RULE_SETTERS = new java.util.concurrent.ConcurrentHashMap<>();
     private static volatile boolean RULE_SETTERS_READY;
@@ -729,6 +774,10 @@ public class JSEngine {
             String liveId = java.util.UUID.randomUUID().toString();
             if (LIVE_RULES.size() > 64) LIVE_RULES.clear();   // 漏登记的兜底，不让它无限长
             LIVE_RULES.put(liveId, (ArticleListRule) rule);
+            if (StringUtil.isNotEmpty(ruleTitle)) {
+                if (LIVE_RULE_BY_TITLE.size() > 128) LIVE_RULE_BY_TITLE.clear();
+                LIVE_RULE_BY_TITLE.put(ruleTitle, (ArticleListRule) rule);
+            }
             liveBind = "var __MYRULE_ID = '" + liveId + "';\n"
                     + "var __MYRULE_SEED = '" + ruleJson + "';\n"
                     + "var __MYRULE_OBJ = MY_RULE;\n";
@@ -884,11 +933,12 @@ public class JSEngine {
             return varText(val);
         }
         String name = (String) res;
-        if (varMap.containsKey(name)) {
+        String key = PAGE_VAR_PREFIX + name;
+        if (varMap.containsKey(key)) {
             // 变量常是整页 HTML（规则把列表源码存进变量），原文落日志就是几万字、几十段：
             // 只留开头和总长度，既能看出是谁读的、也能看出值有多大。
-            HikerLog.d("getVar: %s===%s", name, briefVar(varMap.get(name)));
-            return varMap.get(name);
+            HikerLog.d("getVar: %s===%s", name, briefVar(varMap.get(key)));
+            return varMap.get(key);
         }
         return varText(val);
     }
@@ -916,7 +966,9 @@ public class JSEngine {
             return;
         }
         JSONObject map = (JSONObject) res;
-        varMap.put(map.getString("key"), map.getString("value"));
+        String key = map.getString("key");
+        if (StringUtil.isEmpty(key)) return;
+        varMap.put(PAGE_VAR_PREFIX + key, map.getString("value"));
     }
 
     /**
@@ -998,7 +1050,7 @@ public class JSEngine {
             return;
         }
         String str = (String) oo1;
-        varMap.remove(str);
+        varMap.remove(PAGE_VAR_PREFIX + str);
     }
 
     @JSAnnotation
@@ -1016,7 +1068,7 @@ public class JSEngine {
         // 变量被谁改掉要留痕：规则脚本常拿 putMyVar 当页面状态（分类 id、页码），
         // 出问题时只看到「点了分类内容没变」，无法判断是自己点错了还是别处又把它写回去了。
         // 只在值真的变化时记一条，不刷屏。
-        String previous = varMap.put(str, code);
+        String previous = varMap.put(PAGE_VAR_PREFIX + str, code);
         if (!code.equals(previous)) {
             HikerLog.d("putVar change %s: %s -> %s", str,
                     previous == null ? "(未设置)" : briefVar(previous), briefVar(code));
@@ -1866,7 +1918,7 @@ public class JSEngine {
                             paramCheck.append("param").append(i).append(" = my_rule;\n");
                             break;
                         case "ruleTitleKey":
-                            paramCheck.append("param").append(i).append(" = MY_TICKET;\n");
+                            paramCheck.append("param").append(i).append(" = __hkTicket();\n");
                             break;
                         case "typeKey":
                             paramCheck.append("param").append(i).append(" = MY_TYPE;\n");
@@ -2027,7 +2079,32 @@ public class JSEngine {
             return "";
         }
         if (code.startsWith("js:")) code = code.substring(3);
-        return loadModule(obj, moduleId, code);
+        return loadModule(obj, moduleId, code, moduleRuleTitle(moduleId));
+    }
+
+    /**
+     * 子页面模块自己属于哪条规则：{@code hiker://page/xx?rule=T} 里的 T。
+     *
+     * <p>模块跑起来时，{@code getMyVar/putMyVar/getItem/…} 的 {@code ruleTitleKey} 一律被包装函数
+     * 顶成「当前规则上下文」（{@code __hkTicket()}），默认就是**调用方那页**的规则名。
+     * 于是一个「挂在 A 规则 pages 表里、被 B 规则的页面 require 过来」的模块会去读 B@变量，
+     * 而不是 A@变量。日志实证（📙藏书阁的轻合集）：点开合集条目时，点击脚本 require 的是
+     * {@code dataLoad?rule=📙藏书阁}，模块里的 {@code getMyVar('remoteUrl')} 却落在当前页规则
+     * 「故事会♢」上 → 取到空 → md5('') 当模块名 → 列表为空 → {@code RULE.pages} 抛 TypeError。
+     * 本体里子页面模块带的是它自己那条规则的环境，这里把 {@code ?rule=} 取出来单独压栈。
+     */
+    private static String moduleRuleTitle(String moduleId) {
+        if (moduleId == null || !moduleId.startsWith("hiker://page/")) return "";
+        int at = moduleId.indexOf("?rule=");
+        if (at < 0) return "";
+        String title = moduleId.substring(at + "?rule=".length());
+        int end = title.indexOf('&');
+        if (end >= 0) title = title.substring(0, end);
+        try {
+            title = java.net.URLDecoder.decode(title, "UTF-8");
+        } catch (Throwable ignored) {
+        }
+        return title == null ? "" : title;
     }
 
     /**
@@ -2054,8 +2131,18 @@ public class JSEngine {
      * 老规则没写 {@code $.exports} 时，退回取函数完成值——比本体宽松一点，不改变已有规则的用法。
      */
     private Object loadModule(Object evalObj, String id, String code) throws Exception {
+        return loadModule(evalObj, id, code, "");
+    }
+
+    private Object loadModule(Object evalObj, String id, String code, String moduleRule) throws Exception {
+        String ticket = StringUtil.isEmpty(moduleRule) ? "" : Utils.escapeJavaScriptString(moduleRule);
+        boolean scoped = !ticket.isEmpty();
         String wrapper = "(function(){"
                 + "var __key=" + JSON.toJSONString(id == null ? "" : id) + ";"
+                // 模块自己的规则名（{@code ?rule=T}）。模块体「属于 T」这件事必须在求值期间压进
+                // __hkTicketStack：宿主函数表的 ruleTitleKey 一律取 __hkTicket()，
+                // 导出函数被调用时也在栈里，所以 getMyVar/getItem 落在这条规则上（本体的模块语义）。
+                + (scoped ? "var __ticket='" + ticket + "';" : "")
                 + "var __cache=(typeof _hikerModules==='undefined')?(_hikerModules={}):_hikerModules;"
                 + "if(Object.prototype.hasOwnProperty.call(__cache,__key))return __cache[__key];"
                 + "var __m={exports:{}};"
@@ -2064,6 +2151,7 @@ public class JSEngine {
                 + "$.exports=__own;"
                 + "var __ret;"
                 + "try{"
+                + (scoped ? "__hkTicketStack.push(__ticket);" : "")
                 // 模块体装进函数作用域执行（本体用 new Function），但用「函数内的 eval」跑，
                 // 这样既能拿到 eval 的完成值（规则里有大量「最后一个表达式就是返回值」的写法，
                 // 它们不写 $.exports，丢了完成值就是拿到一个空对象），又不会把模块顶层的
@@ -2073,7 +2161,7 @@ public class JSEngine {
                 + "};"
                 + "__ret=__run.call(__own,__m,__own,__key);"
                 + "if($.exports!==__own&&__m.exports===__own)__m.exports=$.exports;"
-                + "}finally{$.exports=__ref;}"
+                + "}finally{$.exports=__ref;" + (scoped ? "__hkTicketStack.pop();" : "") + "}"
                 + "var __out=__m.exports;"
                 // 「完成值就是返回值」只在模块**一个导出都没写**时成立：模块若写了
                 //  {@code $.exports.X = ...}（探色、含羞草这类都这么写），最后一条语句是个赋值表达式，
@@ -2082,6 +2170,9 @@ public class JSEngine {
                 //  于是整页脚本在那一行抛 TypeError（日志：在对象 function Cate(list, n, d, col) 中找不到函数 Cate），
                 //  首页直接 0 条 → 所有分类无数据、海阔视图「规则脚本没有给出页面内容」。
                 + "if(__out===__own&&!Object.keys(__own).length&&__ret!==undefined&&__ret!==null)__out=__ret;"
+                // 导出函数（{@code $.exports = function(){…}} 这类模块的主体）被调用时也在栈上：
+                // 包装一层，调用期间压入本模块的规则名，模块里的 getMyVar/getItem 才落在这条规则上。
+                + (scoped ? "__out=__hkWrapTicket(__out,__ticket);" : "")
                 + "__cache[__key]=__out;"
                 + "return __out;"
                 + "})()";
@@ -3663,6 +3754,11 @@ public class JSEngine {
                 // getItem 的第二个参数就是「没存过时的值」。这里以前返回空串，规则里
                 // `let now = getItem('now','推荐期刊')` 会拿到 ''，后面的分类分支全不成立，
                 // 列表就只剩控件条目（期刊杂志这类规则的空列表就是这个原因）。
+                //
+                // 先看「内存里活着的那条规则」：合集拼出来的子规则不在落库清单里，
+                // 它的 storage 只在内存对象上（本体也是这个语义），查到才算有存储可用。
+                ArticleListRule live = liveRuleByTitle(r);
+                if (live != null) return getItemFromStorage(key, defaultValue, live.getStorage());
                 HikerLog.w("getItem 找不到规则「%s」，用默认值：%s", r, defaultValue);
                 return defaultValue;
             }
@@ -3671,11 +3767,26 @@ public class JSEngine {
         return defaultValue;
     }
 
+    /** 按标题取内存里活着的规则对象（只认 ArticleListRule：storage 在它上面）。 */
+    private static ArticleListRule liveRuleByTitle(String title) {
+        if (StringUtil.isEmpty(title)) return null;
+        return LIVE_RULE_BY_TITLE.get(title);
+    }
+
     private String getItemFromRuleJson(String key, String defaultValue, String ruleJson) {
         try {
             JSONObject rule = JSON.parseObject(ruleJson);
             String storage = rule == null ? null : rule.getString("storage");
-            if (StringUtil.isEmpty(storage)) return defaultValue;
+            return getItemFromStorage(key, defaultValue, storage);
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+        return defaultValue;
+    }
+
+    private String getItemFromStorage(String key, String defaultValue, String storage) {
+        if (StringUtil.isEmpty(storage)) return defaultValue;
+        try {
             JSONObject jsonObject = JSON.parseObject(storage);
             if (jsonObject != null && jsonObject.containsKey(key)) {
                 return jsonObject.getString(key);
@@ -3693,12 +3804,19 @@ public class JSEngine {
             return;
         }
         HikerHost.RuleBridge bridge = HikerHost.rules();
-        if (bridge == null) {
-            HikerLog.w("setItem 无宿主实现，已忽略 rule=%s key=%s", r, key);
-            return;
-        }
-        String ruleJson = bridge.jsonByTitle(r);
+        String ruleJson = bridge == null ? null : bridge.jsonByTitle(r);
         if (ruleJson == null) {
+            // 内存里活着的规则（合集子规则）是唯一的存储位置：丢掉写入等于规则的状态永远存不下来
+            // （故事会♢ 的 preRule 就是 setItem('fontsize', …)，丢了之后正文 textSize 只能是 NaN）。
+            ArticleListRule live = liveRuleByTitle(r);
+            if (live != null) {
+                setItemToLiveRule(live, key, value, r);
+                return;
+            }
+            if (bridge == null) {
+                HikerLog.w("setItem 无宿主实现，已忽略 rule=%s key=%s", r, key);
+                return;
+            }
             HikerLog.w("setItem 找不到规则「%s」", r);
             return;
         }
@@ -3724,6 +3842,31 @@ public class JSEngine {
         }
     }
 
+    /**
+     * 写内存里那条规则的 storage（合集子规则用）。
+     *
+     * <p>口径与落库那条完全一致：容量守卫照抄本体、storage 存的是 JSON 文本；
+     * 区别只是落点在这个规则对象上，不出进程——与本体「storage 挂在规则对象上」一致。
+     */
+    private void setItemToLiveRule(ArticleListRule rule, String key, String value, String r) {
+        try {
+            String old = rule.getStorage();
+            if (old != null && old.getBytes().length > 1048576) {
+                throw new RuntimeException("私有存储内容过大（1MB），无法继续使用setItem写入");
+            }
+            if ((value != null && value.getBytes().length > 524288) || key.getBytes().length > 524288) {
+                throw new RuntimeException("内容过大（512K），无法使用setItem写入");
+            }
+            JSONObject storage = StringUtil.isEmpty(old) ? new JSONObject() : JSON.parseObject(old);
+            if (storage == null) storage = new JSONObject();
+            storage.put(key, value);
+            rule.setStorage(storage.toJSONString());
+            HikerLog.d("setItem ok(内存规则) rule=%s key=%s", r, key);
+        } catch (Exception e) {
+            HikerLog.e(e, "setItem 失败(内存规则) rule=%s key=%s", r, key);
+        }
+    }
+
     @JSAnnotation(returnType = ReturnType.STRING)
     public String getItem(@Parameter("key") Object k1, @Parameter("def") Object def, @Parameter("ruleTitleKey") Object rule) {
         String key = getString(k1);
@@ -3744,12 +3887,24 @@ public class JSEngine {
             return;
         }
         HikerHost.RuleBridge bridge = HikerHost.rules();
-        if (bridge == null) {
-            HikerLog.w("clearItem 无宿主实现，已忽略");
+        String ruleJson = bridge == null ? null : bridge.jsonByTitle(r);
+        if (ruleJson == null) {
+            // 合集子规则只活在内存里，清键也只能清它那份（与 setItem 同一条兜底）。
+            ArticleListRule live = liveRuleByTitle(r);
+            if (live == null) return;
+            try {
+                String old = live.getStorage();
+                if (StringUtil.isEmpty(old)) return;
+                JSONObject storage = JSON.parseObject(old);
+                if (storage == null) return;
+                storage.remove(key);
+                live.setStorage(storage.toJSONString());
+                HikerLog.d("clearItem ok(内存规则) rule=%s key=%s", r, key);
+            } catch (Exception e) {
+                HikerLog.e(e, "clearItem 失败(内存规则) rule=%s key=%s", r, key);
+            }
             return;
         }
-        String ruleJson = bridge.jsonByTitle(r);
-        if (ruleJson == null) return;
         try {
             JSONObject rule1 = JSON.parseObject(ruleJson);
             String old = rule1.getString("storage");
@@ -5229,6 +5384,28 @@ public class JSEngine {
             }
         }
         HikerLog.d("clearVarByRule prefix=%s 剩余=%d", prefix, varMap.size());
+    }
+
+    /**
+     * 清掉页面变量（{@code putVar/getVar} 那一套，见 {@link #PAGE_VAR_PREFIX}）。
+     *
+     * <p>本体里这些变量挂在列表窗口上，窗口一关就失效；宿主进程一直活着、只有一张表，
+     * 不清的话上一页写下的状态会跟着进下一层和下一次进站。典型症状：报刊规则用
+     * {@code putVar('item', 栏目)} + {@code refreshPage()} 做「展开/收起」，上次点开的栏目留在表里，
+     * 下次点进同一期时页面一进来就把那个栏目展开，条目只剩它下面的一两篇，看着像「只剩一条」。
+     *
+     * <p>调用时机只有「新窗口」：进站首页、视图打开一页、宿主新开一层列表（第 1 页且没有筛选中继）。
+     * 翻页、筛选/栏目重跑都属于同一页，不能清。
+     */
+    public void resetPageVars() {
+        synchronized (varMap) {
+            java.util.Iterator<String> it = varMap.keySet().iterator();
+            while (it.hasNext()) {
+                String key = it.next();
+                if (key != null && key.startsWith(PAGE_VAR_PREFIX)) it.remove();
+            }
+        }
+        HikerLog.d("resetPageVars 剩余=%d", varMap.size());
     }
 
     /**

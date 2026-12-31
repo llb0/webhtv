@@ -143,6 +143,20 @@ public final class HikerEngine {
         }
     }
 
+    /**
+     * 新窗口初始化：清掉页面变量（{@code putVar/getVar}）。
+     *
+     * <p>与 {@link #resetRuleVars} 配套：那一份清的是小程序变量（{@code putMyVar}），这一份清的是
+     * 页面变量。本体两者都挂在窗口上，窗口关了都没了；宿主只有一张进程级变量表，进站/开新页时要分别清。
+     */
+    public static void resetPageVars() {
+        try {
+            JSEngine.getInstance().resetPageVars();
+        } catch (Throwable e) {
+            HikerLog.w("resetPageVars 失败：%s", e.getMessage());
+        }
+    }
+
     private static List<ArticleList> parse(ArticleListRule rule, String url, String findRule, String type) {
         boolean search = "search".equals(type);
         List<ArticleList> empty = new ArrayList<>();
