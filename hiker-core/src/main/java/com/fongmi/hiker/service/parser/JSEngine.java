@@ -122,6 +122,17 @@ public class JSEngine {
      */
     private static final String PAGE_VAR_PREFIX = "pv:";
 
+    /**
+     * 小程序变量（{@code putMyVar}/{@code getMyVar}）在 {@link #varMap} 里的键前缀。
+     *
+     * <p>两套变量必须在表里分开命名空间：页面变量按「新窗口」清空（{@code resetPageVars}），
+     * 小程序变量是站点级的、跨页常驻，一条都不能被清。之前两套共用 {@code pv:}，
+     * 规则在首页 {@code putMyVar('vodhost', …)} 存下取流域名，进分类（新开一层）时被
+     * 「清页面变量」一起清掉，条目/播放脚本再 {@code getMyVar('vodhost')} 就拿到 undefined，
+     * 拼出来的地址是 {@code undefined/videos/…}（真机日志：探色视频 22:52 分类页 12 条全这样）。
+     */
+    private static final String MY_VAR_PREFIX = "mv:";
+
     /** 「源码复用」作用域内的请求缓存（方法+地址+body+头 → 响应正文）；null 表示没开。 */
     private Map<String, String> sourceReuse;
     private int sourceReuseHits;
@@ -2542,7 +2553,7 @@ public class JSEngine {
         if (!(res instanceof String)) {
             return "";
         }
-        return getVar(rule + "@" + res, defaultVal);
+        return getMyVarValue(rule + "@" + res, defaultVal);
     }
 
     @JSAnnotation
@@ -2552,7 +2563,7 @@ public class JSEngine {
         if (!(res instanceof String)) {
             return;
         }
-        putVar2(rule + "@" + res, o2);
+        putMyVarValue(rule + "@" + res, o2);
     }
 
     @JSAnnotation
@@ -2562,7 +2573,31 @@ public class JSEngine {
         if (!(res instanceof String)) {
             return;
         }
-        varMap.remove(rule + "@" + res);
+        varMap.remove(MY_VAR_PREFIX + rule + "@" + res);
+    }
+
+    /** 小程序变量的读：与 {@link #getVar} 同语义，只换键前缀；没有就返回调用方给的默认值。 */
+    private String getMyVarValue(String name, Object defaultValue) {
+        Object val = defaultValue;
+        if (val == null || isUndefined(val)) val = "";
+        String key = MY_VAR_PREFIX + name;
+        if (varMap.containsKey(key)) {
+            HikerLog.d("getMyVar: %s===%s", name, briefVar(varMap.get(key)));
+            return varMap.get(key);
+        }
+        return varText(val);
+    }
+
+    /** 小程序变量的写：与 {@link #putVar2} 同语义，只换键前缀；值变了才留一条变更日志。 */
+    private void putMyVarValue(String name, Object value) {
+        if (StringUtil.isEmpty(name)) return;
+        String code = varText(argsNativeObjectAdjust(value));
+        String key = MY_VAR_PREFIX + name;
+        String previous = varMap.put(key, code);
+        if (!code.equals(previous)) {
+            HikerLog.d("putMyVar change %s: %s -> %s", name,
+                    previous == null ? "(未设置)" : briefVar(previous), briefVar(code));
+        }
     }
 
     @JSAnnotation
@@ -5375,15 +5410,22 @@ public class JSEngine {
     public void clearRuleVars(String ruleTitle) {
         String rule = ruleTitle == null ? "" : ruleTitle.trim();
         if (rule.isEmpty()) return;
-        String prefix = rule + "@";
+        // 键实际形如 mv:规则名@名字 / pv:规则名@名字，前缀必须带上命名空间才算数：
+        // 以前只比 "规则名@"，一条都匹配不上，规则调 clearVarByRule 等于空跑。
+        String myPrefix = MY_VAR_PREFIX + rule + "@";
+        String pagePrefix = PAGE_VAR_PREFIX + rule + "@";
+        int removed = 0;
         synchronized (varMap) {
             java.util.Iterator<String> it = varMap.keySet().iterator();
             while (it.hasNext()) {
                 String key = it.next();
-                if (key != null && key.startsWith(prefix)) it.remove();
+                if (key != null && (key.startsWith(myPrefix) || key.startsWith(pagePrefix))) {
+                    it.remove();
+                    removed++;
+                }
             }
         }
-        HikerLog.d("clearVarByRule prefix=%s 剩余=%d", prefix, varMap.size());
+        HikerLog.d("clearVarByRule prefix=%s 清掉=%d 剩余=%d", myPrefix, removed, varMap.size());
     }
 
     /**

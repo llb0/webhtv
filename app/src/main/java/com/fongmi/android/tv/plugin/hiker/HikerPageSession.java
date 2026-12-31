@@ -1199,9 +1199,14 @@ public class HikerPageSession {
                     put(view, "pics", body);
                     SpiderDebug.log(TAG, "hikerView 多图模式 name=%s count=%d", name, ((JSONArray) body).length());
                 } else {
-                    put(view, "text", String.valueOf(body));
-                    SpiderDebug.log(TAG, "hikerView 正文模式 name=%s len=%d", name,
-                            String.valueOf(body).length());
+                    String textBody = String.valueOf(body);
+                    // 正文（小说）交给宿主阅读器：与原生视图同一套 UI —— 书籍身份、目录、进度、收藏、书架
+                    // 都在那边。以前这里只在页面浮层里渲染，海阔视图读书等于另一套东西（没有书架、没有目录）。
+                    JSONObject launch = readerLaunch(index, textBody, name);
+                    if (launch != null) return launch;
+                    // 这一页立不起书（条目不够 / 点的不是本页的章）：保持原来的页面浮层渲染。
+                    put(view, "text", textBody);
+                    SpiderDebug.log(TAG, "hikerView 正文模式 name=%s len=%d", name, textBody.length());
                 }
                 put(view, "name", name == null ? "" : name);
                 // 条目下标也带上：多图模式在最后一张继续下滑就是「下一集」（hiker 的行为），
@@ -1265,6 +1270,131 @@ public class HikerPageSession {
      *
      * <p>当前这一集的解析结果一并暂存，播放页起播时直接复用，不会为同一集再跑一遍脚本。
      */
+    /**
+     * 这一页的「剧集」条目：去掉别的片的推荐卡、本页自己的影片卡、图集条目与重复地址，保持页面顺序。
+     *
+     * <p>播放（{@link #queueRequest}）和阅读器（{@link #readerLaunch}）都按这一份算：
+     * 两处各写一份过滤，迟早出现「播放页 50 集、阅读器目录 51 章」这种对不上的情况。
+     */
+    private List<ArticleList> collectEpisodeItems(Page page, boolean readPage) {
+        List<ArticleList> kept = new ArrayList<>();
+        if (page == null) return kept;
+        java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
+        // 详情页底部的「相关推荐 / 猜你喜欢」和选集用同一种海报卡片，isEpisodeItem 分不出：
+        // 青花瓷影视 6 集的详情页后面跟了 12 条推荐，交给播放页就成了 18 集（集名全是别的片）。
+        // 按片 id 认：地址指向另一部片的详情页（hiker://page/…?vid=<别的>）的条目不属于这一页的集。
+        String pageVid = HikerSpider.vidOfDetailUrl(page.url);
+        // 详情页顶部那张「影片卡」的地址就是本页自己的地址（{@code …/voddetail/171139.html@rule=…}）：
+        // 它和选集同一种 col_type、也带脚本，按 isEpisodeItem 一定会被当成一集，而且排在最前面 → 成了「第 1 集」。
+        // 点它就是「回到这一页」，任何播放器都取不到流。日志实证（麦田影院）：
+        // 网页端起播 {@code groups[0].episodes[0]} 拿到的正是这条详情页地址，于是每条线路都播不了。
+        // 只在「地址归一化后等于本页地址」时排除；排掉会一条不剩的话仍旧保留（绝不出现空选集）。
+        String selfUrl = HikerSpider.urlWithoutScript(page.url);
+        int skippedOther = 0;
+        List<ArticleList> selfCards = new ArrayList<>();
+        for (ArticleList item : page.raw) {
+            if (!HikerSpider.isEpisodeItem(item, readPage)) continue;
+            String link = item.getUrl() == null ? "" : item.getUrl().trim();
+            String otherVid = HikerSpider.otherVodVid(link, pageVid);
+            if (!TextUtils.isEmpty(otherVid)) {
+                skippedOther++;
+                continue;
+            }
+            // 图集条目（pics://）不是一集：海阔视图自己出图集浮层，塞进播放器只会是一集播不出来的空白。
+            if (link.isEmpty() || link.startsWith("pics://") || !seen.add(link)) continue;
+            if (!selfUrl.isEmpty() && selfUrl.equalsIgnoreCase(HikerSpider.urlWithoutScript(link))) {
+                selfCards.add(item);
+                continue;
+            }
+            kept.add(item);
+        }
+        if (!selfCards.isEmpty()) {
+            if (kept.isEmpty()) {
+                // 这一页除了自己那张卡没有别的条目：排掉就空了，宁可保留也不让选集变空。
+                for (ArticleList item : selfCards) {
+                    String link = item.getUrl() == null ? "" : item.getUrl().trim();
+                    if (link.isEmpty() || !seen.add(link)) continue;
+                    kept.add(item);
+                }
+                SpiderDebug.log(TAG, "hikerView 本页卡片与本页同址，但排掉后无选集，保留 %d 条 本页=%s",
+                        selfCards.size(), brief(selfUrl));
+            } else {
+                SpiderDebug.log(TAG, "hikerView 选集排除本页卡片 %d 条（地址=本页）本页=%s 余=%d",
+                        selfCards.size(), brief(selfUrl), kept.size());
+            }
+        }
+        if (skippedOther > 0) {
+            SpiderDebug.log(TAG, "hikerView 选集跳过别的片的推荐条目 %d 条 本页vid=%s 片名=%s",
+                    skippedOther, pageVid, brief(page.title));
+        }
+        return kept;
+    }
+
+    /**
+     * 正文（小说）交给宿主阅读器的启动数据。
+     *
+     * <p>以前正文只在页面自带的阅读浮层里渲染：海阔视图读书既没有目录、也没有进度、不进书架，
+     * 与原生视图完全是两套东西。这里按「这一页就是这本书的章节表」组一份启动数据，
+     * 交给 {@code WebReaderActivity}（reader.html）——书籍身份、书架、历史、翻章都与原生路径一致。
+     *
+     * @return 立不起书（这一页条目不够、点的不是这一页的章）时返回 null，调用方退回页面浮层
+     */
+    public JSONObject readerLaunch(int index, String text, String name) {
+        Page page = stack.peek();
+        if (page == null || TextUtils.isEmpty(page.vodId) || TextUtils.isEmpty(text)) return null;
+        if (index < 0 || index >= page.raw.size()) return null;
+        boolean readPage = HikerSpider.isReadRule(page.rule);
+        if (!HikerSpider.isEpisodeItem(page.raw.get(index), readPage)) return null;
+        List<ArticleList> items = collectEpisodeItems(page, readPage);
+        if (items.size() < 2) return null;
+        String clicked = page.raw.get(index).getUrl() == null ? "" : page.raw.get(index).getUrl().trim();
+        int at = -1;
+        for (int i = 0; i < items.size(); i++) {
+            String link = items.get(i).getUrl() == null ? "" : items.get(i).getUrl().trim();
+            if (link.equals(clicked)) {
+                at = i;
+                break;
+            }
+        }
+        // 点的不是这一页的章（本页影片卡 / 推荐卡）：别把它的地址当成章节注进阅读器。
+        if (at < 0) return null;
+        JSONArray chapters = new JSONArray();
+        for (ArticleList item : items) {
+            JSONObject one = new JSONObject();
+            put(one, "n", HikerSpider.stripHtml(item.getTitle()));
+            put(one, "u", item.getUrl() == null ? "" : item.getUrl().trim());
+            chapters.put(one);
+        }
+        String flag = HikerSpider.lineNameAt(page.raw, index);
+        if (TextUtils.isEmpty(flag)) flag = HikerSpider.rangeSegmentName(page.raw);
+        // 封面：章节行本身通常没有图，退回这一页的影片卡（详情页第一条带图的条目）。
+        String pic = HikerSpider.cleanPicUrl(page.raw.get(index).getPic());
+        if (TextUtils.isEmpty(pic)) {
+            for (ArticleList item : page.raw) {
+                String candidate = HikerSpider.cleanPicUrl(item.getPic());
+                if (!TextUtils.isEmpty(candidate)) {
+                    pic = candidate;
+                    break;
+                }
+            }
+        }
+        JSONObject launch = new JSONObject();
+        put(launch, "ok", true);
+        put(launch, "read", true);
+        put(launch, "text", text);
+        put(launch, "name", name == null ? "" : name);
+        put(launch, "vod", page.vodId);
+        put(launch, "title", page.title == null ? "" : HikerSpider.stripHtml(page.title));
+        put(launch, "pic", pic);
+        put(launch, "siteKey", siteKey);
+        put(launch, "flag", flag == null ? "" : flag);
+        put(launch, "index", at);
+        put(launch, "chapters", chapters);
+        SpiderDebug.log(TAG, "hikerView 正文交给宿主阅读器 章节=%d 定位=%d 线路=%s 长度=%d",
+                chapters.length(), at, flag, text.length());
+        return launch;
+    }
+
     private JSONObject queueRequest(int index, String content, String playUrl, JSONObject header, int parse) {
         Page page = stack.peek();
         if (page == null || page.rule == null) return null;
@@ -1290,67 +1420,17 @@ public class HikerPageSession {
                 ? page.raw.get(index).getUrl().trim() : "";
         String episode = index >= 0 && index < page.raw.size() && page.raw.get(index).getTitle() != null
                 ? HikerSpider.stripHtml(page.raw.get(index).getTitle()) : "";
+        List<ArticleList> episodeItems = collectEpisodeItems(page, readPage);
         JSONArray episodes = new JSONArray();
         java.util.List<com.fongmi.hiker.engine.PlayListParser.Episode> episodeList = new java.util.ArrayList<>();
-        java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
-        // 详情页底部的「相关推荐 / 猜你喜欢」和选集用同一种海报卡片，isEpisodeItem 分不出：
-        // 青花瓷影视 6 集的详情页后面跟了 12 条推荐，交给播放页就成了 18 集（集名全是别的片）。
-        // 按片 id 认：地址指向另一部片的详情页（hiker://page/…?vid=<别的>）的条目不属于这一页的集。
-        String pageVid = HikerSpider.vidOfDetailUrl(page.url);
-        // 详情页顶部那张「影片卡」的地址就是本页自己的地址（{@code …/voddetail/171139.html@rule=…}）：
-        // 它和选集同一种 col_type、也带脚本，按 isEpisodeItem 一定会被当成一集，而且排在最前面 → 成了「第 1 集」。
-        // 点它就是「回到这一页」，任何播放器都取不到流。日志实证（麦田影院）：
-        // 网页端起播 {@code groups[0].episodes[0]} 拿到的正是这条详情页地址，于是每条线路都播不了。
-        // 只在「地址归一化后等于本页地址」时排除；排掉会一条不剩的话仍旧保留（绝不出现空选集）。
-        String selfUrl = HikerSpider.urlWithoutScript(page.url);
-        int skippedOther = 0;
-        int skippedSelf = 0;
-        List<ArticleList> selfCards = new ArrayList<>();
-        for (ArticleList item : page.raw) {
-            if (!HikerSpider.isEpisodeItem(item, readPage)) continue;
+        for (ArticleList item : episodeItems) {
             String link = item.getUrl() == null ? "" : item.getUrl().trim();
-            String otherVid = HikerSpider.otherVodVid(link, pageVid);
-            if (!TextUtils.isEmpty(otherVid)) {
-                skippedOther++;
-                continue;
-            }
-            // 图集条目（pics://）不是一集：海阔视图自己出图集浮层，塞进播放器只会是一集播不出来的空白。
-            if (link.isEmpty() || link.startsWith("pics://") || !seen.add(link)) continue;
-            if (!selfUrl.isEmpty() && selfUrl.equalsIgnoreCase(HikerSpider.urlWithoutScript(link))) {
-                selfCards.add(item);
-                continue;
-            }
+            String itemName = HikerSpider.stripHtml(item.getTitle());
             JSONObject ep = new JSONObject();
-            put(ep, "n", HikerSpider.stripHtml(item.getTitle()));
+            put(ep, "n", itemName);
             put(ep, "u", link);
             episodes.put(ep);
-            episodeList.add(com.fongmi.hiker.engine.PlayListParser.newEpisode(
-                    HikerSpider.stripHtml(item.getTitle()), link));
-        }
-        if (!selfCards.isEmpty()) {
-            if (episodes.length() == 0) {
-                // 这一页除了自己那张卡没有别的条目：排掉就空了，宁可保留也不让选集变空。
-                for (ArticleList item : selfCards) {
-                    String link = item.getUrl() == null ? "" : item.getUrl().trim();
-                    if (link.isEmpty() || !seen.add(link)) continue;
-                    JSONObject ep = new JSONObject();
-                    put(ep, "n", HikerSpider.stripHtml(item.getTitle()));
-                    put(ep, "u", link);
-                    episodes.put(ep);
-                    episodeList.add(com.fongmi.hiker.engine.PlayListParser.newEpisode(
-                            HikerSpider.stripHtml(item.getTitle()), link));
-                }
-                SpiderDebug.log(TAG, "hikerView 本页卡片与本页同址，但排掉后无选集，保留 %d 条 本页=%s",
-                        selfCards.size(), brief(selfUrl));
-            } else {
-                skippedSelf = selfCards.size();
-                SpiderDebug.log(TAG, "hikerView 选集排除本页卡片 %d 条（地址=本页）本页=%s 余=%d",
-                        skippedSelf, brief(selfUrl), episodes.length());
-            }
-        }
-        if (skippedOther > 0) {
-            SpiderDebug.log(TAG, "hikerView 选集跳过别的片的推荐条目 %d 条 本页vid=%s 片名=%s",
-                    skippedOther, pageVid, brief(page.title));
+            episodeList.add(com.fongmi.hiker.engine.PlayListParser.newEpisode(itemName, link));
         }
         if (episodes.length() < 2) {
             // 为什么会退化成「只推一集」：这一页能被认成剧集的条目不足两条。

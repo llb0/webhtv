@@ -5434,6 +5434,9 @@ public class TmdbDetailActivity extends PlaybackActivity implements TrackDialog.
             relateAdapter = new com.fongmi.android.tv.ui.adapter.RelateAdapter(this::onRelateClick);
             binding.relateList.setLayoutManager(new LinearLayoutManager(this, RecyclerView.HORIZONTAL, false));
             binding.relateList.setAdapter(relateAdapter);
+            // 共用布局里的「更多」图标带着 focusableInTouchMode：触屏端要摘掉，否则第一次点击只挪焦点。
+            binding.relateMore.setFocusable(Util.isLeanback());
+            binding.relateMore.setFocusableInTouchMode(false);
             binding.relateMore.setOnClickListener(v -> com.fongmi.android.tv.ui.dialog.RelateGridDialog.show(this, relateAdapter.getItems(), vod == null ? "" : vod.getId(), this::onRelateClick));
         }
         relateAdapter.addAll(relates, vod == null ? "" : vod.getId());

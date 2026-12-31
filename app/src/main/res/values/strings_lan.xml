@@ -3,6 +3,7 @@
     <string name="lan_pairing_entry">局域网控制授权</string>
     <string name="lan_free_toggle">免授权访问（任意设备一律放行）</string>
     <string name="lan_pairing_disabled">接收已关闭</string>
+    <string name="lan_free_active">免授权访问</string>
     <string name="lan_pairing_enabled">接收已开启 · 已配对 %1$d 台</string>
     <string name="lan_pairing_not_ready">安全接收尚未就绪 · 已配对 %1$d 台</string>
     <string name="lan_pairing_policy">仅已配对设备可通过安全连接控制本机，读写文件、消息与管理端同样只对已配对设备开放。关闭接收不影响设备发现。</string>

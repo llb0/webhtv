@@ -82,6 +82,11 @@ public class RelateAdapter extends RecyclerView.Adapter<RelateAdapter.ViewHolder
         boolean current = !TextUtils.isEmpty(currentId) && currentId.equals(item.getId());
         holder.binding.getRoot().setActivated(current);
         holder.binding.getRoot().setSelected(current);
+        // 焦点只属于电视：遥控器要走位。触屏端不参与焦点，第一次点击直接就是 onClick
+        // （带了 focusableInTouchMode 的项在触摸模式下第一次按下只挪焦点、把这次点击吞掉，要点第二次）。
+        boolean tv = com.fongmi.android.tv.utils.Util.isLeanback();
+        holder.binding.getRoot().setFocusable(tv);
+        holder.binding.getRoot().setFocusableInTouchMode(false);
         holder.binding.getRoot().setOnClickListener(v -> mListener.onItemClick(item));
     }
 

@@ -209,6 +209,60 @@ public final class NovelRouter {
         return true;
     }
 
+    /* ---------------- 海阔视图：正文（小说）交给宿主阅读器 ---------------- */
+
+    /**
+     * 海阔视图里点开一章正文时拉起宿主的阅读器（reader.html），与原生视图走同一个页面。
+     *
+     * <p>{@code launch} 由 {@code HikerPageSession.readerLaunch} 组好：书籍身份（vod_id / siteKey / 线路名）、
+     * 这一页的章节表、点开的是第几章、正文。有了书身份，书架、历史、目录、进度、翻章全都能用；
+     * 以前正文只在页面浮层里渲染，海阔视图读书等于另一套东西。
+     *
+     * @return 拉起成功返回 true
+     */
+    public static boolean openHikerReader(Context ctx, org.json.JSONObject launch) {
+        if (ctx == null || launch == null) return false;
+        String text = launch.optString("text", "");
+        String siteKey = launch.optString("siteKey", "");
+        String vodId = launch.optString("vod", "");
+        if (TextUtils.isEmpty(text) || TextUtils.isEmpty(siteKey) || TextUtils.isEmpty(vodId)) {
+            SpiderDebug.log("hiker", "hikerView 正文进阅读器缺字段 text=%d site=%s vod=%s",
+                    text.length(), briefKey(siteKey), briefKey(vodId));
+            return false;
+        }
+        ArrayList<Episode> chapters = new ArrayList<>();
+        org.json.JSONArray rows = launch.optJSONArray("chapters");
+        for (int i = 0; rows != null && i < rows.length(); i++) {
+            org.json.JSONObject one = rows.optJSONObject(i);
+            if (one == null) continue;
+            String url = one.optString("u", "");
+            if (TextUtils.isEmpty(url)) continue;
+            String name = one.optString("n", "");
+            chapters.add(Episode.create(TextUtils.isEmpty(name) ? "第" + (chapters.size() + 1) + "章" : name, url));
+        }
+        if (chapters.isEmpty()) return false;
+        int index = Math.max(0, Math.min(chapters.size() - 1, launch.optInt("index", 0)));
+        Intent it = new Intent(ctx, WebReaderActivity.class);
+        it.putExtra(WebReaderActivity.EXTRA_KIND, 1);
+        it.putExtra(WebReaderActivity.EXTRA_CACHE_KEY, WebReaderActivity.cacheLargeData(text, chapters));
+        it.putExtra(WebReaderActivity.EXTRA_SITE_KEY, pureSiteKey(siteKey));
+        it.putExtra(WebReaderActivity.EXTRA_FLAG, launch.optString("flag", ""));
+        it.putExtra(WebReaderActivity.EXTRA_VOD_ID, vodId);
+        it.putExtra(WebReaderActivity.EXTRA_VOD_NAME, launch.optString("title", ""));
+        it.putExtra(WebReaderActivity.EXTRA_VOD_PIC, launch.optString("pic", ""));
+        it.putExtra(WebReaderActivity.EXTRA_INDEX, index);
+        SpiderDebug.log("hiker", "hikerView 正文进阅读器 site=%s vod=%s chapters=%d index=%d flag=%s len=%d",
+                siteKey, briefKey(vodId), chapters.size(), index, launch.optString("flag", ""), text.length());
+        ctx.startActivity(it);
+        return true;
+    }
+
+    /** 日志里只留短标识：vod_id 是整串 base64 的详情地址，原样打会把日志撑爆。 */
+    private static String briefKey(String value) {
+        if (value == null) return "";
+        return value.length() <= 48 ? value : value.substring(0, 48) + "…";
+    }
+
     /* ---------------- 图文帖：站点只回一句「本帖为图文」时按小说形态预览 ---------------- */
 
     /**

@@ -5626,10 +5626,17 @@ private boolean runtimeHasSourceBundle;
     @Override
     public void onItemClick(Flag item) {
         if (isFinishing() || isDestroyed()) return;
-        invalidateShortDramaQueue("line-switch");
         if (mFlagAdapter.getItemCount() == 0 || item == null) return;
         int position = mFlagAdapter.indexOf(item);
         Flag resolved = mFlagAdapter.get(position < 0 ? 0 : position);
+        // 海阔「懒加载线路」：详情里这条线路只有名字、剧集留空，切到它时才向站点取这一段。
+        // 不取就直接绑空选集 —— 点 chip 什么都不会发生、列表也不换段（原生视图以前漏掉了这段取数）。
+        // 放在最前面：取数是异步的，别先把剧集队列这些状态改一遍再等结果。
+        if (com.fongmi.android.tv.plugin.hiker.HikerLazyFlag.needsFetch(getKey(), resolved)) {
+            fetchLazyFlag(resolved);
+            return;
+        }
+        invalidateShortDramaQueue("line-switch");
         // 用户亲手点了音质档：以用户为准，清掉「这个站降到某档」的自动记忆；
         // 下一次真的解不开时，错误路径会重新记住当时能播的那一档。
         if (!mProgrammaticFlagSwitch && QualityLineFallback.rank(resolved.getFlag()) > 0) {
@@ -5648,6 +5655,35 @@ private boolean runtimeHasSourceBundle;
         else if (deferFlagSwitch && !episodeChanged) onRefresh();
         loadTmdbRelatedVideosForCurrentEpisode();
         mDeferFlagSwitchPlayback = false;
+    }
+
+    /**
+     * 取一条「只有名字」的线路的剧集，取回后重走一遍正常的切线路流程。
+     *
+     * <p>取不到就留在原线路并说明原因：宁可告诉用户「这条线路没取到」，也不要把选集清空。
+     */
+    private void fetchLazyFlag(Flag flag) {
+        final String key = getKey();
+        final String vodId = getId();
+        final String name = flag.getFlag();
+        SpiderDebug.log("playback-action", "lazy flag fetch ui=leanback site=%s flag=%s", key, name);
+        com.fongmi.android.tv.plugin.hiker.HikerLazyFlag.fetch(key, vodId, flag, (target, episodes, error) -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (episodes == null || episodes.isEmpty()) {
+                SpiderDebug.log("playback-action", "lazy flag failed ui=leanback site=%s flag=%s err=%s", key, name, error);
+                Notify.show("这条线路没有取到剧集");
+                return;
+            }
+            List<Episode> mine = target.getEpisodes();
+            if (mine == null) {
+                SpiderDebug.log("playback-action", "lazy flag 无处回填 ui=leanback site=%s flag=%s episodes=%d", key, name, episodes.size());
+                return;
+            }
+            mine.clear();
+            mine.addAll(episodes);
+            SpiderDebug.log("playback-action", "lazy flag loaded ui=leanback site=%s flag=%s episodes=%d", key, name, mine.size());
+            onItemClick(target);
+        });
     }
 
     private void selectFlag(Flag item) {

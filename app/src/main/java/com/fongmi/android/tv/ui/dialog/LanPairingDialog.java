@@ -87,6 +87,11 @@ public final class LanPairingDialog {
     }
 
     private static String state(Context context, Snapshot snapshot) {
+        // 免授权访问开着时，授权判定压根不看配对与接收开关：这一行必须说「免授权访问」，
+        // 否则接收明明关着、控制其实全放行，列表上还写着「接收已关闭」。
+        if (com.fongmi.android.tv.setting.Setting.isLanFreeAccess()) {
+            return context.getString(R.string.lan_free_active);
+        }
         if (!snapshot.enabled) return context.getString(R.string.lan_pairing_disabled);
         if (snapshot.fingerprint.isEmpty()) {
             // 证书没起来时把真实原因给出来，别只说“未就绪”：精简固件上常见的是 Keystore 不可用。
@@ -113,6 +118,10 @@ public final class LanPairingDialog {
         MaterialButton generate = button(content, R.string.lan_pairing_new_code);
         TextView code = LanRemotePairDialog.text(content, true);
         TextView digest = LanRemotePairDialog.text(content, true);
+        // 配对码与指纹只有「生成配对码」之后才有内容：一开始就藏起来。
+        // 空 TextView 仍然占一行高度，钉在「生成配对码」和「管理已配对设备」之间就是那一块空白。
+        code.setVisibility(View.GONE);
+        digest.setVisibility(View.GONE);
         MaterialButton devices = button(content, R.string.lan_pairing_entry);
         MaterialButton revokeAll = button(content, R.string.lan_pairing_revoke_all);
         // 顶部「免授权访问」：开着的时候下面这一整块跟授权有关的东西全部藏起来，只剩这个开关。
@@ -121,10 +130,16 @@ public final class LanPairingDialog {
         content.addView(free, 0);
         outlineSwitch(free);
         ScrollView scroll = LanRemotePairDialog.scroll(content);
-        View[] gated = new View[]{pair, status, policy, enabled, generate, code, digest, devices, revokeAll};
+        // 配对码/指纹不参与「隐藏授权块」：它们本来就按有无内容自己显隐，
+        // 一律置 VISIBLE 会在开关来回切时把两行空文本又摆回来（空白复活）。
+        View[] gated = new View[]{pair, status, policy, enabled, generate, devices, revokeAll};
         Runnable applyFree = () -> {
             int visibility = free.isChecked() ? View.GONE : View.VISIBLE;
             for (View view : gated) view.setVisibility(visibility);
+            boolean hasCode = code.getText() != null && code.getText().length() > 0;
+            int codeVisibility = !free.isChecked() && hasCode ? View.VISIBLE : View.GONE;
+            code.setVisibility(codeVisibility);
+            digest.setVisibility(codeVisibility);
             // 授权块全藏起来后不能让对话框留一大片空白：容器高度跟着内容收。
             App.post(() -> fitToContent(scroll, content));
         };
@@ -132,6 +147,8 @@ public final class LanPairingDialog {
         free.setOnCheckedChangeListener((view, checked) -> {
             com.fongmi.android.tv.setting.Setting.putLanFreeAccess(checked);
             applyFree.run();
+            // 设置页那一行的摘要按免授权/接收状态算，切了开关要立刻跟着变。
+            refresh.run();
         });
         applyFree.run();
         // 电视端走遥控器焦点，但只加外框、不铺底色：铺浅底会把开关文字和按钮文字压住，

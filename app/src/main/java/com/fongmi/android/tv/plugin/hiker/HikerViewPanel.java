@@ -817,8 +817,13 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
     }
 
     @Override
-    public void onMediaHeaders(JSONObject header) {
-        Map<String, String> headers = new LinkedHashMap<>();
+    public void onRead(JSONObject launch) {
+        HikerViewBridge.Host host = listener == null ? null : listener.host();
+        if (host != null) host.onRead(launch);
+    }
+
+    @Override
+    public void onMediaHeaders(JSONObject header) {        Map<String, String> headers = new LinkedHashMap<>();
         if (header != null) {
             java.util.Iterator<String> it = header.keys();
             while (it.hasNext()) {
