@@ -2428,6 +2428,9 @@ private boolean runtimeHasSourceBundle;
 
     private void onRelateClick(Vod item) {
         if (item == null) return;
+        // 开新层之前先把本页停住：本页若正在放音（内嵌/预览），被盖住后按默认的后台播放策略会继续出声，
+        // 上层却已经是另一条详情，等于两层同时在放。只暂停，不自动恢复——返回后由用户自己点播放。
+        pauseForOverlayPlayback();
         // folder：进下一层目录（与列表卡 vod_tag=folder 同一出口）；其余：就地换片，重取详情。
         if (item.isFolder()) openRelateFolder(item);
         else switchRelate(item);

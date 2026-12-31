@@ -5445,6 +5445,9 @@ public class TmdbDetailActivity extends PlaybackActivity implements TrackDialog.
 
     private void onRelateClick(Vod item) {
         if (item == null || TextUtils.isEmpty(item.getId())) return;
+        // 开新层之前先把本页停住：后台播放默认开启时被盖住的实例会继续出声，上层已经是另一条详情，
+        // 会形成两层同时在放。只暂停，不自动恢复——返回后由用户自己点播放。
+        pauseForOverlayPlayback();
         if (item.isFolder()) {
             openRelateFolder(item);
             return;
