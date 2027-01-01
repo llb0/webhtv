@@ -398,10 +398,12 @@ public final class HikerSiteStore {
     public static JSONObject clipboardRule(String text) {
         String body = normalize(text);
         if (TextUtils.isEmpty(body) || body.length() > 512 * 1024) return null;
+        // 提到 try 外面：catch 里要打它的长度（口令里的 JSON 坏了必须留证据，见下面的日志）
+        String payload = body;
         try {
             if (body.startsWith("rule://")) body = body.substring("rule://".length()).trim();
             String[] parts = body.split(MARK, -1);
-            String payload = body;
+            payload = body;
             int typeIndex = -1;
             if (parts.length >= 3) {
                 if (isRuleType(parts[1].trim())) typeIndex = 1;

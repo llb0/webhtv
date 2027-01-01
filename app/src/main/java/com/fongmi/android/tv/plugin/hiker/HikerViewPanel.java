@@ -651,8 +651,10 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
 
     /** 当前页面的「协议://域名/」；本体 GlideUtil 默认就用它当图片 Referer。 */
     private String pageReferer() {
+        // 声明在 try 外面：catch 里要打这个地址（图片全灰时靠这条日志定位）
+        String url = "";
         try {
-            String url = session == null ? "" : session.currentUrl();
+            url = session == null ? "" : session.currentUrl();
             if (TextUtils.isEmpty(url) || url.startsWith("hiker://")) return "";
             java.net.URI uri = java.net.URI.create(url);
             String host = uri.getHost();
