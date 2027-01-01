@@ -570,9 +570,8 @@ public class JSEngine {
                 rhino.evaluateString(scope, runJSStr, clazz.getSimpleName(), 1, null);
             } finally {
                 // 脚本中途抛错也要回写：本体里赋值是即时生效的，前面写进去的字段照样算数。
-                // 但这里是「页面渲染」入口（preRule/init/find_rule/页面模块求值）：页表只能留在本次求值内，
-                // 不许落到规则对象上（否则多站点母版会把本体规则换成子站规则，见 syncMyRule 的说明）。
-                syncMyRule(scope, false);
+                // 页表（pages/pageList）例外，任何入口都不回写，见 syncMyRule 的说明。
+                syncMyRule(scope);
             }
         } catch (Exception e) {
             if (!isCustomCatchError) {
@@ -703,27 +702,6 @@ public class JSEngine {
      * 基准里没有、跑完也不见了的字段（脚本 {@code delete MY_RULE.xxx}）按清空处理。
      */
     private void syncMyRule(Scriptable scope) {
-        syncMyRule(scope, true);
-    }
-
-    /**
-     * @param structural 是否允许把「规则身份/页表」字段（{@code pages}、{@code pageList}）回写到宿主规则对象。
-     *
-     * <p>只有<b>点击脚本</b>（{@code @lazyRule}、{@code @rule} chip）才允许写页表：脚本改完 MY_RULE 之后
-     * 宿主马上要按改写后的规则重算本页，页表必须留在规则上（故事会的分类 chip 就是靠这一条换一页）。
-     *
-     * <p><b>页面渲染求值一律不许写页表</b>。多站点母版（例如「阅动漫」，一个本体规则里内嵌若干子站规则）
-     * 在渲染每一页时都会把 {@code MY_RULE.pages} 临时换成「当前子站」的那几页：这只是这一页要用的视图，
-     * 不是本体规则的页表。以前连它一起回写，规则对象与 require 用的那份快照就被换成了子站页表
-     * （日志实证：22 页的规则只剩 {@code hs,erji,dtfl} 三页），此后所有 {@code $.require('hiker://page/loader')}
-     * 一律拿空串，规则里 {@code JSON.parse('')} 抛 SyntaxError: Empty JSON string、切源弹层拿到空串后
-     * 报「在对象 中找不到函数 forEach」——点剧集、切源全废，而且渲染一次污染一次。
-     *
-     * <p>渲染期脚本改页表这件事本身仍然有效：{@link #require} 取页时先看当前脚本作用域里的 MY_RULE
-     * （本体语义就是「require 用 MY_RULE 这个对象」），所以临时页表在本页里照样能 require 到，
-     * 只是不再落到规则本身上。
-     */
-    private void syncMyRule(Scriptable scope, boolean structural) {
         if (scope == null) return;
         ArticleListRule rule = null;
         try {
@@ -758,7 +736,7 @@ public class JSEngine {
                 Object old = seed.get(key);
                 String oldText = old == null ? null : JSON.toJSONString(old);
                 if (nowText.equals(oldText)) continue;
-                if (!structural && isStructureField(key)) {
+                if (isStructureField(key)) {
                     skippedKeys = skippedKeys + key + " ";
                     continue;
                 }
@@ -769,7 +747,7 @@ public class JSEngine {
             }
             for (String key : seed.keySet()) {
                 if (now.containsKey(key)) continue;
-                if (!structural && isStructureField(key)) {
+                if (isStructureField(key)) {
                     skippedKeys = skippedKeys + "-" + key + " ";
                     continue;
                 }
@@ -779,9 +757,9 @@ public class JSEngine {
                 }
             }
             if (!skippedKeys.isEmpty()) {
-                // 渲染期一定要留痕：页表没写回时，下一层要靠脚本自己重新算出来，
-                // 规则若依赖「写回」才能拿到页表，日志里就是这一条。
-                HikerLog.d("MY_RULE 回写跳过页表（页面渲染，页表只在本次求值内有效） rule=%s 字段=%s url=%s",
+                // 一定要留痕：页表没写回时，require 只能靠脚本本次求值里的 MY_RULE，
+                // 规则若指望「写回」才拿得到下一页，日志里就是这一条。
+                HikerLog.d("MY_RULE 回写跳过页表（页表只在本次求值内有效） rule=%s 字段=%s url=%s",
                         rule.getTitle(), skippedKeys.trim(), rule.getUrl());
             }
             if (changed > 0) {
@@ -795,10 +773,20 @@ public class JSEngine {
     }
 
     /**
-     * 这个字段是不是「规则身份/页表」：{@code pages} 是 require 取页用的页面表，{@code pageList} 是它的对象形态。
+     * 这个字段是不是「页表」：{@code pages} 是 require 取页用的页面表，{@code pageList} 是它的对象形态。
      *
-     * <p>它们只能由点击脚本写回（脚本换页 → 宿主重算本页）；页面渲染期脚本改它们只是「这一页临时用哪份页表」，
-     * 落到规则上就会把本体规则换成子站规则，见 {@link #syncMyRule(Scriptable, boolean)}。
+     * <p><b>这两个字段任何情况下都不回写</b>，连点击脚本也不。原因是多站点母版规则（一个本体规则里内嵌
+     * 若干子站规则）在<b>每一层</b>求值里都会把 {@code MY_RULE.pages} 换成「当前子站」的那几页，
+     * 渲染页这么干、点击脚本（{@code @lazyRule}）也这么干。哪里回写，规则快照就被换成子站页表
+     * （日志实证：22 页的规则只剩 {@code hs,erji,dtfl} 三页），此后所有 {@code $.require('hiker://page/…')}
+     * 都只看得到那三页，本体自己的 {@code loader}/{@code dataLoad}/{@code funcTools} 全「未命中」，
+     * 规则里 {@code JSON.parse('')} 抛 Empty JSON string、{@code toLowerCase of undefined}、切源拿到空串后
+     * 报「找不到函数 forEach」——一次点击就把整条规则废掉，而且进程内不会自愈。
+     *
+     * <p>不回写不影响脚本：页表是「这一次求值用哪份页面表」，属于求值期状态，本体里也只是脚本侧那个
+     * {@code MY_RULE} 对象上的字段。{@link #require} 取页时先查当前作用域里的 {@code MY_RULE}，
+     * 临时页表在本页里照样能 require 到（见 {@link #pageRuleInScope}），换页也不需要落盘：
+     * 宿主重算本页时脚本会自己把页表再算一遍。
      */
     private static boolean isStructureField(String key) {
         return "pages".equals(key) || "pageList".equals(key);
@@ -2415,7 +2403,7 @@ public class JSEngine {
      * （{@code Fetcher.fetchByHiker(url, MY_RULE)}），所以脚本在本次求值里临时改过的 pages
      * （多站点母版切换子站、合集换一期、{@code MY_RULE.pages = JSON.parse(...)}）
      * 在本页里立刻就能 require 到。宿主以前只认规则快照，于是这类规则必须靠「把页表写回规则对象」才能跑，
-     * 而写回会污染本体规则（见 {@link #syncMyRule(Scriptable, boolean)}）。
+     * 而写回会污染本体规则（见 {@link #syncMyRule(Scriptable)}）。
      *
      * <p>作用域里找不到该 path 时一律退回规则快照：{@code ?rule=别的规则} 与宿主内置页都还是老路径。
      */
