@@ -151,9 +151,18 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
     private boolean appliedNight;
     private boolean destroyed;
 
+    /**
+     * 当前存活的面板。
+     *
+     * <p>规则弹窗（{@code hikerPop}，见 {@link HikerPopupHost}）点完要「重算本页」，而弹窗是宿主自己
+     * 用 BottomSheetDialog 弹的，不在页面 → 宿主 → 页面那条点击链上，页面收不到 refresh。
+     * 所以由弹窗回调拿到这个面板、把 {@code HikerView.reload()} 叫一次。
+     * 这里只留一个引用，面板销毁即置空，不做集合：同一时刻只有一层海阔视图是「当前」。
+     */
+    private static volatile HikerViewPanel current;
+
     public HikerViewPanel(Context context, String siteKey, String api, Listener listener) {
-        super(context);
-        // 必须赶在会话装载之前初始化：直接进海阔视图时，宿主原生通道的 Spider.init 还没跑过，
+        super(context);        // 必须赶在会话装载之前初始化：直接进海阔视图时，宿主原生通道的 Spider.init 还没跑过，
         // HikerEnv 是空的，规则里 eval(getCryptoJS())、getHikerUrl() 读 assets 全部失败——
         // 顺丰点二级目录就是这么报的「assets/aes.js 不可用」，页面直接空。
         com.fongmi.hiker.engine.HikerEngine.init(context.getApplicationContext());
@@ -165,6 +174,31 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
         this.appliedNight = isNight();
         build();
         setupWeb();
+        current = this;
+    }
+
+    /** 见字段 {@link #current}：拿不到（没打开过 / 已销毁）返回 null，调用方必须容忍。 */
+    public static HikerViewPanel current() {
+        HikerViewPanel panel = current;
+        return panel == null || panel.destroyed ? null : panel;
+    }
+
+    /**
+     * 让页面按 {@code refresh} 重跑当前页并整页重绘 —— 只给「规则弹窗改完状态」用。
+     *
+     * <p>不在这里另造渲染：转发给页面自己的 {@code HikerView.reload()}，它内部就是
+     * {@code call('refresh')} + {@code renderState}，与翻页/返回同一条路径，
+     * 栈位置、页面对象、会话都不变，只是把规则重算一遍。
+     * 必须回到 UI 线程调 {@code evaluateJavascript}：本方法的调用方在弹窗的工作线程上。
+     */
+    public void reloadFromPopup() {
+        post(() -> {
+            WebView view = web;
+            if (destroyed || view == null) return;
+            SpiderDebug.log(TAG, "规则弹窗要求重算本页，交给页面 HikerView.reload()");
+            view.evaluateJavascript(
+                    "window.HikerView && window.HikerView.reload ? window.HikerView.reload() : 0", null);
+        });
     }
 
     public String getSiteKey() {
@@ -862,6 +896,7 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
     public void destroy(boolean releaseSession) {
         if (destroyed) return;
         destroyed = true;
+        if (current == this) current = null;
         if (web != null) {
             web.removeJavascriptInterface("hikerHost");
             web.stopLoading();

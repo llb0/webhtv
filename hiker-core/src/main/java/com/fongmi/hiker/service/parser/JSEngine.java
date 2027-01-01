@@ -168,6 +168,10 @@ public class JSEngine {
                 // 另一个页面 eval 完再用 $.exports.Category(...)。没有这个对象就会报
                 // “无法将 undefined 的属性 Category 设置为 function”，整页解析直接失败（顺丰就是这情况）。
                 "\n if (!$.exports) { $.exports = {}; }" +
+                // 本体 Hikerurl.js 的 require 是 "$.importParam = pam || {}"：页面模块里读 $.importParam
+                // 拿到的至少是空对象，写 "$.importParam.pam" 或解构都不会抛。缺省时有规则直接写
+                // "var { QING_TITLE } = $.importParam"，少了这层就是「无法读取 undefined 的属性 QING_TITLE」。
+                "\n if (!$.importParam) { $.importParam = {}; }" +
                 "\n try { $.require = require; $.fetch = fetch; $.post = post; } catch (e) {}" +
                 // $ 的 image()/input()/confirm()/select()/x5Lazy()/webLazy()/b64() 与 $.type/$.stringify/$.hiker
                 // 都在 assets/Hikerurl.js 里（见 getJsPlugin）：$ 只有一份实现，宿主不再另打补丁。
@@ -2114,6 +2118,10 @@ public class JSEngine {
         if (StringUtil.isEmpty(url)) throw new Exception("require 地址为空");
         String code;
         boolean pageRequire = url.startsWith("hiker://page/") || url.indexOf("://") < 0;
+        // 本体语义（Hikerurl.js 的 require）：第二参数就是模块里的 $.importParam，可以是对象也可以是布尔
+        // （阅动漫写 $.require('hiker://page/dataLoad?...', true) 用它决定「是否展开全部接口」）。
+        // http 地址的第二参数仍旧是请求选项，不在此列。
+        Object importParam = url.startsWith("http") ? null : options;
         // 本体的缓存键是 require.resolve 之后的绝对地址：裸名一律解析成 hiker://page/名字，
         // 所以 $.require('hxc') 与 $.require('hiker://page/hxc') 是同一个模块、同一份缓存。
         String moduleId = url.indexOf("://") < 0 ? "hiker://page/" + url : url;
@@ -2150,7 +2158,7 @@ public class JSEngine {
             if (StringUtil.isNotEmpty(libCode)) {
                 HikerLog.d("require 子页面未命中，按全局模块加载 %s", lib);
                 if (libCode.startsWith("js:")) libCode = libCode.substring(3);
-                return loadModule(obj, lib, libCode);
+                return loadModule(obj, lib, libCode, "", importParam);
             }
             HikerLog.w("require 子页面与全局模块都没有：%s（libs 里无同名文件）", url);
         }
@@ -2160,7 +2168,7 @@ public class JSEngine {
             return "";
         }
         if (code.startsWith("js:")) code = code.substring(3);
-        return loadModule(obj, moduleId, code, moduleRuleTitle(moduleId));
+        return loadModule(obj, moduleId, code, moduleRuleTitle(moduleId), importParam);
     }
 
     /**
@@ -2212,10 +2220,18 @@ public class JSEngine {
      * 老规则没写 {@code $.exports} 时，退回取函数完成值——比本体宽松一点，不改变已有规则的用法。
      */
     private Object loadModule(Object evalObj, String id, String code) throws Exception {
-        return loadModule(evalObj, id, code, "");
+        return loadModule(evalObj, id, code, "", null);
     }
 
     private Object loadModule(Object evalObj, String id, String code, String moduleRule) throws Exception {
+        return loadModule(evalObj, id, code, moduleRule, null);
+    }
+
+    /**
+     * @param importParam 调用方 {@code $.require(url, pm)} 的第二参数，模块体内以 {@code $.importParam}
+     *                    可见（本体 {@code $.importParam = pam || {}}）。为 null 时模块里看到的是 {@code {}}。
+     */
+    private Object loadModule(Object evalObj, String id, String code, String moduleRule, Object importParam) throws Exception {
         String ticket = StringUtil.isEmpty(moduleRule) ? "" : Utils.escapeJavaScriptString(moduleRule);
         boolean scoped = !ticket.isEmpty();
         String wrapper = "(function(){"
@@ -2230,6 +2246,11 @@ public class JSEngine {
                 + "var __ref=$.exports;"
                 + "var __own=__m.exports;"
                 + "$.exports=__own;"
+                // 模块体里能读 $.importParam：取宿主传进来的那一份，没传（或显式 undefined/null）就是空对象。
+                // 与 $.exports 一样在 finally 里还回去，不能把调用方的值冲掉。
+                + "var __ipRef=$.importParam;"
+                + "var __ip=(typeof __hkImportParam==='undefined'||__hkImportParam===null)?{}:__hkImportParam;"
+                + "$.importParam=__ip;"
                 + "var __ret;"
                 + "try{"
                 + (scoped ? "__hkTicketStack.push(__ticket);" : "")
@@ -2242,7 +2263,7 @@ public class JSEngine {
                 + "};"
                 + "__ret=__run.call(__own,__m,__own,__key);"
                 + "if($.exports!==__own&&__m.exports===__own)__m.exports=$.exports;"
-                + "}finally{$.exports=__ref;" + (scoped ? "__hkTicketStack.pop();" : "") + "}"
+                + "}finally{$.exports=__ref;$.importParam=__ipRef;" + (scoped ? "__hkTicketStack.pop();" : "") + "}"
                 + "var __out=__m.exports;"
                 // 「完成值就是返回值」只在模块**一个导出都没写**时成立：模块若写了
                 //  {@code $.exports.X = ...}（探色、含羞草这类都这么写），最后一条语句是个赋值表达式，
@@ -2258,7 +2279,7 @@ public class JSEngine {
                 + "return __out;"
                 + "})()";
         try {
-            Object out = evalWithEvalFunction(evalObj, wrapper);
+            Object out = evalWithEvalFunction(evalObj, wrapper, importParam);
             HikerLog.d("require 模块载入 url=%s 类型=%s", id,
                     out == null ? "none" : out.getClass().getSimpleName());
             return out;
@@ -2270,9 +2291,25 @@ public class JSEngine {
 
     /** 在 JS 的 eval 上执行代码（拿完成值，不落全局作用域）。 */
     private Object evalWithEvalFunction(Object evalObj, String code) throws Exception {
+        return evalWithEvalFunction(evalObj, code, null);
+    }
+
+    /**
+     * 同上，执行期间把模块的 importParam 放进作用域的 {@code __hkImportParam}，执行完置回 undefined。
+     *
+     * <p>用作用域临时变量而不是把参数序列化进包装串：规则传的是 JS 对象（{@code Object.assign({QING_TITLE}, MY_RULE)}），
+     * 保住对象身份才能让模块里读到的是同一个东西，也不用担心值里带函数/循环引用。
+     */
+    private Object evalWithEvalFunction(Object evalObj, String code, Object importParam) throws Exception {
         Context context = Context.getCurrentContext();
         Scriptable scope = ((IdFunctionObject) evalObj).getParentScope();
-        return ((IdFunctionObject) evalObj).call(context, scope, scope, new Object[]{code});
+        if (importParam == null) return ((IdFunctionObject) evalObj).call(context, scope, scope, new Object[]{code});
+        ScriptableObject.putProperty(scope, "__hkImportParam", importParam);
+        try {
+            return ((IdFunctionObject) evalObj).call(context, scope, scope, new Object[]{code});
+        } finally {
+            ScriptableObject.putProperty(scope, "__hkImportParam", Undefined.instance);
+        }
     }
 
     /**
@@ -5318,6 +5355,42 @@ public class JSEngine {
         }
         if (StringUtil.isEmpty(result) || "undefined".equals(result)) return;
         runAction(result);
+    }
+
+    /**
+     * 执行一个**已经求值出来的 JS 函数**（不是 js 字符串）。
+     *
+     * <p>规则弹窗（hikerPop 那一套）跟 {@code confirm}/{@code select} 不是一回事：后两者把回调序列化成
+     * js 字符串交回宿主，宿主重跑一遍就行；而弹窗把 {@code click(items, i, manage)} 这样的**闭包**
+     * 直接交给界面对象，用户点完要在原地调用它 —— 闭包里的 {@code booksList}、{@code manage}、
+     * {@code putMyVar} 都只活在那一次的 scope 里，序列化不出去。
+     *
+     * <p>所以这里保留函数对象，等界面回调时用一次新的 {@link org.mozilla.javascript.Context} 调它：
+     * 作用域跟着函数对象走（scope 是解释模式求值的，没有绑定到某一次 Context），
+     * 函数里用到的宿主 API（{@code putMyVar}、{@code refreshPage}、{@code MY_TICKET}）都在那个 scope 上，
+     * 因此回调写变量仍落在原来的规则里。
+     *
+     * <p>异常一律吞成日志：界面回调线程上没有调用方接得住它，抛出去就是宿主崩溃。
+     * 调用方线程不能是 UI 线程（规则可能在里面发起网络请求），见宿主的 {@code HikerPopupHost}。
+     */
+    public Object callJsFunction(Object fn, Object[] args) {
+        if (!(fn instanceof org.mozilla.javascript.Function)) {
+            HikerLog.w("回调不是函数，已跳过 type=%s", fn == null ? "null" : fn.getClass().getName());
+            return null;
+        }
+        org.mozilla.javascript.Function function = (org.mozilla.javascript.Function) fn;
+        org.mozilla.javascript.Context rhino = org.mozilla.javascript.Context.enter();
+        try {
+            initRhino(rhino);
+            org.mozilla.javascript.Scriptable scope = function.getParentScope();
+            org.mozilla.javascript.Scriptable self = scope == null ? function : scope;
+            return function.call(rhino, self, self, args == null ? new Object[0] : args);
+        } catch (Throwable e) {
+            HikerLog.w("回调执行失败：%s", describeError(e));
+            return null;
+        } finally {
+            org.mozilla.javascript.Context.exit();
+        }
     }
 
     /** 执行 hiker 动作链接（toast:// / copy:// / share:// / refreshPage 等），由宿主分发。 */

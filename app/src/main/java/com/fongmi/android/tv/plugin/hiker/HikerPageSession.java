@@ -724,6 +724,13 @@ public class HikerPageSession {
         // `hiker://empty?vod_id=…&p=https%3A%2F%2F…@rule=js:$.require(…).detail()` 这种海报卡
         // （p= 带 http、脚本里带 $）判成了播放，表现就是「大部分海报点不进详情、只弹一句没有可播地址」。
         if (isDirectMedia(url)) return play(url, HikerSpider.stripHtml(item.getTitle()), index, fromScript);
+        // 规则算出来的**本机文件**（什锦铺 短剧：整段 mp4 下到本机解密后 {\code return path+'#isVideo=true#'}）：
+        // 地址是裸绝对路径，既不是 http 也不是任何已知 scheme，旧判据一路落到「这条地址无法识别」。
+        // 本体拿到本地文件一律直接交给播放器；列表页也照这个来——它是这一集的取流结果，不是下一层页面。
+        if (HikerSpider.isLocalMediaUrl(url)) {
+            SpiderDebug.log(TAG, "hikerView 点击得到本地取流文件，直接交给播放器 path=%s", brief(url));
+            return play(url, HikerSpider.stripHtml(item.getTitle()), index, fromScript);
+        }
         // 入口地址自带页码模板（hiker 的 fypage / #autoPage#）：这一层本身是**能继续翻页的列表**，
         // 即使规则配了 detail_find_rule 也必须按 list 打开，不能按详情。
         // YTB视频 就是这种写法：首页 find_rule 给每条分类拼 `…/api/videosort/<id>?orderby=new&page=fypage`，
@@ -744,6 +751,12 @@ public class HikerPageSession {
         // 没有详情层可用、地址又是播放列表文本（`第1集$http…`）：这份列表本身就是这一页的内容，
         // 只能当场交给播放器。
         if (url.contains("$") && url.contains("http")) return play(url, HikerSpider.stripHtml(item.getTitle()), index, fromScript);
+        // 落到这里说明上面每一条判据都没认：把「真正被点的那条地址」原样打出来。
+        // 以前这条只有一句「这条地址无法识别」，日志里查不到 url，谁也不可能是哪一层的问题
+        // （什锦铺 短剧详情里点「第N集」就停在这句上，而 point 之前的 lazyRule 结果没地方看）。
+        SpiderDebug.log(TAG, "hikerView 点击落空（这条地址无法识别）url=%s base=%s col=%s title=%s scripted=%s",
+                brief(url), brief(baseOf(url)), item == null || item.getType() == null ? "-" : item.getType(),
+                item == null ? "-" : HikerSpider.stripHtml(item.getTitle()), fromScript);
         return error("这条地址无法识别");
     }
 
@@ -896,6 +909,9 @@ public class HikerPageSession {
         // 这一层其实是「一页到底的正文」（小说章节页/文章页）：交书架阅读器，不再当一层网页渲染。
         JSONObject readPage = readPageLaunch(page);
         if (readPage != null) return readPage;
+        // 同上：章节正文 + 上一页的章节表 → 立书进阅读器。
+        JSONObject chapterPage = chapterPageLaunch(stack.peek(), page);
+        if (chapterPage != null) return chapterPage;
         stack.push(page);
         return state();
     }
@@ -1012,6 +1028,9 @@ public class HikerPageSession {
         // 详情层本身就是一篇正文（公告/文章/单章小说）：交书架阅读器，别渲染成一张网页。
         JSONObject readPage = readPageLaunch(next);
         if (readPage != null) return readPage;
+        // 点开的那一页是「一章正文」，但章节表在上一页（目录页）：按上一页的章节表立书交阅读器。
+        JSONObject chapterPage = chapterPageLaunch(page, next);
+        if (chapterPage != null) return chapterPage;
         stack.push(next);
         return state();
     }
@@ -1523,6 +1542,79 @@ public class HikerPageSession {
      *
      * @return 不是正文页（或拿不到书身份）时返回 null，调用方照常渲染这一页
      */
+    /**
+     * 「点开的那一页是一章正文，章节表却在上一页」→ 组一份能立书的启动数据交给书架阅读器。
+     *
+     * <p>什锦铺（番茄逆向）这类规则的分工：目录页一次给全书章节行（{@code hiker://page/read?id=…}），
+     * 点一条进的是自己的一页 {@code read} 页，正文写成「一串 rich_text 分屏」。
+     * 这种页 {@link #readPageLaunch} 立不起书（页上只有三、五条文本行，没有章节行），
+     * 所以以前只能退回页面浮层渲染：能读，但没目录、没进度、不进书架。
+     *
+     * <p>本条不额外发请求：章节表来自**栈上那一页**（用户刚点过来的目录页，条目已在内存里），
+     * 正文来自这一页已经跑出来的富文本，做的是纯本地拼装。翻章时才按章节地址各跑一次页面——
+     * 与在浮层里翻章是同一份开销。
+     *
+     * <p>书身份取**上一页**的 vod_id 与书名，不取这一页的：这一页的 id 是按「章节地址」算的，
+     * 拿它当书 id 会把 847 章算成 847 本书。
+     *
+     * @return 立不起书（上一页没有章节表 / 点的这条不在章节表里 / 这一页不是正文）时返回 null
+     */
+    private JSONObject chapterPageLaunch(Page parent, Page page) {
+        if (parent == null || page == null || page.rule == null) return null;
+        if (TextUtils.isEmpty(parent.vodId) || TextUtils.isEmpty(page.url)) return null;
+        // 上一页必须是**目录页**，不能也是章节页：从「下一章 ▶」点进去时，上一层就是刚才那一章，
+        // 那页上只有「◀ 上一章 / 下一章 ▶ / 目录」三条导航行，把它们当章节表就会立出一本三章的书。
+        // 判据用同一个正文识别：上一页本身就是正文页 → 直接放弃，留在海阔视图里渲染。
+        if (!TextUtils.isEmpty(HikerSpider.readBodyHtmlOfSplitPage(parent.raw, parent.rule, parent.url))) return null;
+        List<ArticleList> items = collectEpisodeItems(parent, HikerSpider.isReadRule(parent.rule));
+        if (items.size() < 2) return null;
+        String clicked = HikerSpider.urlWithoutScript(page.url);
+        JSONArray chapters = new JSONArray();
+        int at = -1;
+        for (int i = 0; i < items.size(); i++) {
+            ArticleList one = items.get(i);
+            String link = one.getUrl() == null ? "" : one.getUrl().trim();
+            // 目录页里不是章节的条目（版头「目录 1/1」、🎧 听书入口，地址都是 hiker://empty…）：
+            // 收进章节表会多出一章点不开的「目录」，也把定位下标带偏。
+            if (link.isEmpty() || link.startsWith("hiker://empty")) continue;
+            // 目录入口（{@code hiker://page/toc?...}）不是一章：收进去会在目录末尾多一章点开还是目录。
+            if (link.contains("hiker://page/toc")) continue;
+            JSONObject ch = new JSONObject();
+            put(ch, "n", HikerSpider.stripHtml(one.getTitle()));
+            put(ch, "u", link);
+            chapters.put(ch);
+            // 点的就是这一章：地址归一化后相等（章节行常带 #readTheme##autoPage# 这类标记）。
+            if (at < 0 && HikerSpider.urlWithoutScript(link).equals(clicked)) at = i;
+        }
+        if (at < 0) return null;
+        String body = HikerSpider.readBodyHtmlOfSplitPage(page.raw, page.rule, page.url);
+        if (TextUtils.isEmpty(body)) return null;
+        // 封面：目录页通常没有图，有就用（书架卡片要显示）。
+        String pic = "";
+        for (ArticleList one : parent.raw) {
+            String candidate = HikerSpider.cleanPicUrl(one.getPic());
+            if (!TextUtils.isEmpty(candidate)) {
+                pic = candidate;
+                break;
+            }
+        }
+        JSONObject launch = new JSONObject();
+        put(launch, "ok", true);
+        put(launch, "read", true);
+        put(launch, "text", body);
+        put(launch, "name", HikerSpider.stripHtml(items.get(at).getTitle()));
+        put(launch, "vod", parent.vodId);
+        put(launch, "title", TextUtils.isEmpty(parent.title) ? "" : HikerSpider.stripHtml(parent.title));
+        put(launch, "pic", pic);
+        put(launch, "siteKey", siteKey);
+        put(launch, "flag", "");
+        put(launch, "index", at);
+        put(launch, "chapters", chapters);
+        SpiderDebug.log(TAG, "hikerView 章节页按上一页章节表交宿主阅读器 章节=%d 定位=%d 长度=%d 片名=%s",
+                chapters.length(), at, body.length(), brief(parent.title));
+        return launch;
+    }
+
     private JSONObject readPageLaunch(Page page) {
         if (page == null || page.rule == null || TextUtils.isEmpty(page.vodId)) return null;
         // 判据用纯文本（readBodyHtmlOfPage 内部同一份口径），递进阅读器的是 HTML：
@@ -1860,5 +1952,16 @@ public class HikerPageSession {
     private static String brief(String text) {
         if (text == null) return "";
         return text.length() <= 120 ? text : text.substring(0, 120) + "…";
+    }
+
+    /** 地址里「点它去哪一页」的那一段：第一处 {@code @rule=}/{@code @lazyRule=}/{@code @js=} 之前的部分。 */
+    private static String baseOf(String url) {
+        if (url == null) return "";
+        int at = -1;
+        for (String mark : new String[]{"@rule=", "@lazyRule=", "@js="}) {
+            int one = url.indexOf(mark);
+            if (one >= 0 && (at < 0 || one < at)) at = one;
+        }
+        return at < 0 ? url : url.substring(0, at);
     }
 }

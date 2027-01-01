@@ -10,4 +10,11 @@
     <item name="tag_collapsed_max_lines" type="id" />
     <!-- 演员/导演行的完整文本（含超链接 span）：折叠显示时按宽度裁剪，弹窗展开时用回原文 -->
     <item name="tag_full_detail_line" type="id" />
+
+    <!-- 海阔规则弹窗（hikerPop 兼容壳）的控件 id：规则用 com.example.hikerview.R.id.* 找它们 -->
+    <item name="hiker_popup_title" type="id" />
+    <item name="hiker_popup_recycler" type="id" />
+    <item name="hiker_popup_item_bg" type="id" />
+    <item name="hiker_popup_icon" type="id" />
+    <item name="hiker_popup_name" type="id" />
 </resources>

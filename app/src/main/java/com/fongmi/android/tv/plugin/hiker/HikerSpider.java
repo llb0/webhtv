@@ -3589,6 +3589,7 @@ public class HikerSpider extends Spider {
      * 与 {@code PlaybackRoute} 的本地 scheme 判定保持同一套口径，避免两处说法不一致。
      */
     private static boolean isLocalPlayUrl(String url) {
+        if (isBareFilePath(url)) return true;
         String scheme = schemeOf(url);
         if (scheme == null) return false;
         switch (scheme) {
@@ -3601,6 +3602,30 @@ public class HikerSpider extends Spider {
             default:
                 return false;
         }
+    }
+
+    /**
+     * 规则算出来的本地取流地址：{@code file://}/{@code content://} 这类 scheme，**或者直接就是一条绝对路径**。
+     *
+     * <p>什锦铺 的短剧取流脚本把整段 mp4 下到本机、内存解密后写盘，然后
+     * {@code return path + '#isVideo=true#'}（日志实证：{@code hikerView click lazyRule base=#noPre#
+     * ret=/storage/emulated/0/Android/data/com.fongmi.android/files/hiker/files/cache/fqv5_current.mp4#isVideo=true#}）。
+     * 这类裸路径 {@code schemeOf} 认不出（首字符是 {@code /}），旧判据只看 http(s)/已知 scheme，
+     * 于是落到「这条地址无法识别」。本体拿到本地路径一律直接交给播放器，这里按同一口径认。
+     */
+    public static boolean isLocalMediaUrl(String url) {
+        if (TextUtils.isEmpty(url)) return false;
+        if (isLocalPlayUrl(url)) return true;
+        return isBareFilePath(url);
+    }
+
+    /** 裸绝对路径（{@code /storage/…/x.mp4}）：没有任何 scheme，只能是本机文件。 */
+    private static boolean isBareFilePath(String url) {
+        if (TextUtils.isEmpty(url)) return false;
+        String u = url.trim();
+        if (!u.startsWith("/") || u.startsWith("//")) return false;
+        if (u.indexOf('\n') >= 0 || u.indexOf(' ') >= 0) return false;
+        return true;
     }
 
     private static String schemeOf(String url) {
@@ -4062,7 +4087,13 @@ public class HikerSpider extends Spider {
             // 这里以前被 isHttpUrl 一刀切成「播放地址加载失败」——点了没反应，也看不出是规则给了本地文件。
             // 归为直链后地址原样交播放器（parse=0），不嗅探、不剥标记、不加头。
             if (isLocalPlayUrl(sniffUrl)) {
-                if ("file".equalsIgnoreCase(schemeOf(sniffUrl))) {
+                if (isBareFilePath(sniffUrl)) {
+                    // 裸路径：规则自己写下盘的，文件不在就直说，别让播放器报一句无关的解析失败。
+                    if (!new java.io.File(sniffUrl).isFile()) {
+                        SpiderDebug.log(TAG, "player 本地文件不存在 path=%s", sniffUrl);
+                        return "";
+                    }
+                } else if ("file".equalsIgnoreCase(schemeOf(sniffUrl))) {
                     String path = localPathOf(sniffUrl);
                     if (path != null && !new java.io.File(path).isFile()) {
                         // 规则写盘失败/文件被系统清掉：直说，别让播放器报一句无关的解析失败。
@@ -4072,9 +4103,12 @@ public class HikerSpider extends Spider {
                 }
                 JSONObject local = new JSONObject();
                 local.put("parse", 0);
-                local.put("url", sniffUrl);
+                // 裸路径（规则把 mp4 落盘后直接 return 路径）没有 scheme，播放器只认 Uri，
+                // 原样交出去等于交了一个「相对地址」——补成 file:// 再交，桥接层不用另开一套判定。
+                local.put("url", isBareFilePath(sniffUrl) ? "file://" + sniffUrl : sniffUrl);
                 local.put("header", playHeader());
-                SpiderDebug.log(TAG, "player 本地 %s 直接播：%s", schemeOf(sniffUrl), briefForLog(sniffUrl));
+                SpiderDebug.log(TAG, "player 本地 %s 直接播：%s",
+                        isBareFilePath(sniffUrl) ? "path" : schemeOf(sniffUrl), briefForLog(sniffUrl));
                 return local.toString();
             }
             if (!isHttpUrl(sniffUrl)) {
@@ -4501,6 +4535,70 @@ public class HikerSpider extends Spider {
         // 版头只允许一条（有网页地址的那条 + 纯文本那条不会同时算进来，这里是兜底）
         if (heads + plainHeads > 1) return null;
         return best;
+    }
+
+    /**
+     * 「一章被拆成好几屏」的正文页 → 整章 HTML（段落 + 插图）。
+     *
+     * <p>什锦铺（番茄逆向）这类规则把一章写成**一串 rich_text 分屏**：
+     * 一条版头富文本 + 若干屏正文（每屏 ~1200 字）+ 「—— 第 1/3 屏 ——」这类分隔行 +
+     * 「上一章 / 下一章 / 目录」几条页面行（{@code hiker://page/read?id=…}）。
+     * {@link #readBodyHtmlOfPage} 认不出它：那个判据要求「除富文本外最多一个可点条目」，
+     * 而这一页的上一章/下一章就是两个可点文本行 → 判空 → 海阔视图退回页面浮层渲染，
+     * 用户能读但没目录、没进度、不进书架（日志实证：点章节后没有
+     * {@code hikerView 正文页交宿主阅读器}，只有页面浮层）。
+     *
+     * <p>判据（只要页形，不依赖规则声明 type）：
+     * <ul>
+     *   <li>整页没有任何封面/海报 —— 详情页、目录页、听书详情都带图，这条先把它们挡在外面；</li>
+     *   <li>最长的那段富文本够长（README_MIN 口径见 {@link #bodyMinChars}），且所有富文本加起来也够长；</li>
+     *   <li>非富文本的条目只能是**文本行**（上一章/下一章/字号这类），出现按钮、图片卡、取流行就不是正文页。</li>
+     * </ul>
+     *
+     * <p>返回的是「按条目顺序拼起来的全部富文本」，不是最长那一段：分屏正文必须整章一起递给阅读器，
+     * 只递最长那段等于把一章切成三份、用户每屏都要点一次。
+     */
+    /** 「—— 第 2 / 3 屏 ——」这类分屏提示行（只剩这套写法，不含正文）。 */
+    private static boolean isScreenDividerText(String text) {
+        if (TextUtils.isEmpty(text)) return false;
+        String t = text.replaceAll("[\\s\u00a0\u3000]+", " ").trim();
+        if (t.length() > 24) return false;
+        return t.matches("^[—\\-–]? ?第 ?\\d+ ?[/／] ?\\d+ ?屏 ?[—\\-–]?$");
+    }
+
+    public static String readBodyHtmlOfSplitPage(List<ArticleList> items, ArticleListRule rule, String pageUrl) {
+        if (items == null || items.isEmpty()) return "";
+        StringBuilder html = new StringBuilder();
+        StringBuilder plain = new StringBuilder();
+        int bodyLen = 0;
+        boolean hasBody = false;
+        for (ArticleList item : items) {
+            if (item == null) continue;
+            String type = item.getType() == null ? "" : item.getType().trim();
+            if (!TextUtils.isEmpty(cleanPicUrl(item.getPic()))) return "";
+            if ("rich_text".equals(type) || "long_text".equals(type)) {
+                String text = htmlToText(item.getTitle());
+                // 「—— 第 1 / 3 屏 ——」这类分屏提示行是规则给自己看着翻页用的，拼进正文
+                // 会变成夹在段落中间的噪音（阅读器已经有目录和进度，不需要它）。
+                if (isScreenDividerText(text)) continue;
+                int len = text == null ? 0 : text.length();
+                if (len > bodyLen) bodyLen = len;
+                if (len > 0) {
+                    hasBody = true;
+                    plain.append(text).append('\n');
+                    html.append(readerHtmlOf(item.getTitle(), pageUrl));
+                }
+                continue;
+            }
+            // 富文本以外只允许「文本行」：「上一章 / 下一章 / 目录 / 字号 ±」都是文本行。
+            // 出现图片卡、按钮卡、带取流脚本的行，说明这一页是详情/目录，不是一章正文。
+            if (!isTextCol(type)) return "";
+        }
+        if (!hasBody) return "";
+        int minChars = bodyMinChars(rule);
+        if (bodyLen < minChars) return "";
+        if (plain.length() < Math.max(minChars, READ_MIN_CHARS / 2)) return "";
+        return html.toString();
     }
 
     /**
@@ -6601,7 +6699,16 @@ public class HikerSpider extends Spider {
         // 但规则把「站点/平台」这一层的枚举做成竖排文字项时（UI.text 推出来的 10 个平台），
         // 它们每一项都带点击脚本，那就是真正的取值来源，必须收，否则站点这一层只能靠一个 ⇄ 按钮翻，
         // 永远拿不到「七猫/河马/星芽…」这些可选项。
-        if (col.startsWith("text")) return scripted;
+        //
+        // 「带脚本的 text 行」却不能一律当成这一层的取值：目录页的章节行也是 text_2 + 点击脚本
+        // （什锦铺 的短剧详情就是 1 张海报 + 88 条「第N集」，每条的地址是
+        //  {@code #noPre#@lazyRule=.js:(function(vid){… return p.url+'#isVideo=true#';})}）。
+        // 按「有脚本」收，这 88 条就并成一整排 chip 行，被 contents() 当导航整页剔掉——
+        // 日志实证：{@code contents 过滤控件/占位/纯文本 88 条，保留 0 条}、{@code 整页被过滤为空}，
+        // 用户看到的就是「短剧点进去什么都没有」。区别在脚本干的事：本层状态 chip 是
+        // putMyVar/putVar + refreshPage（点完还是这一页，换的是状态）；章节行是把播放地址算出来交回去。
+        // 所以 text 行只收「重算本页」这一种，口令落在 refreshPage 上（规则换分类/换榜单全用它）。
+        if (col.startsWith("text")) return scripted && scriptPayload(url).contains("refreshPage");
         if (!col.startsWith("scroll_button") && !col.startsWith("flex_button")) return false;
         return scripted;
     }
