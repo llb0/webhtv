@@ -9994,6 +9994,14 @@ public class HikerSpider extends Spider {
      *
      * <p>判据只用「这一行是不是选集/音质这类内容行」，不看条目长什么样：分类目录页也会带 chip 行，
      * 但那几行的组名是「类型/年份/排序」，按组名排除即可（排序行只改顺序，不改内容）。
+     *
+     * <p>另有一条补充判据（下面是 {@code hit == null} 的那一段）：<b>没有组名的线路行</b>。
+     * 阅动漫这类规则的详情页把「正序 / 各条线路名」排成一行裸 chip（{@code [正序][vxdev][tudou]}），
+     * 组名是空的、选项又不是「第N集」或「1-50」这种区间形状，上面两条组名/区间判据都不命中，
+     * 于是整页被当目录摊成海报墙（日志实证：{@code nextPage path=frameLoad} →
+     * {@code dirContent … items=14}，用户看到的是「简介」「第01集」一张张占位大卡）。
+     * 这种页和目录页的区别不在 chip 行，而在<b>本页有没有成排的选集项</b>：目录页满屏是其它作品的封面卡，
+     * 作品页是 ≥2 条「第N集」。所以判据取「本页选集项 ≥2」+「存在可枚举的线路组」两条同时成立。
      */
     private String detailShapeOf(ArticleListRule rule, List<ArticleList> items, String pageUrl, JSONObject data) throws Exception {
         if (items == null || items.isEmpty()) return "";
@@ -10003,6 +10011,22 @@ public class HikerSpider extends Spider {
             if (looksLikeContentRow(group, items)) {
                 hit = group;
                 break;
+            }
+        }
+        if (hit == null) {
+            // 无组名的线路行：本页有成排选集 + 有一组可枚举的线路 chip，就是作品页（见方法注释）。
+            int episodes = countEpisodeItems(items, pageUrl);
+            DetailGroup line = chips.lineGroup;
+            boolean enumerable = line != null && !line.candidates().isEmpty();
+            if (episodes >= 2 && enumerable) {
+                hit = line;
+                SpiderDebug.log(TAG, "dirContent 详情形态按「选集 %d 条 + 无名线路行 %d 项」认定 tag=%s 选中=%s url=%s",
+                        episodes, line.candidates().size(), line.tagName, line.selected, briefUrl(pageUrl));
+            } else if (episodes >= 2) {
+                // 有选集、却没有线路组：这一页仍然不是目录（海报墙不会出现「第N集」），
+                // 但取不到线路组时不能硬交详情，留给下面的目录链路，并把原因记下来。
+                SpiderDebug.log(TAG, "dirContent 像作品页但取不到线路组（选集=%d 线路行=%b）保持目录 url=%s",
+                        episodes, line != null, briefUrl(pageUrl));
             }
         }
         if (hit == null) return "";
@@ -10061,6 +10085,26 @@ public class HikerSpider extends Spider {
         // 用户看到的是「点海报 → 详情」，中间不会多出一层只有一张卡的列表。
         root.put("open_detail", vodId);
         return root.toString();
+    }
+
+    /** 本页有多少条「选集项」（judgeDetail 判成 EPISODE）：目录海报墙是 0，作品页是一排「第N集」。 */
+    private static int countEpisodeItems(List<ArticleList> items, String pageUrl) {
+        int count = 0;
+        for (ArticleList item : items) {
+            if (item == null) continue;
+            DetailJudge judge;
+            try {
+                // 与 scanChips 同一口径（readPage=false：目录层不是阅读页）
+                judge = judgeDetail(item, pageUrl, true, false);
+            } catch (Throwable e) {
+                // 判不出来就不能算一集：这一条退出计数，但要留痕，否则「认不出作品页」会变成无解释的行为
+                SpiderDebug.log(TAG, "选集计数跳过一条 name=%s err=%s",
+                        chipName(item.getTitle()), e.toString());
+                continue;
+            }
+            if (judge != null && judge.role == DetailRole.EPISODE) count++;
+        }
+        return count;
     }
 
     /** 这一行是不是「内容行」（选集/剧集/音质/画质）：分类目录页的 类型/年份/排序 行都不算。 */

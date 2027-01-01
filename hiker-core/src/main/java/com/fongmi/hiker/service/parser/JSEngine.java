@@ -296,6 +296,33 @@ public class JSEngine {
                 "\n   }" +
                 "\n   return { encode: function (d, k) { return str(run(d, k)); }," +
                 "\n            decode: function (d, k) { return str(run(d, k)); } };" +
+                "\n })();" +
+                // Android 上的 Rhino 没有 dexmaker，{@code new JavaAdapter(Base, {…})} 无法在运行时生成
+                // Java 子类，一执行就抛 UnsupportedOperationException: can't load this type of class file
+                // （日志实证：阅动漫切源弹层 hikerPop 的 selectBottomResIcon 里 new JavaAdapter(IconAdapter, {…})，
+                //  紧接着整页脚本报「JS 执行失败」、界面上只剩「弹窗组件不可用」）。
+                //
+                // 这一条<b>不能靠降级糊过去</b>：规则拿 JavaAdapter 做的是「继承 XPopup 的 BottomPopupView /
+                // RecyclerView.Adapter / ViewHolder，覆写 getImplLayoutId、onCreate、onBindViewHolder，
+                // 并在覆写里调 this.super$onCreate()」。这些基类是抽象类甚至接口，直接构造只会换成另一种崩法
+                // （InstantiationException / 抽象方法未实现），而且覆写本身消失了，UI 不可能显示出来。
+                // 所以这里只做一件事：把「为什么不行、卡在哪个类」写进日志和错误消息，让规则侧的 catch
+                // 能拿到可读原因（原生的 can't load this type of class file 谁也看不懂），行为上仍然是失败。
+                // 真要跑通这类弹层，得宿主为具体基类提供 JS 覆写通道（或规则改走宿主原生弹层），
+                // 不是这里能补的。
+                "\n (function () {" +
+                "\n   var __hkJavaAdapter = function (base) {" +
+                "\n     var name = String(base);" +
+                "\n     try { log('JavaAdapter 不可用：Android 版 Rhino 无 dexmaker，运行时不能生成 Java 子类（base=' + name + '）'); } catch (e) {}" +
+                "\n     throw new Error('JavaAdapter 不可用（Android 无法运行时生成 Java 子类）：' + name);" +
+                "\n   };" +
+                "\n   try {" +
+                "\n     var d = Object.getOwnPropertyDescriptor(this, 'JavaAdapter');" +
+                "\n     if (d && !d.writable) { Object.defineProperty(this, 'JavaAdapter', { value: __hkJavaAdapter, writable: true, configurable: true }); }" +
+                "\n     else { this.JavaAdapter = __hkJavaAdapter; }" +
+                "\n   } catch (e) {" +
+                "\n     try { log('JavaAdapter 兼容层注入失败（保持原生行为）：' + e); } catch (e2) {}" +
+                "\n   }" +
                 "\n })();";
         updateTraceLog();
         classloaders = new ArrayList<>();
@@ -526,7 +553,9 @@ public class JSEngine {
                 rhino.evaluateString(scope, runJSStr, clazz.getSimpleName(), 1, null);
             } finally {
                 // 脚本中途抛错也要回写：本体里赋值是即时生效的，前面写进去的字段照样算数。
-                syncMyRule(scope);
+                // 但这里是「页面渲染」入口（preRule/init/find_rule/页面模块求值）：页表只能留在本次求值内，
+                // 不许落到规则对象上（否则多站点母版会把本体规则换成子站规则，见 syncMyRule 的说明）。
+                syncMyRule(scope, false);
             }
         } catch (Exception e) {
             if (!isCustomCatchError) {
@@ -657,6 +686,27 @@ public class JSEngine {
      * 基准里没有、跑完也不见了的字段（脚本 {@code delete MY_RULE.xxx}）按清空处理。
      */
     private void syncMyRule(Scriptable scope) {
+        syncMyRule(scope, true);
+    }
+
+    /**
+     * @param structural 是否允许把「规则身份/页表」字段（{@code pages}、{@code pageList}）回写到宿主规则对象。
+     *
+     * <p>只有<b>点击脚本</b>（{@code @lazyRule}、{@code @rule} chip）才允许写页表：脚本改完 MY_RULE 之后
+     * 宿主马上要按改写后的规则重算本页，页表必须留在规则上（故事会的分类 chip 就是靠这一条换一页）。
+     *
+     * <p><b>页面渲染求值一律不许写页表</b>。多站点母版（例如「阅动漫」，一个本体规则里内嵌若干子站规则）
+     * 在渲染每一页时都会把 {@code MY_RULE.pages} 临时换成「当前子站」的那几页：这只是这一页要用的视图，
+     * 不是本体规则的页表。以前连它一起回写，规则对象与 require 用的那份快照就被换成了子站页表
+     * （日志实证：22 页的规则只剩 {@code hs,erji,dtfl} 三页），此后所有 {@code $.require('hiker://page/loader')}
+     * 一律拿空串，规则里 {@code JSON.parse('')} 抛 SyntaxError: Empty JSON string、切源弹层拿到空串后
+     * 报「在对象 中找不到函数 forEach」——点剧集、切源全废，而且渲染一次污染一次。
+     *
+     * <p>渲染期脚本改页表这件事本身仍然有效：{@link #require} 取页时先看当前脚本作用域里的 MY_RULE
+     * （本体语义就是「require 用 MY_RULE 这个对象」），所以临时页表在本页里照样能 require 到，
+     * 只是不再落到规则本身上。
+     */
+    private void syncMyRule(Scriptable scope, boolean structural) {
         if (scope == null) return;
         ArticleListRule rule = null;
         try {
@@ -683,6 +733,7 @@ public class JSEngine {
             ensureRuleSetters();
             int changed = 0;
             String changedKeys = "";
+            String skippedKeys = "";
             for (java.util.Map.Entry<String, Object> entry : now.entrySet()) {
                 String key = entry.getKey();
                 Object value = entry.getValue();
@@ -690,6 +741,10 @@ public class JSEngine {
                 Object old = seed.get(key);
                 String oldText = old == null ? null : JSON.toJSONString(old);
                 if (nowText.equals(oldText)) continue;
+                if (!structural && isStructureField(key)) {
+                    skippedKeys = skippedKeys + key + " ";
+                    continue;
+                }
                 if (applyRuleField(rule, key, value)) {
                     changed++;
                     changedKeys = changedKeys + key + " ";
@@ -697,10 +752,20 @@ public class JSEngine {
             }
             for (String key : seed.keySet()) {
                 if (now.containsKey(key)) continue;
+                if (!structural && isStructureField(key)) {
+                    skippedKeys = skippedKeys + "-" + key + " ";
+                    continue;
+                }
                 if (applyRuleField(rule, key, null)) {
                     changed++;
                     changedKeys = changedKeys + "-" + key + " ";
                 }
+            }
+            if (!skippedKeys.isEmpty()) {
+                // 渲染期一定要留痕：页表没写回时，下一层要靠脚本自己重新算出来，
+                // 规则若依赖「写回」才能拿到页表，日志里就是这一条。
+                HikerLog.d("MY_RULE 回写跳过页表（页面渲染，页表只在本次求值内有效） rule=%s 字段=%s url=%s",
+                        rule.getTitle(), skippedKeys.trim(), rule.getUrl());
             }
             if (changed > 0) {
                 HikerLog.d("MY_RULE 回写 rule=%s 字段=%d %s url=%s", rule.getTitle(), changed,
@@ -710,6 +775,16 @@ public class JSEngine {
             // 回写失败不能牵连这一页：脚本自己的读写已经在它那次求值里生效过了。
             HikerLog.w("MY_RULE 回写失败 rule=%s err=%s", rule == null ? "" : rule.getTitle(), e.toString());
         }
+    }
+
+    /**
+     * 这个字段是不是「规则身份/页表」：{@code pages} 是 require 取页用的页面表，{@code pageList} 是它的对象形态。
+     *
+     * <p>它们只能由点击脚本写回（脚本换页 → 宿主重算本页）；页面渲染期脚本改它们只是「这一页临时用哪份页表」，
+     * 落到规则上就会把本体规则换成子站规则，见 {@link #syncMyRule(Scriptable, boolean)}。
+     */
+    private static boolean isStructureField(String key) {
+        return "pages".equals(key) || "pageList".equals(key);
     }
 
     /** 单个字段写回：只认宿主规则上真实存在的 setter，认不出的字段留在脚本那份对象里不管。 */
@@ -2129,7 +2204,7 @@ public class JSEngine {
             // 页面不存在时本体并不抛给脚本：fetchByHiker 里 catch 住 ParseException 之后 return ""，
             // 脚本拿到的是空串（falsy），自己按「没有这页」处理。这里必须一样——抛出会让脚本
             // 走另一条分支（河豚点「精选推荐」后被写回 movie 就是差在这一层）。
-            code = pageRuleSoft(getRuleTitle(getString(r)), url);
+            code = pageRuleSoft(obj, getRuleTitle(getString(r)), url);
         } else if (url.startsWith("hiker://") || url.startsWith("file://")) {
             Object fetched = fetchByHiker(url, null, false);
             code = fetched instanceof String ? (String) fetched : "";
@@ -2142,7 +2217,7 @@ public class JSEngine {
             // 手册「$.require」：支持不写 hiker://page/，直接传子页面名称。
             // 规则里大量写成 $.require("gz70").home()，按地址处理会直接抛「地址不支持」，
             // 异常被规则的 try/catch 吞掉，页面就只剩「正在加载」。
-            code = pageRuleSoft(getRuleTitle(getString(r)), "hiker://page/" + url);
+            code = pageRuleSoft(obj, getRuleTitle(getString(r)), "hiker://page/" + url);
         } else {
             throw new Exception("require 地址不支持：" + url);
         }
@@ -2316,13 +2391,94 @@ public class JSEngine {
      * {@code require} 用的宽松版：页面不存在时返回空串（本体 fetchByHiker 就是 catch 掉 ParseException 后 return ""），
      * 不把异常抛给脚本，也不返回 undefined——两者会让规则走到不同的分支。
      */
-    private String pageRuleSoft(String ruleTitle, String url) {
+    /**
+     * 同 {@link #pageRule} 的宽松版，但先按「当前脚本作用域里的 MY_RULE」取页。
+     *
+     * <p>本体 {@code Hikerurl.js} 的 require 拿的就是 {@code MY_RULE} 这个对象
+     * （{@code Fetcher.fetchByHiker(url, MY_RULE)}），所以脚本在本次求值里临时改过的 pages
+     * （多站点母版切换子站、合集换一期、{@code MY_RULE.pages = JSON.parse(...)}）
+     * 在本页里立刻就能 require 到。宿主以前只认规则快照，于是这类规则必须靠「把页表写回规则对象」才能跑，
+     * 而写回会污染本体规则（见 {@link #syncMyRule(Scriptable, boolean)}）。
+     *
+     * <p>作用域里找不到该 path 时一律退回规则快照：{@code ?rule=别的规则} 与宿主内置页都还是老路径。
+     */
+    private String pageRuleSoft(Object evalObj, String ruleTitle, String url) {
+        String fromScope = pageRuleInScope(evalObj, url);
+        if (fromScope != null) return fromScope;
         try {
             return pageRule(ruleTitle, url);
         } catch (Throwable e) {
             HikerLog.w("require 取页面失败（按空串继续）url=%s err=%s", url, e.getMessage());
             return "";
         }
+    }
+
+    /**
+     * 从当前求值作用域的 {@code MY_RULE.pages} 里取页；没有这个对象、没有这页、结构不认识时返回 null
+     * （null 表示「本作用域里没有」，空串表示「有这页但规则体是空的」，两者对 caller 的含义不同）。
+     */
+    private String pageRuleInScope(Object evalObj, String url) {
+        if (evalObj == null || !(evalObj instanceof Scriptable)) return null;
+        if (url == null || !url.startsWith("hiker://page/")) return null;
+        try {
+            Scriptable scope = ((Scriptable) evalObj).getParentScope();
+            if (scope == null) return null;
+            Object live = ScriptableObject.getProperty(scope, "MY_RULE");
+            if (!(live instanceof Scriptable)) live = ScriptableObject.getProperty(scope, "__MYRULE_OBJ");
+            if (!(live instanceof Scriptable)) return null;
+            Object pagesObj = ScriptableObject.getProperty((Scriptable) live, "pages");
+            if (pagesObj == null || pagesObj == Scriptable.NOT_FOUND || pagesObj instanceof Undefined) return null;
+            String pagesJson;
+            if (pagesObj instanceof CharSequence) {
+                // 规则常把 pages 存成字符串（JSON 文本，本体原样保存），直接解这一份
+                pagesJson = pagesObj.toString();
+            } else {
+                pagesJson = stringifyScriptable(scope, pagesObj);
+            }
+            if (TextUtils.isEmpty(pagesJson)) return null;
+            JSONArray pages = JSON.parseArray(pagesJson);
+            if (pages == null || pages.isEmpty()) return null;
+            String path = pagePathOf(url);
+            if (TextUtils.isEmpty(path)) return null;
+            for (int i = 0; i < pages.size(); i++) {
+                JSONObject page = pages.getJSONObject(i);
+                if (page == null) continue;
+                if (path.equals(page.getString("path"))) {
+                    HikerLog.d("require page hit(本页 MY_RULE) path=%s", path);
+                    String body = page.getString("rule");
+                    return body == null ? "" : body;
+                }
+            }
+            for (int i = 0; i < pages.size(); i++) {
+                JSONObject page = pages.getJSONObject(i);
+                if (page == null) continue;
+                String pagePath = page.getString("path");
+                String pageName = page.getString("name");
+                if (path.equalsIgnoreCase(pagePath) || path.equalsIgnoreCase(pageName)) {
+                    HikerLog.d("require page hit(本页 MY_RULE,忽略大小写/name) path=%s name=%s", pagePath, pageName);
+                    String body = page.getString("rule");
+                    return body == null ? "" : body;
+                }
+            }
+            return null;
+        } catch (Throwable e) {
+            // 本页 MY_RULE 的 pages 可能是任意结构（数字、被脚本换过的对象），解析失败就交给规则快照。
+            HikerLog.w("require 从本页 MY_RULE 取页失败（改用规则快照）url=%s err=%s", url, e.toString());
+            return null;
+        }
+    }
+
+    /** {@code hiker://page/xx?rule=T#tag;opt} 里的 path（与 {@link #pageRule} 同一套切法）。 */
+    private static String pagePathOf(String url) {
+        if (url == null || !url.startsWith("hiker://page/")) return "";
+        String path = url.substring("hiker://page/".length());
+        int hash = path.indexOf('#');
+        if (hash >= 0) path = path.substring(0, hash);
+        int index = path.indexOf('?');
+        if (index >= 0) path = path.substring(0, index);
+        index = path.indexOf(';');
+        if (index >= 0) path = path.substring(0, index);
+        return path;
     }
 
     /** 从规则的 pages 表里按 path 取子规则体（对应 hiker 的 PageParser.parsePageRule）。 */
