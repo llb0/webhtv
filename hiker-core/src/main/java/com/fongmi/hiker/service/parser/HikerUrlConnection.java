@@ -273,7 +273,10 @@ public class HikerUrlConnection {
             if (responseHeaderJson != null) responseHeaders = responseHeaderJson;
             String failed = json.getString("error");
             if (failed != null) error = failed;
-            HikerLog.d("HikerUrl %s %s -> %d len=%d", method, url, statusCode, responseBody.length());
+            HikerLog.d("HikerUrl %s %s -> %d len=%d ylen=%d clen=%d head=%s",
+                    method, url, statusCode, responseBody.length(),
+                    lengthOf("y"), lengthOf("c"), headOfBody());
+            HikerLog.d("HikerUrl 请求头 %s", describeRequestHeaders());
         } catch (Throwable e) {
             statusCode = 0;
             error = String.valueOf(e);
@@ -281,8 +284,30 @@ public class HikerUrlConnection {
         }
     }
 
-    private String headerValue(String name) {
-        if (name == null || responseHeaders == null) return null;
+    /** 响应头长度（0 表示这条头没有）：规则靠 {@code y} / {@code c} 解密，缺了就只能看到密文。 */
+    private int lengthOf(String name) {
+        String value = headerValue(name);
+        return value == null ? 0 : value.length();
+    }
+
+    /** 响应体开头一小段：用来分辨「加密 JSON」与「服务端直接回错误文案」两种形态。 */
+    private String headOfBody() {
+        String body = responseBody.replaceAll("\\s+", " ");
+        return body.length() <= 80 ? body : body.substring(0, 80);
+    }
+
+    /** 发出去的头（只记名字与长度）：确认规则写的签名头、{@code y} 之类确实发出去了。 */
+    private String describeRequestHeaders() {
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, String> entry : requestHeaders.entrySet()) {
+            if (sb.length() > 0) sb.append(", ");
+            sb.append(entry.getKey()).append('(').append(entry.getValue() == null ? 0 : entry.getValue().length()).append(')');
+        }
+        if (requestBuffer != null && requestBuffer.size() > 0) sb.append(", body(").append(requestBuffer.size()).append(')');
+        return sb.toString();
+    }
+
+    private String headerValue(String name) {        if (name == null || responseHeaders == null) return null;
         Object value = responseHeaders.get(name);
         if (value == null) {
             // 响应头大小写不敏感：规则里既有 Content-Encoding 也有 content-encoding 的写法。

@@ -10336,11 +10336,13 @@ public class TmdbDetailActivity extends PlaybackActivity implements TrackDialog.
         prepareInlinePlayerTransition();
         saveInlineHistory();
         stopInlinePlaybackSync();
-        if (inlineStarted && !isPlaybackExiting()) {
-            logPlaybackExit("exit-inline", "path=" + path);
+        // 与 onDestroy 同一口径：退出为什么不收播放器，不再看本页的 inlineStarted，
+        // 只看「是不是正在跳播放页」；真正该不该停由 stopPlayback() 按绑定归属判。
+        if (!isPlaybackExiting()) {
+            logPlaybackExit("exit-inline", "path=" + path + " inlineStarted=" + inlineStarted);
             stopPlayback();
         } else {
-            logPlaybackExit("exit-inline", "path=" + path + " no-stop inlineStarted=" + inlineStarted);
+            logPlaybackExit("exit-inline", "path=" + path + " skip playbackExiting inlineStarted=" + inlineStarted);
         }
         inlineStarted = false;
         finish();
@@ -12530,9 +12532,18 @@ public class TmdbDetailActivity extends PlaybackActivity implements TrackDialog.
         // 确保内嵌播放退出时停止播放，避免声音继续（与 VideoActivity 保持一致）。
         // 这里不能再用 isOwner() 当门槛：手势/返回键退出只走到这里，归属令牌一旦失配，
         // 加了门槛就等于整条收尾都不执行，播放器连着前台服务留在后台继续出声。
-        if (inlineStarted && !isPlaybackExiting()) {
-            logPlaybackExit("exit-inline", "path=destroy");
+        //
+        // 也不能用 inlineStarted 当门槛。它回答的是「本页有没有起播过」，而用户真正问的是
+        // 「本页退出要不要把播放器收掉」——相关作品开新详情往返（本页让出过播放器、会话被上层
+        // 顶掉或富集改了 id）之后，inlineStarted 与「播放器里还有没有本页的会话」就不再同步；
+        // 一旦它为假，整段收尾静默跳过，连一行日志都不留（实证：用户导出日志里 2674 行、
+        // playback-exit 零条，声音却在响）。真判据在 stopPlayback() 内部——没人持有就
+        // shutdown/suspend，别人持有就一点都不碰，所以这里只保留「正在跳播放页」这一个豁免。
+        if (!isPlaybackExiting()) {
+            logPlaybackExit("exit-inline", "path=destroy inlineStarted=" + inlineStarted);
             stopPlayback();
+        } else {
+            logPlaybackExit("exit-inline", "path=destroy skip playbackExiting inlineStarted=" + inlineStarted);
         }
         if (inlinePlayerUi != null) inlinePlayerUi.release();
         if (modeController != null) modeController.release();

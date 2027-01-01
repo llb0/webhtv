@@ -41,6 +41,18 @@
 # dominated by native .so libraries, so this is negligible.
 -keep class com.fongmi.android.tv.** { *; }
 
+# 海阔规则的「宿主 API 面」：规则脚本用 Packages.com.xxx / Packages.javax.xxx 按类名反射这些类
+# （弹窗 XPopup.Builder、图标列表 IconAdapter 等），Java 代码里却不一定有引用。
+# R8 只按 Java 引用判活，这类「只被脚本用」的类会被整包删掉，规则侧于是拿到一个
+# JavaPackage 而不是 JavaClass，报「弹窗组件不可用：TypeError: [JavaPackage
+# com.lxj.xpopup.XPopup.Builder] 不是函数，它是 object」——界面表现为分类/切源/搜索按钮全部点不动。
+# 实证：5.6.0-beta-202701012231 的 release dex 里已经找不到任何 com.lxj.xpopup 类名
+# （连 HikerJsPopupView 都不在），而 com.example.hikerview 部分类还在，全靠别的引用侥幸存活。
+# 这三类包都是规则直接点名的 API 面，必须整包按原名保留，不能靠引用链赌命。
+-keep class com.lxj.xpopup.** { *; }
+-keep class com.example.hikerview.** { *; }
+-keep class com.fongmi.hiker.** { *; }
+
 # SimpleXML
 -keep interface org.simpleframework.xml.core.Label { public *; }
 -keep class * implements org.simpleframework.xml.core.Label { public *; }
