@@ -409,7 +409,7 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
      */
     protected final void logPlaybackExit(String stage, String detail) {
         PlayerManager manager = player();
-        android.util.Log.d("playback-exit", stage
+        String line = stage
                 + " owner=" + isOwner()
                 + " bindingOwner=" + (mService != null && mService.isBindingOwner(mBindingReplaced))
                 + " otherOwner=" + hasOtherBindingOwner(mService)
@@ -417,7 +417,11 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
                 + " released=" + (manager == null || manager.isReleased())
                 + " empty=" + (manager == null || manager.isEmpty())
                 + " key=" + (manager == null || manager.isReleased() ? "null" : manager.getKey())
-                + " " + detail);
+                + " " + detail;
+        android.util.Log.d("playback-exit", line);
+        // 同时写进 app 内日志缓冲：用户导出的就是这份，只写 logcat 等于「用户给了我日志却看不到这条」。
+        // 事件驱动、只在事件时刻写一行，清空日志即一起清掉，不做周期输出。
+        if (SpiderDebug.isEnabled()) SpiderDebug.log("playback-exit", "%s", line);
     }
 
     protected boolean isIdle() {
@@ -1220,6 +1224,19 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
         return PlayerSetting.isBackgroundOff();
     }
 
+    /**
+     * 本页面退出时是否沿用「后台播放」语义（{@code keepAlive}）。
+     *
+     * <p>{@code keepAlive} 的语义是「页面不在了，声音继续」，只对全屏播放页成立（用户按 home/退出后
+     * 还想听）。详情页里的内嵌播放器不是这种形态：用户退出详情、App 仍在前台看着别的页面，声音就该停。
+     * 服务是共用的，{@code isKeepAlive()} 也是服务级状态，被全屏播放页置起后会一直留着，所以必须
+     * 由页面自己声明要不要沿用，否则「后台播放」一开着，详情页退出就永远落进 {@code RESET_SESSION}
+     * 这条不停播的分支。
+     */
+    protected boolean keepsAliveOnExit() {
+        return true;
+    }
+
     protected boolean shouldAutoPlay() {
         return PlayerSetting.isAutoPlay();
     }
@@ -1749,9 +1766,16 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
         mService.clearNavigationCallback(getNavigationCallback());
         mService.clearBinding(mBindingReplaced);
         if (hasOtherBindingOwner(mService)) return;
-        boolean keepAlive = mService.isKeepAlive();
+        // 页面可以声明「我退出时不沿用后台播放」：keepAlive 是服务级状态，被全屏播放页置起后会一直留着，
+        // 不按页面收口的话详情页退出永远走 RESET_SESSION（不停播）。
+        boolean keepAlive = mService.isKeepAlive() && keepsAliveOnExit();
         boolean hasConsumer = mService.hasExternalClient() || mService.hasPlayerCallback();
         PlaybackServiceReleasePolicy.Action action = PlaybackServiceReleasePolicy.decide(owner, keepAlive, hasConsumer);
+        // RESET_SESSION 是唯一「什么都不做」的分支（只改通知里点开的意图）。页面已经声明不沿用
+        // 后台播放时（详情内嵌退出），这个分支在任何组合下都不该出现，否则声音就原样留在后台。
+        if (action == PlaybackServiceReleasePolicy.Action.RESET_SESSION && !keepsAliveOnExit()) {
+            action = PlaybackServiceReleasePolicy.Action.SUSPEND_AND_RESET;
+        }
         // DETACH 的语义是「还有别人在用它，本页面撒手就行」。走到这里时已经确认没有其它绑定者了，
         // 此时 owner 判 false 只可能是归属令牌失配（换集、换线路、onNewIntent 之后页面令牌与播放器
         // 会话令牌对不上），不代表播放还有人管：再什么都不做，播放器就会连着前台服务一起留着，

@@ -41,6 +41,13 @@ public class HikerPageSession {
     private static final int MAX_PAGES = 200;
     /** 同一页的「下一页」连续装载失败多少次才真的关掉翻页（一次抖动不该把整页锁死）。 */
     private static final int MAX_NEXT_FAILS = 3;
+    /**
+     * {@code refreshPage} 当作「栈内前进」时最多压几层快照。
+     *
+     * <p>规则在页内反复重绘（切 tab、换筛选、下拉重试）时不该把栈撑爆；超上限就退化成原来的
+     * 「原地替换」，最坏情况与改动前一致（返回键退到上一层列表，不会退出 App）。
+     */
+    private static final int MAX_REFRESH_LEVELS = 12;
 
     /** 一层页面：列表（含分类/推荐）或详情；详情层点条目就是播放。 */
     /** 四个筛选维度，顺序就是本体 initHeaders 的 class → area → year → sort。 */
@@ -70,6 +77,15 @@ public class HikerPageSession {
         String vodId;
         final List<ArticleList> raw = new ArrayList<>();
         final List<String> signatures = new ArrayList<>();
+        /**
+         * 这一页装载成功那一刻的规则变量全表快照（{@code putMyVar} / {@code putVar}）。
+         *
+         * <p>规则拿变量当页面状态：什锦铺切 tab 写 {@code putMyVar('fqTab','漫画')} 再
+         * {@code refreshPage(true)}，本页脚本据此决定取哪一份列表。宿主把这种「同层换内容」
+         * 当成栈内前进（见 {@link #refresh()}），返回上一层时变量必须一起退回去，否则会出现
+         * 「界面显示推荐页、规则以为还在漫画 tab」，下一次点击整页串号。
+         */
+        java.util.Map<String, String> vars = new java.util.HashMap<>();
         /**
          * 页面顶部的分类/地区/年代/排序 chip（hiker 的 {@code initHeaders}）。
          * 它们是页面内容的一部分、跟着列表一起滚，不是宿主顶栏，也不参与翻页追加。
@@ -388,6 +404,33 @@ public class HikerPageSession {
         }
         stack.pop();
         Page page = stack.peek();
+        // 回退要把规则内部状态一起退回去：切 tab 时规则靠 putMyVar 记着当前 tab，只换显示条目
+        // 会让「界面显示推荐页、规则以为还在漫画 tab」错位，下一次点击就串到别的页去。
+        try {
+            // 空快照不能还原：restoreVars 是整表替换，拿空表还原等于把规则的全部变量清掉
+            // （站点域名、设备池这类都在这儿），比不还原更糟。
+            if (page.vars != null && !page.vars.isEmpty()) {
+                com.fongmi.hiker.service.parser.JSEngine.getInstance().restoreVars(page.vars);
+            }
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "hikerView 回退还原规则变量失败 site=%s err=%s", siteId, describe(e));
+        }
+        // 变量还原完再重算这一页，保证「显示的内容」与「规则认定的状态」是同一份；
+        // 重算失败就用压栈时留下的那份条目兜底，至少不会变成空白页。
+        List<ArticleList> backup = new ArrayList<>(page.raw);
+        boolean ok;
+        try {
+            page.rule.setPage(page.page);
+            page.signatures.clear();
+            ok = load(page, "detail".equals(page.kind));
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "hikerView 回退重算失败 site=%s url=%s err=%s", siteId, brief(page.url), describe(e));
+            ok = false;
+        }
+        if (!ok) {
+            page.raw.clear();
+            page.raw.addAll(backup);
+        }
         syncEngineItems(page);
         return state();
     }
@@ -445,6 +488,17 @@ public class HikerPageSession {
         // 重算的是「当前这一页」，MY_PAGE 必须还是它，否则翻到第 3 页再刷新会退回第 1 页。
         again.rule.setPage(again.page);
         if (!load(again, false)) return error("规则脚本没有给出页面内容");
+        // refreshPage 在规则里是「本页换一份内容」（切 tab、换分类、下拉重试），不是重绘同一份内容。
+        // 本体没有页面栈，返回键交给 Activity；宿主把这种同层换内容当作**栈内前进**：内容真的变了才
+        // 压一层，返回键先回上一份内容（如推荐页），栈到底才退出海阔视图。
+        // 以前一律 pop+push，规则用 refreshPage 切 tab 时栈恒为 1 层，返回键直接被判成「栈到底」→ 退 App。
+        boolean contentChanged = !signatureOf(page.raw).equals(signatureOf(again.raw));
+        if (contentChanged && "list".equals(page.kind) && stack.size() < MAX_REFRESH_LEVELS) {
+            SpiderDebug.log(TAG, "hikerView refreshPage 压栈 site=%s 从 %s 到 %s 栈深 %d",
+                    siteId, brief(page.title), brief(again.title), stack.size() + 1);
+            stack.push(again);
+            return state();
+        }
         stack.pop();
         stack.push(again);
         return state();
@@ -1108,6 +1162,8 @@ public class HikerPageSession {
         page.canPage = !detail && !page.search
                 && (template.contains("fypage") || template.contains("#autoPage#"));
         page.signatures.add(signatureOf(page.raw));
+        // 装载成功才快照：失败时变量可能被脚本改到一半，记下来会把「坏状态」当成这一页的状态。
+        page.vars = com.fongmi.hiker.service.parser.JSEngine.getInstance().snapshotVars();
         // 分类/筛选项是列表页的一部分（本体 initHeaders）；详情页没有这一行。
         if (detail) page.headers.clear();
         else fillHeaders(page);

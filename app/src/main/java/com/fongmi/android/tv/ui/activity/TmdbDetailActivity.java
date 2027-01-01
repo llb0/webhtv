@@ -831,6 +831,18 @@ public class TmdbDetailActivity extends PlaybackActivity implements TrackDialog.
         return isOriginSession() || modeController.shouldBindPlaybackService();
     }
 
+    /**
+     * 详情页的内嵌播放器退出时不沿用「后台播放」语义。
+     *
+     * <p>用户退出详情、App 仍在前台看别的页面时，声音必须停。「后台播放」是给全屏播放页
+     * （退到桌面/锁屏继续听）的语义；{@code keepAlive} 又是服务级状态，被全屏播放页置起后会一直留着，
+     * 详情页不声明「不沿用」的话，退出就会落进 {@code RESET_SESSION} 这条不停播的分支。
+     */
+    @Override
+    protected boolean keepsAliveOnExit() {
+        return false;
+    }
+
     @Override
     protected void initView(Bundle savedInstanceState) {
         inflateMobileInlineControl();
@@ -10301,15 +10313,37 @@ public class TmdbDetailActivity extends PlaybackActivity implements TrackDialog.
     }
 
     private void onInlineBack() {
-        if (inlineFullscreen) backFromInlineFullscreen();
-        else {
-            prepareInlinePlayerTransition();
-            saveInlineHistory();
-            stopInlinePlaybackSync();
-            if (inlineStarted && isOwner()) stopPlayback();
-            inlineStarted = false;
-            finish();
+        if (inlineFullscreen) {
+            backFromInlineFullscreen();
+            return;
         }
+        exitInlinePlaybackAndFinish("back-button");
+    }
+
+    /**
+     * 详情页退出的统一收口：界面返回按钮走这里，手势/返回键经 {@code onDestroy} 走同一套收尾。
+     *
+     * <p>停播判据**不再**是 {@link #isOwner()}。isOwner() 只回答「播放器里的会话是不是本页这一条」，
+     * 而「本页退出要不要收掉播放器」的真判据是「退出后还有没有别人在用」，这一点由
+     * {@code stopPlayback()} 内部按 {@code hasOtherBindingOwner} 判：有别人持有就一点都不碰，
+     * 没人持有就 shutdown（归属方）或 suspend（归属失配）。
+     *
+     * <p>旧写法用 isOwner() 当门槛，于是覆盖层（相关作品开新详情）往返、换集、TMDB 富集改写 id 之后
+     * 归属令牌失配的那一刻退出，两条路径都不调 stopPlayback，播放器状态原样留着——用户看到的就是
+     * 「退出前暂停的，后台还暂停；退出前在播的，后台继续出声」。
+     */
+    private void exitInlinePlaybackAndFinish(String path) {
+        prepareInlinePlayerTransition();
+        saveInlineHistory();
+        stopInlinePlaybackSync();
+        if (inlineStarted && !isPlaybackExiting()) {
+            logPlaybackExit("exit-inline", "path=" + path);
+            stopPlayback();
+        } else {
+            logPlaybackExit("exit-inline", "path=" + path + " no-stop inlineStarted=" + inlineStarted);
+        }
+        inlineStarted = false;
+        finish();
     }
 
     private void backFromInlineFullscreen() {
@@ -12493,8 +12527,11 @@ public class TmdbDetailActivity extends PlaybackActivity implements TrackDialog.
         removeCardRowFocusMargin();
         saveInlineHistory();
         stopInlinePlaybackSync();
-        // 确保内嵌播放退出时停止播放，避免声音继续（与 VideoActivity 保持一致）
-        if (inlineStarted && isOwner() && !isPlaybackExiting()) {
+        // 确保内嵌播放退出时停止播放，避免声音继续（与 VideoActivity 保持一致）。
+        // 这里不能再用 isOwner() 当门槛：手势/返回键退出只走到这里，归属令牌一旦失配，
+        // 加了门槛就等于整条收尾都不执行，播放器连着前台服务留在后台继续出声。
+        if (inlineStarted && !isPlaybackExiting()) {
+            logPlaybackExit("exit-inline", "path=destroy");
             stopPlayback();
         }
         if (inlinePlayerUi != null) inlinePlayerUi.release();

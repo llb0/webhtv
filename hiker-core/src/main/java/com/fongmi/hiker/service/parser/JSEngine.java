@@ -298,39 +298,61 @@ public class JSEngine {
                 "\n            decode: function (d, k) { return str(run(d, k)); } };" +
                 "\n })();" +
                 // Android 上的 Rhino 没有 dexmaker，{@code new JavaAdapter(Base, {…})} 无法在运行时生成
-                // Java 子类，一执行就抛 UnsupportedOperationException: can't load this type of class file
-                // （日志实证：阅动漫切源弹层 hikerPop 的 selectBottomResIcon 里 new JavaAdapter(IconAdapter, {…})，
-                //  紧接着整页脚本报「JS 执行失败」、界面上只剩「弹窗组件不可用」）。
-                //
-                // 用法分两类，处理方式不同：
-                //  1) 继承 XPopup 弹层基类（BottomPopupView / BasePopupView）画一整块 UI：宿主必须当真子类接住。
-                //     这里把覆写对象放进一个纯 JS 对象（proxy，可自由加字段），再让宿主造一个桥接弹层
-                //     （HikerPopupHost.newJsPopup → HikerJsPopupView）持有它，生命周期方法转回 proxy。
-                //     proxy 上补齐 findViewById/dismiss/super$onCreate 这些转发，规则代码一个字都不用改。
-                //  2) 其它基类（RecyclerView.Adapter / ViewHolder / 各种接口）：需要的是「真子类」，
-                //     宿主没有对应实现，如实失败并写清原因（原生的 can't load this type of class file 谁也看不懂）。
+                // Java 子类，一执行就抛 UnsupportedOperationException: can't load this type of class file。
+                // 用法只有两类，处理方式不同：
+                //   1) 继承宿主的一个具体类、覆写若干方法（XPopup 弹层 BottomPopupView、图标列表 IconAdapter、
+                //      RecyclerView.Adapter/ViewHolder…）。这类必须由宿主给出「真子类」，再把覆写转回 JS：
+                //      proxy 承载覆写，宿主造桥接实例持有它（HikerPopupHost.newJsBridge 按基类分派）。
+                //      覆写里用到的 this.findViewById / this.dismiss / this.super$xxx 都在这里补上转发，
+                //      规则代码一个字都不用改。
+                //   2) 继承接口或 Android 系统类：宿主没有对应实现，如实抛错并写清原因（原生的
+                //      can't load this type of class file 谁也看不懂）。
                 "\n (function () {" +
                 "\n   var __hkJavaAdapter = function (base, overrides) {" +
                 "\n     var name = String(base);" +
+                // 第 3 项起的参数是构造参数，原样交给宿主：规则里 IconAdapter(ctx, booksList, 点击, false) 就靠它
+                "\n     var ctorArgs = [];" +
+                "\n     for (var ai = 2; ai < arguments.length; ai++) ctorArgs.push(arguments[ai]);" +
                 "\n     var proxy = {};" +
                 "\n     if (overrides) { for (var k in overrides) { try { proxy[k] = overrides[k]; } catch (e) {} } }" +
                 "\n     var host = null;" +
-                "\n     try { host = javaContext.__hkNewJsPopup(base, proxy); } catch (e) {" +
+                "\n     try { host = javaContext.__hkNewJsPopup(base, proxy, ctorArgs); } catch (e) {" +
                 "\n       try { log('JavaAdapter 桥接查询失败：' + e); } catch (e2) {}" +
                 "\n     }" +
                 "\n     if (!host) {" +
-                "\n       try { log('JavaAdapter 不可用：Android 版 Rhino 无 dexmaker，且宿主只桥接 XPopup 弹层基类（base=' + name + '）'); } catch (e) {}" +
+                "\n       try { log('JavaAdapter 不可用：宿主没有这个基类的桥接实现（base=' + name + '）'); } catch (e) {}" +
                 "\n       throw new Error('JavaAdapter 不可用（Android 无法运行时生成 Java 子类）：' + name);" +
                 "\n     }" +
+                // 返回谁：弹层（HikerJsPopupView）要返回 proxy —— 规则拿它当 this 用，还要往里加字段；
+                // 其它桥接（Adapter / ViewHolder）必须返回宿主真对象 —— 规则会把它交给 setAdapter、
+                // 调 setSelectedIndex 这类 Java 方法，JS proxy 过不了参数类型检查
+                "\n     var asProxy = false;" +
+                "\n     try { if (typeof host.bridgeAsJsProxy === 'function') asProxy = !!host.bridgeAsJsProxy(); } catch (e) {}" +
                 "\n     proxy.__hostPopup = host;" +
-                "\n     proxy.findViewById = function (id) { return host.findViewById(id); };" +
-                "\n     proxy.dismiss = function () { host.dismiss(); };" +
-                "\n     proxy.dismissWith = function (cb) { host.dismissWith(cb); };" +
-                "\n     proxy.show = function () { host.show(); };" +
-                "\n     proxy.setPopupCallback = function (cb) { host.setPopupCallback(cb); };" +
-                "\n     proxy.setAutoDismiss = function (b) { host.setAutoDismiss(b); };" +
-                "\n     proxy.super$onCreate = function () { host.superOnCreate(); };" +
-                "\n     proxy.super$getPopupHeight = function () { return host.getPopupHeightBase(); };" +
+                // 弹层那一套方法：只有弹层基类才有，其它基类补挂会抛，按正常情况记一条就够
+                "\n     try {" +
+                "\n       if (typeof host.findViewById === 'function') proxy.findViewById = function (id) { return host.findViewById(id); };" +
+                "\n       if (typeof host.dismiss === 'function') proxy.dismiss = function () { host.dismiss(); };" +
+                "\n       if (typeof host.dismissWith === 'function') proxy.dismissWith = function (cb) { host.dismissWith(cb); };" +
+                "\n       if (typeof host.show === 'function') proxy.show = function () { host.show(); };" +
+                "\n       if (typeof host.setPopupCallback === 'function') proxy.setPopupCallback = function (cb) { host.setPopupCallback(cb); };" +
+                "\n       if (typeof host.setAutoDismiss === 'function') proxy.setAutoDismiss = function (b) { host.setAutoDismiss(b); };" +
+                "\n     } catch (e) { try { log('JavaAdapter 桥接：弹层方法补挂失败 base=' + name + ' err=' + e); } catch (e2) {} }" +
+                // super$xxx：规则覆写里靠它回调宿主实现（this.super$onBindViewHolder）。有就补，没有不补
+                "\n     var __sup = [['onCreate', 'superOnCreate'], ['getPopupHeight', 'getPopupHeightBase']," +
+                "\n                  ['onBindViewHolder', 'superOnBindViewHolder'], ['getItemCount', 'superGetItemCount']];" +
+                "\n     for (var si = 0; si < __sup.length; si++) {" +
+                "\n       try {" +
+                "\n         var ov = __sup[si][0], hv = __sup[si][1];" +
+                "\n         if (typeof host[hv] !== 'function') continue;" +
+                "\n         (function (ov2, hv2) {" +
+                "\n           proxy['super$' + ov2] = function () { return host[hv2].apply(host, arguments); };" +
+                "\n         })(ov, hv);" +
+                "\n       } catch (e) { try { log('JavaAdapter 桥接：super$ 补挂失败 base=' + name + ' err=' + e); } catch (e2) {} }" +
+                "\n     }" +
+                // 覆写方法（含 super$*）都补在 proxy 上，再按基类决定交给规则谁：
+                // this 永远是 proxy（宿主回调时以它为 thisObj），返回值才按上面 asProxy 分叉
+                "\n     if (!asProxy) return host;" +
                 "\n     return proxy;" +
                 "\n   };" +
                 "\n   try {" +
@@ -484,6 +506,7 @@ public class JSEngine {
         try {
             Scriptable scope = rhino.initStandardObjects();
             ImporterTopLevel.init(rhino, scope, false);
+            HikerPackages.install(scope); // java.net.URL 交给宿主：规则自建连接不再依赖平台内部类可见性
             
             ScriptableObject.putProperty(scope, "javaContext", org.mozilla.javascript.Context.javaToJS(this, scope));//配置属性 javaContext:当前类JSEngine的上下文
             ScriptableObject.putProperty(scope, "javaLoader", org.mozilla.javascript.Context.javaToJS(clazz.getClassLoader(), scope));//配置属性 javaLoader:当前类的JSEngine的类加载器
@@ -563,6 +586,7 @@ public class JSEngine {
         try {
             Scriptable scope = rhino.initStandardObjects();
             ImporterTopLevel.init(rhino, scope, false);
+            HikerPackages.install(scope); // java.net.URL 交给宿主：规则自建连接不再依赖平台内部类可见性
             
             ScriptableObject.putProperty(scope, "javaContext", org.mozilla.javascript.Context.javaToJS(this, scope));//配置属性 javaContext:当前类JSEngine的上下文
             ScriptableObject.putProperty(scope, "javaLoader", org.mozilla.javascript.Context.javaToJS(clazz.getClassLoader(), scope));//配置属性 javaLoader:当前类的JSEngine的类加载器
@@ -1828,6 +1852,7 @@ public class JSEngine {
         try {
             Scriptable scope = rhino.initStandardObjects();
             ImporterTopLevel.init(rhino, scope, false);
+            HikerPackages.install(scope); // java.net.URL 交给宿主：规则自建连接不再依赖平台内部类可见性
             ScriptableObject.putProperty(scope, "javaContext", Context.javaToJS(this, scope));
             ScriptableObject.putProperty(scope, "javaLoader", Context.javaToJS(clazz.getClassLoader(), scope));
             return rhino.evaluateString(scope, allFunctions + "\n" + js, clazz.getSimpleName(), 1, null);
@@ -5332,6 +5357,7 @@ public class JSEngine {
         try {
             Scriptable scope = rhino.initStandardObjects();
             ImporterTopLevel.init(rhino, scope, false);
+            HikerPackages.install(scope); // java.net.URL 交给宿主：规则自建连接不再依赖平台内部类可见性
             ScriptableObject.putProperty(scope, "javaContext", org.mozilla.javascript.Context.javaToJS(this, scope));
             ScriptableObject.putProperty(scope, "javaLoader", org.mozilla.javascript.Context.javaToJS(clazz.getClassLoader(), scope));
             JSONObject header = new JSONObject();
@@ -5574,7 +5600,19 @@ public class JSEngine {
             org.mozilla.javascript.Scriptable self = thisObj instanceof org.mozilla.javascript.Scriptable
                     ? (org.mozilla.javascript.Scriptable) thisObj : function.getParentScope();
             if (self == null) self = function;
-            return function.call(rhino, self, self, args == null ? new Object[0] : args);
+            // Java 对象必须过一遍 javaToJS：规则覆写里到处是 viewHolder.itemView / parent.getContext()
+            // 这类写法，裸 Java 实例直接塞给脚本是取不到属性的
+            Object[] values = new Object[args == null ? 0 : args.length];
+            for (int i = 0; i < values.length; i++) {
+                Object arg = args[i];
+                if (arg == null || arg instanceof String || arg instanceof Number
+                        || arg instanceof Boolean || arg instanceof org.mozilla.javascript.Scriptable) {
+                    values[i] = arg;
+                } else {
+                    values[i] = org.mozilla.javascript.Context.javaToJS(arg, self);
+                }
+            }
+            return function.call(rhino, self, self, values);
         } catch (Throwable e) {
             HikerLog.w("回调执行失败：%s", describeError(e));
             return null;
@@ -5584,16 +5622,21 @@ public class JSEngine {
     }
 
     /**
-     * 给 JS 侧的 JavaAdapter 兼容层用：问宿主「这个基类能不能桥接成宿主弹层」。
+     * 给 JS 侧的 JavaAdapter 兼容层用：问宿主「这个基类能不能桥接成宿主的具体子类」。
      *
      * <p>用反射调宿主（{@code com.fongmi.android.tv.plugin.hiker.HikerPopupHost}）是**有意的**：
      * 本类在 {@code hiker-core}，不能反向依赖 {@code app} 模块。返回值见宿主那边的说明，
      * 拿不到就返回 null，JS 侧按「宿主不支持」抛明确错误。
+     *
+     * @param base     规则写的基类
+     * @param proxy    JS 侧承载覆写的对象
+     * @param ctorArgs 规则跟在覆写对象后面的构造参数（JS 数组）
      */
-    public Object __hkNewJsPopup(Object base, Object proxy) {
+    public Object __hkNewJsPopup(Object base, Object proxy, Object ctorArgs) {
         try {
             Class<?> host = Class.forName("com.fongmi.android.tv.plugin.hiker.HikerPopupHost");
-            return host.getMethod("newJsPopup", Object.class, Object.class).invoke(null, base, proxy);
+            return host.getMethod("newJsBridge", Object.class, Object.class, Object.class)
+                    .invoke(null, base, proxy, ctorArgs);
         } catch (Throwable e) {
             // 宿主版本不带这个方法时不能静默：规则侧只会看到「JavaAdapter 不可用」，原因在这里
             HikerLog.w("JavaAdapter 桥接查询失败：%s", describeError(e));

@@ -217,6 +217,9 @@ public class HttpHelper {
             String charset = null;
             String method = "GET";
             String body = null;
+            // 二进制请求体：规则自己 getOutputStream().write(byte[]) 时（如设备注册的 gzip+加密包），
+            // 必须按原字节发出去，走 buildBody 会被当表单重新 URL-encode，字节全变。
+            byte[] bodyBytes = null;
             boolean formEncoded = false;
 
             if (op != null) {
@@ -272,6 +275,9 @@ public class HttpHelper {
                 if (b instanceof String) {
                     body = (String) b;
                     if (Boolean.TRUE.equals(op.get("bodyFormEncoded"))) formEncoded = true;
+                } else if (b instanceof byte[]) {
+                    bodyBytes = (byte[]) b;
+                    if (!"PUT".equalsIgnoreCase(method) && !"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) method = "POST";
                 } else if (b != null) {
                     if (!"PUT".equalsIgnoreCase(method) && !"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) method = "POST";
                     body = bodyJson(b);
@@ -304,10 +310,19 @@ public class HttpHelper {
                 withHeaders = true;
             }
             if ("POST".equalsIgnoreCase(method) || "PUT".equalsIgnoreCase(method)) {
-                requestBody = formEncoded
-                        ? RequestBody.create(body.getBytes(safeCharset(charset) == null ? StandardCharsets.UTF_8 : safeCharset(charset)),
-                                MediaType.parse("application/x-www-form-urlencoded"))
-                        : buildBody(body, contentType, charset);
+                if (bodyBytes != null) {
+                    MediaType rawType = null;
+                    try {
+                        if (!isEmpty(contentType)) rawType = MediaType.parse(contentType);
+                    } catch (Exception ignored) {
+                    }
+                    requestBody = RequestBody.create(bodyBytes, rawType);
+                } else {
+                    requestBody = formEncoded
+                            ? RequestBody.create(body.getBytes(safeCharset(charset) == null ? StandardCharsets.UTF_8 : safeCharset(charset)),
+                                    MediaType.parse("application/x-www-form-urlencoded"))
+                            : buildBody(body, contentType, charset);
+                }
             }
             builder.method(method == null ? "GET" : method.toUpperCase(), requestBody);
 

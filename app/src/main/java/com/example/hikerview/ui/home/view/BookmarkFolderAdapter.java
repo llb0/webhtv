@@ -130,6 +130,13 @@ public class BookmarkFolderAdapter extends RecyclerView.Adapter<RecyclerView.Vie
         if (raw instanceof Bookmark) {
             name = ((Bookmark) raw).getTitle();
             icon = ((Bookmark) raw).getIcon();
+        } else if (raw instanceof org.mozilla.javascript.Scriptable) {
+            // 规则自己拼的图标列表（{title, icon, url} 这种纯 JS 对象）也要能显示出名字和图标：
+            // 本体那边列表里装的都是 Bookmark，宿主这边必须同时认 JS 对象，否则格子只剩 [object Object]
+            org.mozilla.javascript.Scriptable cell0 = (org.mozilla.javascript.Scriptable) raw;
+            name = scriptText(cell0, "title");
+            if (TextUtils.isEmpty(name)) name = scriptText(cell0, "name");
+            icon = scriptText(cell0, "icon");
         } else if (raw != null) {
             name = String.valueOf(raw);
         }
@@ -145,5 +152,24 @@ public class BookmarkFolderAdapter extends RecyclerView.Adapter<RecyclerView.Vie
 
     private static int dp(Context context, int value) {
         return com.example.hikerview.utils.DisplayUtil.dpToPx(context, value);
+    }
+
+    /** 读 JS 对象上的字符串字段；没有就返回空串（不抛错，绑定过程不能因为一个字段断掉）。 */
+    private static String scriptText(org.mozilla.javascript.Scriptable obj, String key) {
+        try {
+            Object value = org.mozilla.javascript.ScriptableObject.getProperty(obj, key);
+            if (value == org.mozilla.javascript.Scriptable.NOT_FOUND
+                    || value instanceof org.mozilla.javascript.Undefined || value == null) {
+                return "";
+            }
+            if (value instanceof org.mozilla.javascript.Wrapper) {
+                value = ((org.mozilla.javascript.Wrapper) value).unwrap();
+            }
+            return String.valueOf(value);
+        } catch (Throwable e) {
+            com.github.catvod.crawler.SpiderDebug.log("hiker",
+                    "图标列表读 JS 字段失败 key=%s err=%s", key, String.valueOf(e));
+            return "";
+        }
     }
 }

@@ -66,6 +66,17 @@ public class HikerJsPopupView extends BottomPopupView {
         return super.getPopupHeight();
     }
 
+    /**
+     * 告诉 JS 侧的 JavaAdapter 兼容层：桥接结果是「弹层」，请把 JS proxy 交给规则而不是本对象。
+     *
+     * <p>规则拿弹层的返回值当 {@code this} 用（{@code popup.titleView = …}、{@code popup.show()}），
+     * 只有 proxy 能随便加字段；宿主这边只持有 proxy、靠它转回调，两边不会错位。
+     * Adapter / ViewHolder 那几种反过来，必须给真 Java 对象（要交给 setAdapter、要调 setSelectedIndex）。
+     */
+    public boolean bridgeAsJsProxy() {
+        return true;
+    }
+
     /** 供规则里的 {@code this.super$onCreate()}：本体语义就是父类同一时机的实现。 */
     public void superOnCreate() {
         super.onContentReady();
