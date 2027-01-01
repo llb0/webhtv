@@ -213,6 +213,8 @@ public class HikerPageSession {
         try {
             return com.alibaba.fastjson.JSON.toJSONString(item, true);
         } catch (Throwable e) {
+            // 「调试数据」弹层退化成 toString：字段没了，但至少还有内容可看
+            SpiderDebug.log(TAG, "调试数据序列化失败，退化为 toString err=%s", e.toString());
             return String.valueOf(item);
         }
     }
@@ -834,7 +836,10 @@ public class HikerPageSession {
         if (!TextUtils.isEmpty(ua)) {
             try {
                 headers.put("User-Agent", com.fongmi.hiker.constants.UAEnum.getByCode(ua).getContent());
-            } catch (Throwable ignored) {
+            } catch (Throwable e) {
+                // UA 取不到就是「没带 UA 去请求」——很多站点会因此返回残页/空页，
+                // 这类故障以前只表现为「这一页没内容」，必须把 ua 码打出来。
+                SpiderDebug.log(TAG, "规则 UA 取值失败，本次请求不带 UA ua=%s err=%s", ua, e.toString());
             }
         }
         java.util.List<String> blockRules = new java.util.ArrayList<>();
@@ -843,7 +848,10 @@ public class HikerPageSession {
             try {
                 JSONArray blocks = new JSONObject(extra).optJSONArray("blockRules");
                 for (int i = 0; blocks != null && i < blocks.length(); i++) blockRules.add(blocks.optString(i, ""));
-            } catch (Throwable ignored) {
+            } catch (Throwable e) {
+                // 屏蔽规则读不出来 → 页面里的广告/登录墙不会被挡，正文会混进垃圾
+                SpiderDebug.log(TAG, "blockRules 解析失败，本页不做屏蔽 len=%d err=%s",
+                        extra.length(), e.toString());
             }
         }
         if (js.startsWith(".js:")) js = js.substring(4);
@@ -978,6 +986,8 @@ public class HikerPageSession {
             try {
                 return java.net.URLDecoder.decode(value, "UTF-8");
             } catch (Throwable e) {
+                // 参数值不是合法百分号编码：按原串继续，但要知道是哪个参数
+                SpiderDebug.log(TAG, "查询参数解码失败，按原串使用 name=%s err=%s", name, e.toString());
                 return value;
             }
         }

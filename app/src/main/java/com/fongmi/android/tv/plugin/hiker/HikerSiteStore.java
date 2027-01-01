@@ -344,7 +344,10 @@ public final class HikerSiteStore {
         // 最后兜底：整段当成 base64 口令
         try {
             return importJson(new String(Base64.getDecoder().decode(payload), StandardCharsets.UTF_8));
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            // 走到这里说明既不是链接、也不是短码、也不是合法 base64：下面统一抛「无法识别」，
+            // 失败原因要留下来，否则只能看到一句面向用户的提示。
+            SpiderDebug.log(TAG, "口令按 base64 解析失败 len=%d err=%s", payload.length(), e.toString());
         }
         throw new IllegalArgumentException("无法识别的内容，请确认复制的是一段完整的小程序分享口令");
     }
@@ -420,6 +423,8 @@ public final class HikerSiteStore {
             JSONObject json = new JSONObject(payload);
             return isRule(json) ? json : null;
         } catch (Throwable e) {
+            // 口令里的规则 JSON 坏了：导入会报「无法识别」，原因必须留在日志里
+            SpiderDebug.log(TAG, "口令里的规则 JSON 解析失败 len=%d err=%s", payload.length(), e.toString());
             return null;
         }
     }
@@ -464,6 +469,9 @@ public final class HikerSiteStore {
             if (file == null || !file.exists()) return "";
             return new String(java.nio.file.Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
         } catch (Throwable e) {
+            // 约定「读不到就当空文件」，但空内容和读失败在后续逻辑里是不同的（前者跳过、后者应报错）
+            SpiderDebug.log(TAG, "读文件失败，按空内容处理 file=%s err=%s",
+                    file == null ? "" : file.getName(), e.toString());
             return "";
         }
     }
@@ -549,6 +557,9 @@ public final class HikerSiteStore {
         try {
             bytes = java.nio.file.Files.readAllBytes(file.toPath());
         } catch (Throwable e) {
+            // 先走 java.nio，失败再走宿主的 Path.read（老系统/权限受限时只有后者能用）
+            SpiderDebug.log(TAG, "文件直接读取失败，改用 Path.read 兜底 file=%s err=%s",
+                    file.getName(), e.toString());
             bytes = Path.read(file).getBytes(StandardCharsets.UTF_8);
         }
         SpiderDebug.log(TAG, "importFile path=%s size=%d", file.getAbsolutePath(), bytes.length);
@@ -609,7 +620,11 @@ public final class HikerSiteStore {
                             else ids.add(id);
                             continue;
                         }
-                    } catch (Throwable ignored) {
+                    } catch (Throwable e) {
+                        // 这个文件不是规则 JSON：继续试下一个文件。批量导入「少了几个站」时，
+                        // 就看得出是哪几个文件被跳过、为什么跳过。
+                        SpiderDebug.log(TAG, "导入时跳过非规则文件 dataLen=%d err=%s",
+                                data == null ? 0 : data.length, e.toString());
                     }
                 }
                 if (skippedOne) {
@@ -1019,7 +1034,10 @@ public final class HikerSiteStore {
             JSONObject object = null;
             try {
                 object = new JSONObject(item);
-            } catch (Throwable ignored) {
+            } catch (Throwable e) {
+                // 存储里的一条规则 JSON 坏了：这条规则按标题就找不到（表现为「站点丢了」）
+                SpiderDebug.log(TAG, "规则 JSON 解析失败，按标题查找时跳过 len=%d err=%s",
+                        item == null ? 0 : item.length(), e.toString());
             }
             if (object != null && title.equals(object.optString("title"))) return object;
         }

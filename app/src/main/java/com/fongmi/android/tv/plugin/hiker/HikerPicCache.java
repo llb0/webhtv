@@ -268,6 +268,8 @@ public final class HikerPicCache {
             if (!dir.exists() && !dir.mkdirs()) return null;
             return dir;
         } catch (Throwable e) {
+            // 缓存目录拿不到 → 图片缓存整个失效，每张图都要重新解码/下载
+            SpiderDebug.log(TAG, "图片缓存目录不可用 err=%s", e.toString());
             return null;
         }
     }
@@ -291,6 +293,9 @@ public final class HikerPicCache {
             }
             return out.toString();
         } catch (Throwable e) {
+            // 退化成 hashCode 键：不同地址仍可能撞到同一个文件名，命中一次就是错图
+            SpiderDebug.log(TAG, "图片缓存键名生成失败，退化为 hashCode key=%s err=%s",
+                    HikerSpider.briefUrl(key), e.toString());
             return Integer.toHexString(key.hashCode()) + "_" + key.length();
         }
     }

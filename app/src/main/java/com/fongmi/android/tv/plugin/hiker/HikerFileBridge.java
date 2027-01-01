@@ -173,7 +173,11 @@ public final class HikerFileBridge implements HikerHost.FileBridge {
         try {
             int index = Integer.parseInt(value);
             if (index >= 0 && index < book.epubEntries.size()) return index;
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            // chapter 不是序号（是 epub 内的相对路径）属于正常形态，按路径继续找；
+            // 但「是序号却越界」这种情况要留痕，否则表现为「打开章节回到第一页」。
+            SpiderDebug.log(TAG, "chapter 不是序号，按路径解析 chapter=%s 条目数=%d",
+                    HikerSpider.briefUrl(value), book.epubEntries.size());
         }
         int at = book.epubEntries.indexOf(value);
         if (at >= 0) return at;

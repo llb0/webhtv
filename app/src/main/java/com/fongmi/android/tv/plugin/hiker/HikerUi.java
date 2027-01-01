@@ -295,6 +295,9 @@ public final class HikerUi implements HikerHost.UiBridge {
             JsonElement element = JsonParser.parseString(json);
             return element != null && element.isJsonObject() ? element.getAsJsonObject() : null;
         } catch (Throwable e) {
+            // 规则给宿主 UI 的报文坏了（confirm/select 的 JSON）：弹层不出现，用户只感觉「按钮没反应」
+            SpiderDebug.log(TAG, "UI 报文解析失败，按无报文处理 len=%d err=%s",
+                    json.length(), e.toString());
             return null;
         }
     }

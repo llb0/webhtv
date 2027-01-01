@@ -433,6 +433,8 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
         try {
             return head + java.net.URLDecoder.decode(tail, "UTF-8");
         } catch (Throwable e) {
+            // 后缀不是合法编码：按原地址用，这张图/这条请求会取不到
+            SpiderDebug.log(TAG, "地址后缀解码失败，按原地址使用 url=%s err=%s", HikerSpider.briefUrl(url), e.toString());
             return url;
         }
     }
@@ -601,6 +603,8 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
             String host = okhttp3.HttpUrl.parse(url) == null ? "" : okhttp3.HttpUrl.parse(url).host();
             return host == null ? "" : host;
         } catch (Throwable e) {
+            // 取不到域名 → 站级熔断/重试统计都落不到这个站上（失败不会累积，站点坏了也不熔断）
+            SpiderDebug.log(TAG, "取图片域名失败，按空处理 url=%s err=%s", HikerSpider.briefUrl(url), e.toString());
             return "";
         }
     }
@@ -656,6 +660,8 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
             String scheme = TextUtils.isEmpty(uri.getScheme()) ? "https" : uri.getScheme();
             return scheme + "://" + host + "/";
         } catch (Throwable e) {
+            // 没有 Referer 时部分站点的图片会 403：这条日志对「图片全灰」很关键
+            SpiderDebug.log(TAG, "取页面 Referer 失败，按空处理 url=%s err=%s", HikerSpider.briefUrl(url), e.toString());
             return "";
         }
     }

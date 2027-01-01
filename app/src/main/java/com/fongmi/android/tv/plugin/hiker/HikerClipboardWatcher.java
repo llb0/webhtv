@@ -198,6 +198,8 @@ public final class HikerClipboardWatcher {
             CharSequence text = clip.getItemAt(0).coerceToText(context);
             return text == null ? "" : text.toString();
         } catch (Throwable e) {
+            // 剪贴板读不到（权限/前台限制）时「自动识别剪贴板口令」会静默失效
+            SpiderDebug.log(TAG, "读剪贴板失败，按无内容处理 err=%s", e.toString());
             return "";
         }
     }

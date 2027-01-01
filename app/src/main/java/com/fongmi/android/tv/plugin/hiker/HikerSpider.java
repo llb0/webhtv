@@ -1469,8 +1469,10 @@ public class HikerSpider extends Spider {
         }
         try {
             data.put(PENDING_AGE, age);
-        } catch (Throwable ignored) {
-            // 只是日志用的年龄，写不进去不影响详情内容
+        } catch (Throwable e) {
+            // 只是日志用的年龄，写不进去不影响详情内容；但必须留痕：
+            // 否则日志里 age 恒为 0 时，分不清是「没写」还是「写失败」。
+            SpiderDebug.log(TAG, "暂存剧集写入年龄失败 age=%d err=%s", age, e.toString());
         }
         SpiderDebug.log(TAG, "取用暂存剧集 age=%dms", age);
         return data;
@@ -1910,6 +1912,9 @@ public class HikerSpider extends Spider {
         try {
             return Integer.parseInt(m.group());
         } catch (Throwable e) {
+            // 数字串超过 int（站点把 id 混进集名）：当成「没有编号」，不要抛
+            SpiderDebug.log(TAG, "集名取编号失败，按无编号处理 text=%s num=%s",
+                    m.group(), e.toString());
             return -1;
         }
     }
@@ -1922,6 +1927,8 @@ public class HikerSpider extends Spider {
         try {
             return new int[]{Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2))};
         } catch (Throwable e) {
+            // 数字溢出：这不是「1-50」这种区间名，按非区间处理
+            SpiderDebug.log(TAG, "区间名取边界失败，按非区间处理 name=%s err=%s", name, e.toString());
             return null;
         }
     }
@@ -3691,6 +3698,7 @@ public class HikerSpider extends Spider {
         int i = at + 2; // 指向第一个引号
         if (i >= html.length() || html.charAt(i) != '"') return "";
         StringBuilder out = new StringBuilder();
+        int badEscapes = 0;
         for (int j = i + 1; j < html.length(); j++) {
             char c = html.charAt(j);
             if (c == '\\' && j + 1 < html.length()) {
@@ -3704,7 +3712,10 @@ public class HikerSpider extends Spider {
                             try {
                                 out.append((char) Integer.parseInt(html.substring(j + 1, j + 5), 16));
                                 j += 4;
-                            } catch (Throwable ignored) {
+                            } catch (Throwable e) {
+                                // 简介里的「反斜杠 u 加四位十六进制」转义不合法（站点自己写坏/截断）：跳过这 4 个字符继续，
+                                // 但要计数——整段简介一个字都没剩下时，就是这里一路失败的证据。
+                                badEscapes++;
                             }
                         }
                         break;
@@ -3712,6 +3723,9 @@ public class HikerSpider extends Spider {
                 }
             } else if (c == '"') {
                 String text = out.toString().trim();
+                if (badEscapes > 0) {
+                    SpiderDebug.log(TAG, "简介转义还原有 %d 处非法 \\uXXXX，已跳过 len=%d", badEscapes, text.length());
+                }
                 // 正常是整段简介；万一抓到了 JS 片段就别用
                 return text.length() >= 20 && !text.contains("function") ? text : "";
             } else {
@@ -3811,6 +3825,8 @@ public class HikerSpider extends Spider {
         try {
             return java.net.URLDecoder.decode(rest, "UTF-8");
         } catch (Exception e) {
+            // 本地路径解码失败：按原串交给播放器（它自己会再解一次百分号）
+            SpiderDebug.log(TAG, "本地路径解码失败，按原串使用 path=%s err=%s", briefUrl(rest), e.toString());
             return rest;
         }
     }
@@ -3844,6 +3860,7 @@ public class HikerSpider extends Spider {
             return out.length() == 0 ? "-" : out.toString();
         } catch (Throwable e) {
             // 不是对象（数组/裸字符串）：只标形态，不展开内容。
+            SpiderDebug.log(TAG, "extra 不是对象，按形态标记 array/text err=%s", e.toString());
             return extra.trim().startsWith("[") ? "array" : "text";
         }
     }
@@ -3942,6 +3959,8 @@ public class HikerSpider extends Spider {
             try {
                 enc = java.net.URLEncoder.encode(key == null ? "" : key, "UTF-8").replace("+", "%20");
             } catch (Throwable e) {
+                // 关键词编码失败：按原串拼进 URL，含空格/中文时这一次搜索必然搜不到
+                SpiderDebug.log(TAG, "搜索关键词编码失败，按原串拼接 key=%s err=%s", briefUrl(key), e.toString());
                 enc = key == null ? "" : key;
             }
         } else {
@@ -4969,8 +4988,11 @@ public class HikerSpider extends Spider {
                 try {
                     u = new java.net.URL(new java.net.URL(page), u).toString();
                     hasScheme = true;
-                } catch (Throwable ignore) {
-                    // 补不成绝对地址就原样交出去：宿主会按「取不到」处理，不能瞎拼一个假地址
+                } catch (Throwable e) {
+                    // 补不成绝对地址就原样交出去：宿主会按「取不到」处理，不能瞎拼一个假地址。
+                    // 这条日志说明「地址没补全」，图片/正文取不到时先看这里。
+                    SpiderDebug.log(TAG, "相对地址补全失败，按原地址交出去 base=%s rel=%s err=%s",
+                            briefUrl(page), briefUrl(u), e.toString());
                 }
             }
         }
@@ -5083,7 +5105,10 @@ public class HikerSpider extends Spider {
             String value = pair.substring(eq + 1).trim();
             try {
                 value = java.net.URLDecoder.decode(value, "UTF-8");
-            } catch (Throwable ignored) {
+            } catch (Throwable e) {
+                // 解不开就按原样用（下面按原串取流），但要看得出「这条地址没解码成功」
+                SpiderDebug.log(TAG, "播放参数 URL 解码失败，按原样使用 key=%s value=%s err=%s",
+                        key, briefUrl(value), e.toString());
             }
             String lower = value.toLowerCase();
             if ((lower.startsWith("http://") || lower.startsWith("https://"))
@@ -5189,6 +5214,8 @@ public class HikerSpider extends Spider {
             JSONObject cached = HikerSiteStore.homeCache(siteId);
             return cached == null ? null : cached.optJSONObject("filters");
         } catch (Throwable e) {
+            // 首页缓存里的筛选组读不出来 → 首页那排筛选条会消失（回到首页时尤其明显）
+            SpiderDebug.log(TAG, "首页缓存的筛选组读取失败 id=%s err=%s", siteId, e.toString());
             return null;
         }
     }
@@ -5719,7 +5746,11 @@ public class HikerSpider extends Spider {
             // （{"textSize":14.0,"cls":"jj_list"}），整行就被判成「没有组名」→ 筛选组恒为 0。
             // 规则往 extra 里塞自定义字段（cls 之类）是常态，唯一能用来区分选中态的是 backgroundColor。
             return !ex.has("backgroundColor");
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            // 落到这里的 extra 会被当成「没有组名」→ 这一行不再当筛选组名，整排分类就少了。
+            // 规则往 extra 里写坏 JSON 是常见事，必须留下是哪个 extra。
+            SpiderDebug.log(TAG, "组名判定 extra 解析失败，按「非组名」处理 len=%d err=%s",
+                    extra == null ? 0 : extra.length(), e.toString());
             return false;
         }
     }
@@ -5745,7 +5776,10 @@ public class HikerSpider extends Spider {
                 return;
             }
             values.put(value);
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            // 去重没做成：这一项会重复出现（多出一张同名筛选/线路），要能看出是哪一项
+            SpiderDebug.log(TAG, "筛选项写入失败（会多出重复项）name=%s err=%s",
+                    value == null ? "" : value.optString("n"), e.toString());
         }
     }
 
@@ -8251,7 +8285,10 @@ public class HikerSpider extends Spider {
             int platforms = 0;
             try {
                 platforms = chipLayerValues(merged, pickClassRow(merged), true).length();
-            } catch (Throwable ignored) {
+            } catch (Throwable e) {
+                // 算不出平台数就退回原页拷贝（见下面 return 的条件），切换层会看不到子平台
+                SpiderDebug.log(TAG, "站点层展开 平台数计算失败，按 0 处理 name=%s err=%s",
+                        chipName(switcher.getTitle()), e.toString());
             }
             SpiderDebug.log(TAG, "站点层展开 name=%s 原页条目=%d 摊开后条目=%d 平台数=%d",
                     chipName(switcher.getTitle()), original.size(), expanded.size(), platforms);
@@ -8460,6 +8497,8 @@ public class HikerSpider extends Spider {
             }
             return obj;
         } catch (Throwable e) {
+            // 这个对象本来就不合格（有嵌套值），不算故障；但「解析不了」和「不合规」要区分开
+            SpiderDebug.log(TAG, "标量对象判定时解析失败，按不合格处理 err=%s", e.toString());
             return null;
         }
     }
@@ -8706,6 +8745,9 @@ public class HikerSpider extends Spider {
         try {
             return Integer.parseInt(tid);
         } catch (Throwable e) {
+            // 分类 tid 不是序号（规则自己的分类 id）：按第 0 个分类处理，
+            // 但「点分类点回第一个」通常就是这里，必须留痕。
+            SpiderDebug.log(TAG, "分类 tid 不是序号，按第 0 个分类处理 tid=%s", briefUrl(tid));
             return 0;
         }
     }
@@ -8714,6 +8756,8 @@ public class HikerSpider extends Spider {
         try {
             return Math.max(1, Integer.parseInt(pg));
         } catch (Throwable e) {
+            // 页码不是数字：按第 1 页处理（结果是「一直翻第一页」，日志里必须能看出来）
+            SpiderDebug.log(TAG, "页码不是数字，按第 1 页处理 pg=%s", briefUrl(pg));
             return 1;
         }
     }
@@ -8917,6 +8961,8 @@ public class HikerSpider extends Spider {
             if (TextUtils.isEmpty(host)) return "";
             return host.startsWith("www.") ? host.substring(4) : host;
         } catch (Throwable e) {
+            // 域名取不到：站点名兜底/Referer 都会跟着空
+            SpiderDebug.log(TAG, "取地址域名失败，按空处理 url=%s err=%s", briefUrl(url), e.toString());
             return "";
         }
     }
@@ -9386,6 +9432,9 @@ public class HikerSpider extends Spider {
         try {
             card = new JSONObject(action);
         } catch (Throwable e) {
+            // 动作卡 JSON 坏了：这张卡点了没反应（调用方按「不是动作卡」继续走普通条目）
+            SpiderDebug.log(TAG, "动作卡解析失败，按普通条目处理 len=%d err=%s",
+                    action.length(), e.toString());
             return null;
         }
         String type = card.optString("type");
@@ -10257,6 +10306,8 @@ public class HikerSpider extends Spider {
         try {
             return rule.clone();
         } catch (Throwable e) {
+            // 克隆失败就退回共享实例：脚本改写 MY_RULE 会污染站点规则（点 chip 后整站规则被换掉）
+            SpiderDebug.log(TAG, "规则副本创建失败，退回共享实例（点 chip 可能污染站点规则）err=%s", e.toString());
             return rule;
         }
     }
@@ -10499,6 +10550,8 @@ public class HikerSpider extends Spider {
             String single = json.optString("url");
             return TextUtils.isEmpty(single) ? url : single;
         } catch (Throwable e) {
+            // 不是 urls 结构就按原地址用；解析失败这一条起播会走嗅探，日志要能看出来
+            SpiderDebug.log(TAG, "剧集地址结构解析失败，按原地址使用 url=%s err=%s", briefUrl(url), e.toString());
             return url;
         }
     }
@@ -10523,7 +10576,11 @@ public class HikerSpider extends Spider {
             if (!TextUtils.isEmpty(layerParams)) json.put("p", layerParams);
             json.put("x", clickUrl == null ? "" : clickUrl);
             if (!TextUtils.isEmpty(pic)) json.put("pic", pic);
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            // 编码失败 = 这张卡片的 payload 只剩空 base64，点开必然「无法识别」：
+            // 这类故障只能靠日志反推，不能静默吞掉。
+            SpiderDebug.log(TAG, "可展开栏目条目编码失败（点开会无法识别）name=%s err=%s",
+                    name, e.toString());
         }
         String b64 = android.util.Base64.encodeToString(json.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8),
                 android.util.Base64.NO_WRAP | android.util.Base64.URL_SAFE | android.util.Base64.NO_PADDING);
@@ -10569,7 +10626,10 @@ public class HikerSpider extends Spider {
             if (!TextUtils.isEmpty(colType)) json.put("c", colType);
             if (!TextUtils.isEmpty(pic)) json.put("pic", pic);
             if (!TextUtils.isEmpty(groupKey)) json.put("g", groupKey);
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            // 同上：编码失败时条目 payload 只剩空 base64，点开就是「这条地址无法识别」。
+            SpiderDebug.log(TAG, "条目编码失败（点开会无法识别）prefix=%s name=%s err=%s",
+                    prefix, name, e.toString());
         }
         String b64 = android.util.Base64.encodeToString(json.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8),
                 android.util.Base64.NO_WRAP | android.util.Base64.URL_SAFE | android.util.Base64.NO_PADDING);
@@ -10594,6 +10654,9 @@ public class HikerSpider extends Spider {
                     java.nio.charset.StandardCharsets.UTF_8);
             return new JSONObject(text);
         } catch (Throwable e) {
+            // 解码失败 = 这不是本插件编码的条目（或 payload 被截断）：调用方会按「非 hiker 条目」处理
+            SpiderDebug.log(TAG, "条目 payload 解码失败 len=%d err=%s",
+                    id == null ? 0 : id.length(), e.toString());
             return null;
         }
     }

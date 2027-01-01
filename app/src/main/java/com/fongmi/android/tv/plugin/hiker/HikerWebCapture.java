@@ -134,7 +134,10 @@ final class HikerWebCapture {
                     String item = pickUrl(array.optString(i, ""));
                     if (!TextUtils.isEmpty(item)) return item;
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable e) {
+                // 不是数组就有可能是别的形态，下面继续按普通串挑；但要看得出「这里没挑到」
+                SpiderDebug.log(TAG, "抓取候选不是 JSON 数组，按普通串挑 len=%d err=%s",
+                        text.length(), e.toString());
             }
             return "";
         }
@@ -333,6 +336,9 @@ final class HikerWebCapture {
                 try {
                     return new org.json.JSONArray("[" + value + "]").getString(0);
                 } catch (Throwable e) {
+                    // 去引号失败：地址会带着引号去请求，必然取不到
+                    SpiderDebug.log(TAG, "抓取值去引号失败，按截断串使用 value=%s err=%s",
+                            HikerSpider.briefUrl(value), e.toString());
                     return value.substring(1, value.length() - 1);
                 }
             }
