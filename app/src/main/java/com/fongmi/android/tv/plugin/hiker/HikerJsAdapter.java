@@ -25,38 +25,28 @@ public class HikerJsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
 
     private final Scriptable proxy;
 
-    /**
-     * 缓存条目数。
-     *
-     * <p>{@code getItemCount} 会被 RecyclerView 在布局阶段反复问（滚动时每帧多次），每次都穿进 Rhino
-     * 代价太大，也把 UI 线程频繁带进 JS 上下文。数量本身只在规则改数据后变，所以缓存到
-     * {@code notifyDataSetChanged} 为止——规则改完列表都会调它。
-     */
-    private int cachedCount = -1;
-
     public HikerJsAdapter(Scriptable proxy) {
         this.proxy = proxy;
     }
 
+    /**
+     * 每个条数都当场问规则。
+     *
+     * <p>这里**不能**缓存：{@code RecyclerView.Adapter.notifyDataSetChanged()} 是 final 方法，
+     * 宿主拦不到规则改完数据后那一次通知（编译期直接报 "cannot override … overridden method is final"），
+     * 缓存就永远等不到失效时机，规则换了数据条目数会一直停在旧值。
+     * {@code getItemCount} 只在布局/预取阶段被问，一帧一次量级，进一次 Rhino 完全可接受。
+     */
     @Override
     public int getItemCount() {
-        if (cachedCount >= 0) return cachedCount;
         Object value = call("getItemCount", new Object[0]);
         if (!(value instanceof Number)) {
             // 规则没给数量时按空列表处理，不能让 RecyclerView 拿到脏值
             SpiderDebug.log(TAG, "规则适配器 getItemCount 返回非法值 value=%s", String.valueOf(value));
-            cachedCount = 0;
             return 0;
         }
-        cachedCount = ((Number) value).intValue();
-        return cachedCount > 0 ? cachedCount : 0;
-    }
-
-    @Override
-    public void notifyDataSetChanged() {
-        // 规则改完数据一定走这里：清掉缓存，下次问再回 JS 取
-        cachedCount = -1;
-        super.notifyDataSetChanged();
+        int count = ((Number) value).intValue();
+        return count > 0 ? count : 0;
     }
 
     @Override
