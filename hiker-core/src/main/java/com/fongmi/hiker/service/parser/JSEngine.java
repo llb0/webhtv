@@ -420,6 +420,15 @@ public class JSEngine {
         callbackMap.put(callbackKey, callBack);
         resCodeMap.put(callbackKey, input);
         rememberRule(articleListRule);
+        // 规则自己把「这一页属于哪个站点规则」base64 编在 params.RULE 里传下来（阅动漫就是这么做的）。
+        // 子站页表（hs 这些页）只在那一份里，宿主必须先把它记成取页的一层，否则本次求值里
+        // request('hiker://page/hs') 只能看到母版那 22 页——就是「分类无数据」的来源。
+        rememberParamsRule(articleListRule);
+        HikerLog.d("parsePage 下发 rule=%s type=%s 母版页数=%d 参数=%s url=%s",
+                articleListRule == null ? "" : articleListRule.getTitle(), type,
+                pageCountOf(articleListRule == null ? null : articleListRule.getPages()),
+                paramsKeysOf(articleListRule == null ? null : articleListRule.getParams()),
+                articleListRule == null ? "" : articleListRule.getUrl());
         try {
             runScript("\n" + getMyRule(articleListRule)
                     + generateInjectMap(injectMap)
@@ -698,6 +707,30 @@ public class JSEngine {
 
     /** 规则对象「属性名 → setter」，一条规则只反射一次（每次求值都反射 40 个方法太贵）。 */
     private static final java.util.Map<String, Method> RULE_SETTERS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * 规则标题 → 脚本给这条规则换上的页表（{@code MY_RULE.pages} 的最终 JSON 文本）。
+     *
+     * <p>为什么需要这张表：多站点母版规则（阅动漫就是）把「当前子站」的页表写在
+     * {@code MY_RULE.pages} 上，随后在同一页的后续求值里 {@code request('hiker://page/hs')}
+     * ——{@code hs} 是<b>子站</b>的页，母版那份页表里根本没有。宿主每次求值都重新
+     * {@code JSON.parse(my_rule)} 一份副本（与本体一致），脚本改的 pages 出不了那次求值；
+     * 而母版规则靠 {@code MY_RULE.find_rule = RULE.find_rule} 的回写把「下一次跑哪个脚本」传出来，
+     * 页表这条链上少了同样的一环，于是子站页永远取不到（日志实证：取页时现有=22 项母版页表，缺 hs）。
+     *
+     * <p>为什么不直接写回 {@code ArticleListRule.pages}：那份页表会被 {@code rememberRule}
+     * 当作「规则原始页表」留档，也是宿主内置页（loader/dataLoad/funcTools）唯一的来源；
+     * 一旦被子站页表覆盖，规则连加载远程段的入口都没了。所以子站页表单独走这一层，
+     * 取页时按「本页活对象 → 本表 → 首次快照」的顺序看，两层互不污染。
+     */
+    private static final java.util.Map<String, String> PAGE_TABLE_BY_RULE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 页表覆盖表只在有上限的窗口里留着：规则换站/进站会重设，残留的旧表不该无限长。 */
+    static void forgetPageTable(String ruleTitle) {
+        if (StringUtil.isEmpty(ruleTitle)) return;
+        PAGE_TABLE_BY_RULE.remove(ruleTitle);
+    }
     private static volatile boolean RULE_SETTERS_READY;
 
     private static void ensureRuleSetters() {
@@ -761,6 +794,9 @@ public class JSEngine {
                 String oldText = old == null ? null : JSON.toJSONString(old);
                 if (nowText.equals(oldText)) continue;
                 if (isStructureField(key)) {
+                    // 页表不写回规则对象（理由见 PAGE_TABLE_BY_RULE），但要记下来：
+                    // 母版规则换子站就是在这一层把页表交出来，下一次求值要靠它取子站页。
+                    rememberPageTable(rule.getTitle(), key, value);
                     skippedKeys = skippedKeys + key + " ";
                     continue;
                 }
@@ -772,6 +808,7 @@ public class JSEngine {
             for (String key : seed.keySet()) {
                 if (now.containsKey(key)) continue;
                 if (isStructureField(key)) {
+                    if ("pages".equals(key)) forgetPageTable(rule.getTitle());
                     skippedKeys = skippedKeys + "-" + key + " ";
                     continue;
                 }
@@ -814,6 +851,144 @@ public class JSEngine {
      */
     private static boolean isStructureField(String key) {
         return "pages".equals(key) || "pageList".equals(key);
+    }
+
+    /**
+     * 记下脚本给这条规则换上的页表（{@code MY_RULE.pages} / {@code pageList} 的最终值）。
+     *
+     * <p>{@code pages} 与 {@code pageList} 是同一份页表的两种形态：母版规则两种写法都有
+     * （{@code MY_RULE.pages = '[...]'} 与 {@code MY_RULE.pageList = JSON.parse(...)}），
+     * 谁最后写就算谁。存的是 JSON 数组文本；拿不到就退化成字符串原样。
+     */
+    private static void rememberPageTable(String ruleTitle, String key, Object value) {
+        if (StringUtil.isEmpty(ruleTitle) || value == null) return;
+        String text;
+        if (value instanceof CharSequence) {
+            text = value.toString().trim();
+        } else {
+            text = JSON.toJSONString(value);
+        }
+        if (StringUtil.isEmpty(text)) return;
+        JSONArray pages = parsePageTable(text);
+        if (pages == null || pages.isEmpty()) return;
+        if (PAGE_TABLE_BY_RULE.size() > 64) PAGE_TABLE_BY_RULE.clear();
+        PAGE_TABLE_BY_RULE.put(ruleTitle, JSON.toJSONString(pages));
+        HikerLog.d("页表记下脚本换上的那份 rule=%s 字段=%s 页数=%d 页=%s", ruleTitle, key,
+                pages.size(), pagePathsOf(pages));
+    }
+
+    /**
+     * 把 params 里那条 {@code RULE}（规则自己 base64 编的「本页所属站点规则」）的页表也记下来。
+     *
+     * <p>这是多站点母版规则的通行做法：母版只留 loader/dataLoad/ClassTab 这些入口页，子站的页
+     * （阅动漫的 hs、erji…）跟着「当前站点规则」一起传下来。宿主在 {@code request('hiker://page/…')}
+     * 时把这份页表当作一层（见 {@link #pageTablesOf}），等价于本体里用 {@code ?rule=规则名}
+     * 指定「按那条规则的 pages 取页」。
+     *
+     * <p>只在真的带 pages 时才记：那条规则没带（宿主老版本里被脚本 delete 掉的情形）就什么都不做，
+     * 不会把脚本自己换上的页表覆盖成空。
+     */
+    private static void rememberParamsRule(ArticleListRule rule) {
+        if (rule == null) return;
+        String params = rule.getParams();
+        if (StringUtil.isEmpty(params)) return;
+        try {
+            JSONObject object = JSON.parseObject(params);
+            String encoded = object == null ? null : object.getString("RULE");
+            if (StringUtil.isEmpty(encoded)) return;
+            JSONObject inner = parseBase64Rule(encoded);
+            if (inner == null) return;
+            String title = inner.getString("title");
+            JSONArray pages = parsePageTable(inner.getString("pages"));
+            if (StringUtil.isEmpty(title) || pages == null || pages.isEmpty()) {
+                HikerLog.d("参数里的站点规则没有页表 rule=%s 站点=%s", rule.getTitle(), title);
+                return;
+            }
+            String table = JSON.toJSONString(pages);
+            if (PAGE_TABLE_BY_RULE.size() > 64) PAGE_TABLE_BY_RULE.clear();
+            PAGE_TABLE_BY_RULE.put(title, table);
+            // 取页时手里那份规则的对象是母版（title=阅动漫），页表却是子站的：
+            // 两个名字都要能查到同一份表，否则写进去的这份永远取不到。
+            if (!title.equals(rule.getTitle())) PAGE_TABLE_BY_RULE.put(rule.getTitle(), table);
+            HikerLog.d("页表记下参数里的站点规则 rule=%s 站点=%s 页数=%d 页=%s", rule.getTitle(), title,
+                    pages.size(), pagePathsOf(pages));
+        } catch (Throwable e) {
+            HikerLog.w("页表解析参数里的站点规则失败 rule=%s err=%s", rule.getTitle(), e.toString());
+        }
+    }
+
+    /** 规则常把一条规则 base64 编码后塞进参数：解开并解析成 JSON，解不出返回 null。 */
+    private static JSONObject parseBase64Rule(String encoded) {
+        if (StringUtil.isEmpty(encoded)) return null;
+        try {
+            byte[] raw = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT);
+            return JSON.parseObject(new String(raw, "UTF-8"));
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    /** params 里有哪些键（值可能很长，只打键名；{@code RULE} 顺带打出解码后的站点名）。 */
+    private static String paramsKeysOf(String params) {
+        if (StringUtil.isEmpty(params)) return "-";
+        try {
+            JSONObject object = JSON.parseObject(params);
+            if (object == null) return "?";
+            StringBuilder sb = new StringBuilder();
+            for (String key : object.keySet()) {
+                if (sb.length() > 0) sb.append(',');
+                sb.append(key);
+                if ("RULE".equals(key)) {
+                    JSONObject inner = parseBase64Rule(object.getString(key));
+                    String title = inner == null ? null : inner.getString("title");
+                    sb.append('(').append(StringUtil.isEmpty(title) ? "?" : title).append(')');
+                }
+            }
+            return sb.toString();
+        } catch (Throwable e) {
+            return "?";
+        }
+    }
+
+    /** 页表里有几页（解析不出来就是 -1）：只看规模，不关心内容。 */
+    private static int pageCountOf(String pages) {
+        JSONArray array = parsePageTable(pages);
+        return array == null ? -1 : array.size();
+    }
+
+    /** 页表文本（JSON 数组，规则常把它存成字符串）解析成数组：两种形态都认，认不出给 null。 */
+    private static JSONArray parsePageTable(String text) {
+        if (StringUtil.isEmpty(text)) return null;
+        String s = text.trim();
+        if (s.isEmpty()) return null;
+        try {
+            if (s.startsWith("[")) return JSON.parseArray(s);
+            JSONObject object = JSON.parseObject(s);
+            return object == null ? null : object.getJSONArray("pages");
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    /** 取页要看的页表，按优先级排好：本页活对象 → 脚本换上的那份 → 规则首次快照。 */
+    private java.util.List<JSONArray> pageTablesOf(Object rule, String ruleTitle) {
+        java.util.List<JSONArray> tables = new java.util.ArrayList<>(3);
+        JSONObject object = ruleObjectOf(rule);
+        if (object != null) {
+            JSONArray own = parsePageTable(object.getString("pages"));
+            if (own == null) own = object.getJSONArray("pages");
+            if (own != null && !own.isEmpty()) tables.add(own);
+            if (StringUtil.isEmpty(ruleTitle)) ruleTitle = object.getString("title");
+        }
+        if (StringUtil.isNotEmpty(ruleTitle)) {
+            JSONArray overridden = parsePageTable(PAGE_TABLE_BY_RULE.get(ruleTitle));
+            if (overridden != null && !overridden.isEmpty()) tables.add(overridden);
+            JSONObject snapshot = ruleObjectOf(ruleJsonMap.get(ruleTitle));
+            JSONArray snapPages = snapshot == null ? null : parsePageTable(snapshot.getString("pages"));
+            if (snapPages == null && snapshot != null) snapPages = snapshot.getJSONArray("pages");
+            if (snapPages != null && !snapPages.isEmpty()) tables.add(snapPages);
+        }
+        return tables;
     }
 
     /** 单个字段写回：只认宿主规则上真实存在的 setter，认不出的字段留在脚本那份对象里不管。 */
@@ -2204,7 +2379,38 @@ public class JSEngine {
     /** 记住当前规则的 pages 表，供 require('hiker://page/xx') 使用。 */
     private void rememberRule(ArticleListRule rule) {
         if (rule == null || StringUtil.isEmpty(rule.getTitle()) || StringUtil.isEmpty(rule.getPages())) return;
-        ruleJsonMap.put(rule.getTitle(), JSON.toJSONString(rule));
+        String title = rule.getTitle();
+        String exist = ruleJsonMap.get(title);
+        // 已留档的规则不跟着「页表被裁小」刷新：多站点母版规则每层求值都会把 pages 换成当前子站
+        // 那几页（阅动漫把 22 页换成 hs/erji/dtfl），跟着刷新就等于把 loader/dataLoad/funcTools
+        // 这些宿主内置页从留档里删掉，此后规则自己加载远程段、列接口的入口全没了。
+        // 反过来「页表变大」（规则升级加了页）要更新，否则新页永远取不到。
+        if (StringUtil.isNotEmpty(exist) && isPageSubsetOf(rule.getPages(), exist)) return;
+        ruleJsonMap.put(title, JSON.toJSONString(rule));
+    }
+
+    /** {@code current} 的每一页都在 {@code savedJson} 里（母版换子站页表时成立）：成立就别动留档。 */
+    private static boolean isPageSubsetOf(String current, String savedJson) {
+        try {
+            JSONArray now = parsePageTable(current);
+            JSONObject saved = JSON.parseObject(savedJson);
+            JSONArray was = saved == null ? null : parsePageTable(saved.getString("pages"));
+            if (now == null || was == null || now.isEmpty()) return false;
+            java.util.Set<String> known = new java.util.HashSet<>();
+            for (int i = 0; i < was.size(); i++) {
+                JSONObject page = was.getJSONObject(i);
+                if (page != null && page.getString("path") != null) known.add(page.getString("path"));
+            }
+            for (int i = 0; i < now.size(); i++) {
+                JSONObject page = now.getJSONObject(i);
+                if (page == null) continue;
+                String pagePath = page.getString("path");
+                if (pagePath == null || !known.contains(pagePath)) return false;
+            }
+            return true;
+        } catch (Throwable e) {
+            return false;
+        }
     }
 
     /**
@@ -2534,52 +2740,54 @@ public class JSEngine {
         }
         index = path.indexOf(';');
         if (index >= 0) path = path.substring(0, index);
+        // 与 pageRuleJson 同一套「多层页表」：脚本换上的子站页表 → 规则首次快照里的母版页表。
+        // 母版规则里 loader/dataLoad 这类内置页只在前者缺席时才用后者，两层互不改写。
+        java.util.List<JSONArray> tables = new java.util.ArrayList<>(2);
+        JSONArray overridden = parsePageTable(PAGE_TABLE_BY_RULE.get(ruleTitle));
+        if (overridden != null && !overridden.isEmpty()) tables.add(overridden);
         String json = StringUtil.isEmpty(ruleTitle) ? null : ruleJsonMap.get(ruleTitle);
-        if (StringUtil.isEmpty(json)) throw new Exception("找不到小程序「" + ruleTitle + "」，无法 require：" + url);
-        com.alibaba.fastjson.JSONObject rule = JSON.parseObject(json);
-        com.alibaba.fastjson.JSONArray pages = rule.getJSONArray("pages");
-        if (pages == null) throw new Exception("「" + ruleTitle + "」没有 pages 表，无法 require：" + url);
-        for (int i = 0; i < pages.size(); i++) {
-            com.alibaba.fastjson.JSONObject page = pages.getJSONObject(i);
-            if (page == null) continue;
-            if (path.equals(page.getString("path"))) {
-                HikerLog.d("require page hit rule=%s path=%s", ruleTitle, path);
-                return page.getString("rule");
-            }
+        if (StringUtil.isNotEmpty(json)) {
+            com.alibaba.fastjson.JSONObject rule = JSON.parseObject(json);
+            com.alibaba.fastjson.JSONArray pages = rule == null ? null : rule.getJSONArray("pages");
+            if (pages != null && !pages.isEmpty()) tables.add(pages);
         }
-        // 找不到时把这份规则实际有哪些 page 打出来：脚本 catch 掉异常后界面上只表现为
+        if (tables.isEmpty()) {
+            throw new Exception("找不到小程序「" + ruleTitle + "」，无法 require：" + url);
+        }
+        String body = pageBodyIn(tables, path);
+        if (body != null) {
+            HikerLog.d("require page hit rule=%s path=%s", ruleTitle, path);
+            return body;
+        }
+        // 找不到时把每一层实际有哪些 page 打出来：脚本 catch 掉异常后界面上只表现为
         // 「点了分类内容不变」，日志里没有这份清单就只能靠猜是规则没这页还是我们没匹配到。
-        try {
-            StringBuilder paths = new StringBuilder();
+        HikerLog.w("require 页面未命中 rule=%s path=%s 各层页表=%s", ruleTitle, path, pagePathListOf(tables));
+        throw new Exception("「" + ruleTitle + "」里没有 page「" + path + "」，各层页表：" + pagePathListOf(tables));
+    }
+
+    /** 在多层页表里按 path 取页面规则体：先精确、再忽略大小写/name。找不到返回 null。 */
+    private static String pageBodyIn(java.util.List<JSONArray> tables, String path) {
+        if (tables == null || StringUtil.isEmpty(path)) return null;
+        for (JSONArray pages : tables) {
             for (int i = 0; i < pages.size(); i++) {
-                com.alibaba.fastjson.JSONObject page = pages.getJSONObject(i);
+                JSONObject page = pages.getJSONObject(i);
                 if (page == null) continue;
-                if (paths.length() > 0) paths.append(',');
-                paths.append(page.getString("path"));
-            }
-            HikerLog.w("require 页面未命中 rule=%s path=%s 现有=%s", ruleTitle, path, paths);
-        } catch (Throwable ignored) {
-        }
-        // 再按 name / 忽略大小写找一遍：同一份规则里 path 与 name 常写成不同大小写
-        // （页面在列表里叫 Config，path 写成 config），按 path 精确匹配会漏，
-        // 漏了脚本就只拿到 undefined 并走它自己的默认分支，表现为「点了分类内容不变」。
-        for (int i = 0; i < pages.size(); i++) {
-            com.alibaba.fastjson.JSONObject page = pages.getJSONObject(i);
-            if (page == null) continue;
-            String pagePath = page.getString("path");
-            String pageName = page.getString("name");
-            if (path.equalsIgnoreCase(pagePath) || path.equalsIgnoreCase(pageName)) {
-                HikerLog.d("require page hit(忽略大小写/name) rule=%s path=%s name=%s", ruleTitle, pagePath, pageName);
-                return page.getString("rule");
+                if (path.equals(page.getString("path"))) return page.getString("rule");
             }
         }
-        StringBuilder exist = new StringBuilder();
-        for (int i = 0; i < pages.size() && exist.length() < 400; i++) {
-            com.alibaba.fastjson.JSONObject page = pages.getJSONObject(i);
-            if (page == null) continue;
-            exist.append(exist.length() == 0 ? "" : ",").append(page.getString("path"));
+        for (JSONArray pages : tables) {
+            for (int i = 0; i < pages.size(); i++) {
+                JSONObject page = pages.getJSONObject(i);
+                if (page == null) continue;
+                String pagePath = page.getString("path");
+                String pageName = page.getString("name");
+                if (path.equalsIgnoreCase(pagePath) || path.equalsIgnoreCase(pageName)) {
+                    HikerLog.d("require page hit(忽略大小写/name) path=%s name=%s", pagePath, pageName);
+                    return page.getString("rule");
+                }
+            }
         }
-        throw new Exception("「" + ruleTitle + "」里没有 page「" + path + "」，现有：" + exist);
+        return null;
     }
 
     /** 从当前规则的 pages 表按 path 取页面规则，拼成 hiker 的 ArticleListPageRule JSON。 */
@@ -2589,57 +2797,100 @@ public class JSEngine {
             if (index >= 0) path = path.substring(0, index);
             index = path.indexOf(';');
             if (index >= 0) path = path.substring(0, index);
-            JSONObject object;
-            if (rule instanceof JSONObject) {
-                object = (JSONObject) rule;
-            } else if (rule instanceof ArticleListRule) {
-                object = JSON.parseObject(JSON.toJSONString(rule));
-            } else if (rule instanceof String) {
-                object = JSON.parseObject((String) rule);
-            } else if (rule instanceof Map) {
-                object = new JSONObject((Map) rule);
-            } else if (rule instanceof JSONArray && !((JSONArray) rule).isEmpty()) {
-                object = JSON.parseObject(JSON.toJSONString(((JSONArray) rule).get(0)));
-            } else {
+            JSONObject object = ruleObjectOf(rule);
+            if (object == null) {
                 HikerLog.w("hiker://page 取不到所属规则，url path=%s", path);
                 return "";
             }
-            JSONArray pages = object.getJSONArray("pages");
-            if (pages == null) {
-                HikerLog.w("规则没有 pages 表，无法取页面 path=%s", path);
+            String title = object.getString("title");
+            // 顺序：本页活对象的页表 → 脚本换上的那份（PAGE_TABLE_BY_RULE）→ 规则首次快照。
+            // 母版规则（阅动漫）换子站后，hs 这类子站页只在第二层；loader/dataLoad 这些内置页
+            // 只在第三层 —— 任何一层单用都会「找不到页面」，必须按序叠着看。
+            java.util.List<JSONArray> tables = pageTablesOf(object, title);
+            for (JSONArray pages : tables) {
+                String hit = pageJsonIn(pages, path);
+                if (hit != null) return hit;
+            }
+            if (tables.isEmpty()) {
+                HikerLog.w("规则没有 pages 表，无法取页面 path=%s 所属=%s", path, identityOf(rule));
                 return "";
             }
-            for (int i = 0; i < pages.size(); i++) {
-                JSONObject page = pages.getJSONObject(i);
-                if (page == null) continue;
-                if (path.equals(page.getString("path"))) {
-                    JSONObject result = new JSONObject();
-                    result.put("rule", page.getString("rule"));
-                    result.put("name", page.getString("name"));
-                    result.put("path", page.getString("path"));
-                    result.put("col_type", page.getString("col_type"));
-                    result.put("preRule", page.getString("preRule"));
-                    HikerLog.d("hiker://page 命中 path=%s len=%d", path, page.getString("rule") == null ? 0 : page.getString("rule").length());
-                    return result.toJSONString();
-                }
-            }
-            // 这条以前只打 path，看不出「到底是哪份页表里没有这一页」：规则写的是
-            // request('hiker://page/hs')（不带 ?rule=），取页用的是本次求值手里的那份规则对象。
-            // 页表若是页面模块（ClassTab/dataLoad 这些内置页）自己那份，就只有内置页、没有站点的 hs，
-            // 规则随后 JSON.parse('') 抛 Empty JSON string，界面表现成「分类无数据」。
-            // 把页表清单和这张页表属于谁一起打出来，才能区分「页表被换过」和「根本没这份页表」。
-            HikerLog.w("规则里没有 page：path=%s 现有=%s 所属=%s", path, pagePathsOf(pages), identityOf(rule));
+            HikerLog.w("规则里没有 page：path=%s 各层页表=%s 所属=%s", path, pagePathListOf(tables), identityOf(rule));
         } catch (Throwable e) {
             HikerLog.e(e, "hiker://page 解析失败 path=%s", path);
         }
         return "";
     }
 
-    /** 页表里的 path 清单（截断到 400 字）：配合「规则里没有 page」判断页表范围。 */
+    /** 把「页表来源」统一成 JSON 对象：脚本传进来的可能是对象、规则实例、JSON 文本或数组。 */
+    @SuppressWarnings("unchecked")
+    private static JSONObject ruleObjectOf(Object rule) {
+        if (rule == null) return null;
+        try {
+            if (rule instanceof JSONObject) return (JSONObject) rule;
+            if (rule instanceof ArticleListRule) return JSON.parseObject(JSON.toJSONString(rule));
+            if (rule instanceof Map) return new JSONObject((Map<String, Object>) rule);
+            if (rule instanceof CharSequence) {
+                String text = rule.toString();
+                if (StringUtil.isEmpty(text)) return null;
+                return JSON.parseObject(text);
+            }
+            if (rule instanceof JSONArray) {
+                JSONArray array = (JSONArray) rule;
+                return array.isEmpty() ? null : ruleObjectOf(array.get(0));
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /** 按 path 取页面规则体（先精确，再按 path/name 忽略大小写）：取不到返回 null。 */
+    private static String pageJsonIn(JSONArray pages, String path) {
+        if (pages == null || StringUtil.isEmpty(path)) return null;
+        for (int i = 0; i < pages.size(); i++) {
+            JSONObject page = pages.getJSONObject(i);
+            if (page == null) continue;
+            if (path.equals(page.getString("path"))) return pageJsonOf(page);
+        }
+        for (int i = 0; i < pages.size(); i++) {
+            JSONObject page = pages.getJSONObject(i);
+            if (page == null) continue;
+            String pagePath = page.getString("path");
+            String pageName = page.getString("name");
+            if (path.equalsIgnoreCase(pagePath) || path.equalsIgnoreCase(pageName)) return pageJsonOf(page);
+        }
+        return null;
+    }
+
+    /** 页面规则按海阔的形态回给脚本：{@code {rule, name, path, col_type, preRule}}。 */
+    private static String pageJsonOf(JSONObject page) {
+        JSONObject result = new JSONObject();
+        result.put("rule", page.getString("rule"));
+        result.put("name", page.getString("name"));
+        result.put("path", page.getString("path"));
+        result.put("col_type", page.getString("col_type"));
+        result.put("preRule", page.getString("preRule"));
+        HikerLog.d("hiker://page 命中 path=%s len=%d", page.getString("path"),
+                page.getString("rule") == null ? 0 : page.getString("rule").length());
+        return result.toJSONString();
+    }
+
+    /** 多层页表各自的范围（每层一段）：未命中时一眼能看出是哪一层缺了这一页。 */
+    private static String pagePathListOf(java.util.List<JSONArray> tables) {
+        if (tables == null || tables.isEmpty()) return "none";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < tables.size(); i++) {
+            sb.append(sb.length() == 0 ? "" : " || ").append("L").append(i + 1).append("=")
+                    .append(pagePathsOf(tables.get(i)));
+        }
+        return sb.toString();
+    }
+
+    /** 页表里的 path 清单（截断到 1500 字）：配合「规则里没有 page」判断页表范围。 */
     private static String pagePathsOf(JSONArray pages) {
         if (pages == null) return "null";
         StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < pages.size() && sb.length() < 400; i++) {
+        for (int i = 0; i < pages.size() && sb.length() < 1500; i++) {
             JSONObject page = pages.getJSONObject(i);
             if (page == null) continue;
             sb.append(sb.length() == 0 ? "" : ",").append(page.getString("path"));
@@ -5857,7 +6108,11 @@ public class JSEngine {
                 }
             }
         }
-        HikerLog.d("clearVarByRule prefix=%s 清掉=%d 剩余=%d", myPrefix, removed, varMap.size());
+        // 页表覆盖表跟着一起清：母版规则换过的子站页表属于「这一次进站」的状态，
+        // 进站/换站都从规则自己的页表重新开始，残留的旧子站表会让取页命中上一个站的页。
+        forgetPageTable(rule);
+        HikerLog.d("clearVarByRule prefix=%s 清掉=%d 剩余=%d 页表覆盖=%d", myPrefix, removed,
+                varMap.size(), PAGE_TABLE_BY_RULE.size());
     }
 
     /**
