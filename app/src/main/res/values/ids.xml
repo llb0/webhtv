@@ -17,4 +17,6 @@
     <item name="hiker_popup_item_bg" type="id" />
     <item name="hiker_popup_icon" type="id" />
     <item name="hiker_popup_name" type="id" />
+    <!-- 规则自画弹层（new JavaAdapter(BottomPopupView, {…})）里的确认按钮：规则用 R.id.ad_list_add 找它 -->
+    <item name="hiker_popup_action" type="id" />
 </resources>

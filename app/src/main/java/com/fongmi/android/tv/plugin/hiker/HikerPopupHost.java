@@ -93,6 +93,43 @@ public final class HikerPopupHost {
         return JSEngine.getInstance().callJsFunction(fn, args);
     }
 
+    /**
+     * 规则 {@code new JavaAdapter(<XPopup 弹层基类>, {…})} 的落地入口（由 {@code JSEngine} 反射调用）。
+     *
+     * <p>Android 上的 Rhino 不能运行时生成 Java 子类，所以规则「覆写父类画一块 UI」这件事只能由宿主接：
+     * 这里把规则传的覆写对象（proxy）交给 {@code com.lxj.xpopup.core.HikerJsPopupView}，
+     * 之后 {@code getImplLayoutId}/{@code onCreate}/{@code super$onCreate} 都由它转回 proxy，规则代码不用改。
+     *
+     * @param base  规则写的基类（Rhino 的 {@code NativeJavaClass}）
+     * @param proxy JS 侧那个承载覆写的对象
+     * @return 桥接弹层；不是宿主认识的 XPopup 弹层基类、或没有可用界面时返回 null（调用方按「不支持」抛错）
+     */
+    public static Object newJsPopup(Object base, Object proxy) {
+        if (!(base instanceof org.mozilla.javascript.NativeJavaClass)) {
+            SpiderDebug.log(TAG, "JavaAdapter 桥接跳过：基类不是 Java 类 type=%s",
+                    base == null ? "null" : base.getClass().getName());
+            return null;
+        }
+        Class<?> cls = ((org.mozilla.javascript.NativeJavaClass) base).getClassObject();
+        if (!com.lxj.xpopup.core.BasePopupView.class.isAssignableFrom(cls)) {
+            // 只桥接宿主自己那套弹层壳。其它基类（RecyclerView.Adapter / ViewHolder / 各种接口）
+            // 需要的是「真子类」，宿主没有对应实现，如实返回 null 让规则侧拿到明确错误。
+            SpiderDebug.log(TAG, "JavaAdapter 桥接跳过：基类不在宿主弹层兼容层里 base=%s", cls.getName());
+            return null;
+        }
+        if (!(proxy instanceof org.mozilla.javascript.Scriptable)) {
+            SpiderDebug.log(TAG, "JavaAdapter 桥接跳过：覆写对象不是 JS 对象 base=%s", cls.getName());
+            return null;
+        }
+        Activity activity = activity();
+        if (activity == null) {
+            SpiderDebug.log(TAG, "JavaAdapter 桥接跳过：没有可用界面 base=%s", cls.getName());
+            return null;
+        }
+        SpiderDebug.log(TAG, "JavaAdapter 桥接：规则弹层改走宿主 JS 弹层 base=%s", cls.getName());
+        return new com.lxj.xpopup.core.HikerJsPopupView(activity, (org.mozilla.javascript.Scriptable) proxy, cls);
+    }
+
     /** 未实现的弹层形态统一在这里报一句，避免规则侧一片静默。 */
     public static void notImplemented(String name) {
         SpiderDebug.log(TAG, "规则要的弹层宿主未实现：%s", TextUtils.isEmpty(name) ? "?" : name);

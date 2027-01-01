@@ -302,19 +302,36 @@ public class JSEngine {
                 // （日志实证：阅动漫切源弹层 hikerPop 的 selectBottomResIcon 里 new JavaAdapter(IconAdapter, {…})，
                 //  紧接着整页脚本报「JS 执行失败」、界面上只剩「弹窗组件不可用」）。
                 //
-                // 这一条<b>不能靠降级糊过去</b>：规则拿 JavaAdapter 做的是「继承 XPopup 的 BottomPopupView /
-                // RecyclerView.Adapter / ViewHolder，覆写 getImplLayoutId、onCreate、onBindViewHolder，
-                // 并在覆写里调 this.super$onCreate()」。这些基类是抽象类甚至接口，直接构造只会换成另一种崩法
-                // （InstantiationException / 抽象方法未实现），而且覆写本身消失了，UI 不可能显示出来。
-                // 所以这里只做一件事：把「为什么不行、卡在哪个类」写进日志和错误消息，让规则侧的 catch
-                // 能拿到可读原因（原生的 can't load this type of class file 谁也看不懂），行为上仍然是失败。
-                // 真要跑通这类弹层，得宿主为具体基类提供 JS 覆写通道（或规则改走宿主原生弹层），
-                // 不是这里能补的。
+                // 用法分两类，处理方式不同：
+                //  1) 继承 XPopup 弹层基类（BottomPopupView / BasePopupView）画一整块 UI：宿主必须当真子类接住。
+                //     这里把覆写对象放进一个纯 JS 对象（proxy，可自由加字段），再让宿主造一个桥接弹层
+                //     （HikerPopupHost.newJsPopup → HikerJsPopupView）持有它，生命周期方法转回 proxy。
+                //     proxy 上补齐 findViewById/dismiss/super$onCreate 这些转发，规则代码一个字都不用改。
+                //  2) 其它基类（RecyclerView.Adapter / ViewHolder / 各种接口）：需要的是「真子类」，
+                //     宿主没有对应实现，如实失败并写清原因（原生的 can't load this type of class file 谁也看不懂）。
                 "\n (function () {" +
-                "\n   var __hkJavaAdapter = function (base) {" +
+                "\n   var __hkJavaAdapter = function (base, overrides) {" +
                 "\n     var name = String(base);" +
-                "\n     try { log('JavaAdapter 不可用：Android 版 Rhino 无 dexmaker，运行时不能生成 Java 子类（base=' + name + '）'); } catch (e) {}" +
-                "\n     throw new Error('JavaAdapter 不可用（Android 无法运行时生成 Java 子类）：' + name);" +
+                "\n     var proxy = {};" +
+                "\n     if (overrides) { for (var k in overrides) { try { proxy[k] = overrides[k]; } catch (e) {} } }" +
+                "\n     var host = null;" +
+                "\n     try { host = javaContext.__hkNewJsPopup(base, proxy); } catch (e) {" +
+                "\n       try { log('JavaAdapter 桥接查询失败：' + e); } catch (e2) {}" +
+                "\n     }" +
+                "\n     if (!host) {" +
+                "\n       try { log('JavaAdapter 不可用：Android 版 Rhino 无 dexmaker，且宿主只桥接 XPopup 弹层基类（base=' + name + '）'); } catch (e) {}" +
+                "\n       throw new Error('JavaAdapter 不可用（Android 无法运行时生成 Java 子类）：' + name);" +
+                "\n     }" +
+                "\n     proxy.__hostPopup = host;" +
+                "\n     proxy.findViewById = function (id) { return host.findViewById(id); };" +
+                "\n     proxy.dismiss = function () { host.dismiss(); };" +
+                "\n     proxy.dismissWith = function (cb) { host.dismissWith(cb); };" +
+                "\n     proxy.show = function () { host.show(); };" +
+                "\n     proxy.setPopupCallback = function (cb) { host.setPopupCallback(cb); };" +
+                "\n     proxy.setAutoDismiss = function (b) { host.setAutoDismiss(b); };" +
+                "\n     proxy.super$onCreate = function () { host.superOnCreate(); };" +
+                "\n     proxy.super$getPopupHeight = function () { return host.getPopupHeightBase(); };" +
+                "\n     return proxy;" +
                 "\n   };" +
                 "\n   try {" +
                 "\n     var d = Object.getOwnPropertyDescriptor(this, 'JavaAdapter');" +
@@ -5546,6 +5563,53 @@ public class JSEngine {
             return null;
         } finally {
             org.mozilla.javascript.Context.exit();
+        }
+    }
+
+    /**
+     * 同 {@link #callJsFunction(Object, Object[])}，但显式指定 {@code this}。
+     *
+     * <p>规则用 {@code new JavaAdapter(BottomPopupView, {…})} 画弹层时，覆写里的 {@code this} 必须是
+     * 那个承载覆写的 JS 对象（它上面挂了 {@code findViewById}/{@code super$onCreate} 等转发）。
+     * {@link #callJsFunction} 传的 {@code this} 是函数自己的 scope，规则里 {@code this.findViewById}
+     * 就成了在全局对象上找方法。
+     */
+    public Object callJsFunctionWithThis(Object fn, Object thisObj, Object[] args) {
+        if (!(fn instanceof org.mozilla.javascript.Function)) {
+            HikerLog.w("回调不是函数，已跳过 type=%s", fn == null ? "null" : fn.getClass().getName());
+            return null;
+        }
+        org.mozilla.javascript.Function function = (org.mozilla.javascript.Function) fn;
+        org.mozilla.javascript.Context rhino = org.mozilla.javascript.Context.enter();
+        try {
+            initRhino(rhino);
+            org.mozilla.javascript.Scriptable self = thisObj instanceof org.mozilla.javascript.Scriptable
+                    ? (org.mozilla.javascript.Scriptable) thisObj : function.getParentScope();
+            if (self == null) self = function;
+            return function.call(rhino, self, self, args == null ? new Object[0] : args);
+        } catch (Throwable e) {
+            HikerLog.w("回调执行失败：%s", describeError(e));
+            return null;
+        } finally {
+            org.mozilla.javascript.Context.exit();
+        }
+    }
+
+    /**
+     * 给 JS 侧的 JavaAdapter 兼容层用：问宿主「这个基类能不能桥接成宿主弹层」。
+     *
+     * <p>用反射调宿主（{@code com.fongmi.android.tv.plugin.hiker.HikerPopupHost}）是**有意的**：
+     * 本类在 {@code hiker-core}，不能反向依赖 {@code app} 模块。返回值见宿主那边的说明，
+     * 拿不到就返回 null，JS 侧按「宿主不支持」抛明确错误。
+     */
+    public Object __hkNewJsPopup(Object base, Object proxy) {
+        try {
+            Class<?> host = Class.forName("com.fongmi.android.tv.plugin.hiker.HikerPopupHost");
+            return host.getMethod("newJsPopup", Object.class, Object.class).invoke(null, base, proxy);
+        } catch (Throwable e) {
+            // 宿主版本不带这个方法时不能静默：规则侧只会看到「JavaAdapter 不可用」，原因在这里
+            HikerLog.w("JavaAdapter 桥接查询失败：%s", describeError(e));
+            return null;
         }
     }
 

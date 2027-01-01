@@ -23,6 +23,14 @@ public final class R {
         public static final int title = com.fongmi.android.tv.R.id.hiker_popup_title;
         /** 单格里那块可长按的底板。 */
         public static final int item_bg = com.fongmi.android.tv.R.id.hiker_popup_item_bg;
+
+        // 下面三项是本体「更新日志」弹层（rule: yd_find.js 的 _pop）用的 id：
+        // 宿主只有一套弹层容器，所以标题/列表直接与上面的 id 同值（同一个控件两个名字），
+        // 确认按钮单独一项。规则 findViewById 拿到的都是宿主真控件。
+
+        public static final int ad_list_title_text = com.fongmi.android.tv.R.id.hiker_popup_title;
+        public static final int ad_list_recycler_view = com.fongmi.android.tv.R.id.hiker_popup_recycler;
+        public static final int ad_list_add = com.fongmi.android.tv.R.id.hiker_popup_action;
     }
 
     public static final class drawable {
@@ -37,7 +45,18 @@ public final class R {
         private layout() {
         }
 
-        /** 规则侧只用 {getImplLayoutId} 的返回值，宿主按自己的方式建视图，这里给 0。 */
+        /**
+         * 规则侧只用 {getImplLayoutId} 的返回值，宿主按自己的方式建视图，这里给 0。
+         *
+         * <p>弹层实现是 {@code com.lxj.xpopup.core.HikerJsPopupView}：它认这个返回值但不用它，
+         * 容器（标题 + 列表 + 按钮）是代码建的。给 0 表示「宿主不用这份 xml」。
+         */
         public static final int hiker_popup_list = 0;
+        /** 本体 {@code pop_custom_center_recycler_view}：同上，宿主不用这份 xml。 */
+        public static final int pop_custom_center_recycler_view = 0;
+        /** 本体同名的暗色版本：宿主主题自适应，不需要单独一份。 */
+        public static final int pop_custom_center_recycler_view_dark = 0;
+        /** 本体「更新日志」弹层的布局：宿主用同一个容器。 */
+        public static final int activit_ad_list = 0;
     }
 }

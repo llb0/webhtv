@@ -59,13 +59,45 @@ public final class XPopup {
             return this;
         }
 
-        public Builder asCustom(BasePopupView popup) {
-            this.custom = popup;
-            if (popup != null) {
-                popup.setPopupCallback(callback);
-                popup.setAutoDismiss(autoDismiss);
+        /**
+         * 规则把「自己画的弹层」交给 Builder。
+         *
+         * <p>参数必须是 {@code Object}：规则用 {@code new JavaAdapter(BottomPopupView, {…})} 建弹层时，
+         * 宿主给回的是一个承载覆写的 JS 对象（见 {@code HikerJsPopupView}），它不是 {@code BasePopupView}，
+         * 写成 {@code asCustom(BasePopupView)} 会在这里抛类型转换错误。真弹层挂在它的 {@code __hostPopup} 上。
+         */
+        public Builder asCustom(Object popup) {
+            BasePopupView target = popup instanceof BasePopupView
+                    ? (BasePopupView) popup : hostPopupOf(popup);
+            if (target == null) {
+                HikerPopupHost.notImplemented("asCustom（传入的对象既不是弹层也没有 __hostPopup）");
+                return this;
             }
+            this.custom = target;
+            target.setPopupCallback(callback);
+            target.setAutoDismiss(autoDismiss);
             return this;
+        }
+
+        /** 从 JS 对象取它挂着的宿主弹层；普通 Java 对象直接原样判断。 */
+        private static BasePopupView hostPopupOf(Object popup) {
+            Object value = popup;
+            if (value instanceof org.mozilla.javascript.Wrapper) {
+                value = ((org.mozilla.javascript.Wrapper) value).unwrap();
+            }
+            if (value instanceof BasePopupView) return (BasePopupView) value;
+            if (!(value instanceof org.mozilla.javascript.Scriptable)) return null;
+            try {
+                Object host = org.mozilla.javascript.ScriptableObject.getProperty(
+                        (org.mozilla.javascript.Scriptable) value, "__hostPopup");
+                if (host instanceof org.mozilla.javascript.Wrapper) {
+                    host = ((org.mozilla.javascript.Wrapper) host).unwrap();
+                }
+                return host instanceof BasePopupView ? (BasePopupView) host : null;
+            } catch (Throwable e) {
+                SpiderDebug.log(TAG, "规则弹层取 __hostPopup 失败 err=%s", String.valueOf(e));
+                return null;
+            }
         }
 
         public BasePopupView show() {
