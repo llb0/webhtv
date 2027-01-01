@@ -53,6 +53,16 @@
 -keep class com.example.hikerview.** { *; }
 -keep class com.fongmi.hiker.** { *; }
 
+# 同类第三例：jsoup。规则脚本用 Packages.org.jsoup.parser.Parser.unescapeEntities 解码
+# HTML 实体，什锦铺漫画取图链路 FQ_mgParse 的第一步就是它；Java 侧只有 LegadoBookService
+# 一处编译期调用，不足以把包名留住，R8 把整个 jsoup 包重命名了。
+# 实证：v5.6.0-beta-202701012353 的 mobile-arm64 dex 里搜 org/jsoup/parser/Parser、
+# org/jsoup/Jsoup、org/jsoup/nodes/Document、unescapeEntities 全是 0 次命中，
+# 而同包 com/lxj/xpopup/XPopup 命中 2 次、com/example/hikerview 命中 25 次（keep 生效）。
+# 真机表现：reader/content/v1 已返回 code:0 + 响应头 y + 密文，规则却回落到旧 mget 兜底
+# （服务端对该接口现在返回 200 空 body），最后 toast「本话图片获取失败」。
+-keep class org.jsoup.** { *; }
+
 # SimpleXML
 -keep interface org.simpleframework.xml.core.Label { public *; }
 -keep class * implements org.simpleframework.xml.core.Label { public *; }

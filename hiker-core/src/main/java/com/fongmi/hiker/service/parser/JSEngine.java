@@ -2623,11 +2623,49 @@ public class JSEngine {
                     return result.toJSONString();
                 }
             }
-            HikerLog.w("规则里没有 page：path=%s", path);
+            // 这条以前只打 path，看不出「到底是哪份页表里没有这一页」：规则写的是
+            // request('hiker://page/hs')（不带 ?rule=），取页用的是本次求值手里的那份规则对象。
+            // 页表若是页面模块（ClassTab/dataLoad 这些内置页）自己那份，就只有内置页、没有站点的 hs，
+            // 规则随后 JSON.parse('') 抛 Empty JSON string，界面表现成「分类无数据」。
+            // 把页表清单和这张页表属于谁一起打出来，才能区分「页表被换过」和「根本没这份页表」。
+            HikerLog.w("规则里没有 page：path=%s 现有=%s 所属=%s", path, pagePathsOf(pages), identityOf(rule));
         } catch (Throwable e) {
             HikerLog.e(e, "hiker://page 解析失败 path=%s", path);
         }
         return "";
+    }
+
+    /** 页表里的 path 清单（截断到 400 字）：配合「规则里没有 page」判断页表范围。 */
+    private static String pagePathsOf(JSONArray pages) {
+        if (pages == null) return "null";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < pages.size() && sb.length() < 400; i++) {
+            JSONObject page = pages.getJSONObject(i);
+            if (page == null) continue;
+            sb.append(sb.length() == 0 ? "" : ",").append(page.getString("path"));
+        }
+        return sb.toString();
+    }
+
+    /** 取页时手里那份规则对象的身份（title + url）：页面模块规则与站点规则的页表不是同一份。 */
+    private static String identityOf(Object rule) {
+        if (rule == null) return "null";
+        try {
+            if (rule instanceof ArticleListRule) {
+                ArticleListRule r = (ArticleListRule) rule;
+                return "title=" + r.getTitle() + " url=" + r.getUrl();
+            }
+            if (rule instanceof JSONObject) {
+                JSONObject o = (JSONObject) rule;
+                return "title=" + o.getString("title") + " url=" + o.getString("url");
+            }
+            if (rule instanceof CharSequence) {
+                JSONObject o = JSON.parseObject(rule.toString());
+                if (o != null) return "title=" + o.getString("title") + " url=" + o.getString("url");
+            }
+        } catch (Throwable ignored) {
+        }
+        return rule.getClass().getSimpleName();
     }
 
     private Object fetchByHiker(String url, Object rule, boolean toHex) {
