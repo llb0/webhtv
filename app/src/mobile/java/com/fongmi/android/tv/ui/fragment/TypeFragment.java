@@ -414,7 +414,15 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
                 item.setSite(getSite());
                 HistoryResumeCoordinator.openSelected(requireActivity(), getHistoryResumeCid(), getHistoryResumeKey(), getHistoryResumeTargetCid(), item);
             } else {
-                VideoActivity.start(requireActivity(), getKey(), item, isFolder() ? item.getName() : null);
+                // 海阔的剧集列表页：点一集是「整页交给播放器、当前集是点的这条」。
+                // shareWholePage 命中就把整页登记好并给出定位地址，播放页直接有选集、能连播；
+                // 未命中（目录页/历史/搜索进来）保持原行为，先进详情页。
+                String episodeUrl = com.fongmi.android.tv.plugin.hiker.HikerSpider.shareWholePage(item.getId());
+                if (!android.text.TextUtils.isEmpty(episodeUrl)) {
+                    VideoActivity.startEpisode(requireActivity(), getKey(), item.getId(), item.getName(), item.getPic(), "", episodeUrl);
+                } else {
+                    VideoActivity.start(requireActivity(), getKey(), item, isFolder() ? item.getName() : null);
+                }
             }
         }
     }

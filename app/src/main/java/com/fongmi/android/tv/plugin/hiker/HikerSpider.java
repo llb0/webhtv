@@ -155,6 +155,42 @@ public class HikerSpider extends Spider {
             });
     /** 登记的有效期：详情刚返回就会被缓存闸门问一次，10 秒足够，过期即不复用。 */
     private static final long PENDING_ONLY_TTL_MS = 10 * 1000L;
+    /**
+     * 原生列表「整页剧集」兄弟表：一条剧集条目的 payload 只带自己那条地址，点它的时候
+     * 宿主原生链路只认这一条，播放页就只剩 1 集（没有选集、没有连播）。
+     *
+     * <p>海阔本体不是这么干活的：点一集就是「把这一页的剧集全交给播放器，当前集是点的那条」。
+     * 本表在列表构建（{@code toVodList}）时把同一页的剧集行按顺序记下来，并给每条 payload 打下
+     * 组号 {@code g}；点击处凭 {@code g} 取出整页，登记成暂存剧集（{@link #putPendingDetail}），
+     * 再按被点那条起播。整条链路**不重跑页面、不额外请求**。
+     *
+     * <p>只留最近几页并在时间上过期：它是「此刻正摊在屏幕上的那一页」，不是缓存。
+     * 页面刷新/换了列表后旧的组自然作废，点击时对不上就退回原来的单集行为。
+     */
+    private static final java.util.Map<String, PageGroup> PAGE_GROUPS =
+            java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<String, PageGroup>(8, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(java.util.Map.Entry<String, PageGroup> eldest) {
+                    return size() > PAGE_GROUP_MAX;
+                }
+            });
+    private static final int PAGE_GROUP_MAX = 6;
+    /** 组号唯一化：同一页被重新渲染时会得到新组号，旧组随之失效（不会拿上一次的列表冒领）。 */
+    private static final java.util.concurrent.atomic.AtomicLong PAGE_GROUP_SEQ =
+            new java.util.concurrent.atomic.AtomicLong();
+    /** 兄弟表的有效期，和 {@link #PENDING_TTL_MS} 同一个思路：过了这一刻它不再代表屏幕上的那一页。 */
+    private static final long PAGE_GROUP_TTL_MS = 10 * 60 * 1000L;
+
+    /** 一页的剧集行（顺序即页面上看到的顺序）：{@code {标题, 条目地址}}。 */
+    private static final class PageGroup {
+        final long at;
+        final java.util.List<String[]> rows;
+
+        PageGroup(java.util.List<String[]> rows) {
+            this.at = System.currentTimeMillis();
+            this.rows = rows;
+        }
+    }
     /** 「这一页和上一页一模一样」的判据：hiker 自己也是拿 dataStr 与首页/上一页比较后不再追加。 */
     private static final java.util.Map<String, java.util.Set<String>> PAGE_SIG = new java.util.HashMap<>();
     /**
@@ -712,6 +748,14 @@ public class HikerSpider extends Spider {
             JSONObject pending = takePendingDetail(id);
             if (pending != null) return detailFromPending(id, pending);
             JSONObject payload = decode(id);
+            // 条目来自一张「整页剧集」的列表（payload 带组号 g）：整页就是这条内容的选集。
+            // 这里先把整页登记成暂存剧集再取用，于是无论从列表点进来、还是播放页在别处
+            // 重新要一次详情（刷新/切线路），拿到的都是整页 N 集，不会退化成只有 1 集的单集详情。
+            if (payload != null && !TextUtils.isEmpty(payload.optString("g"))) {
+                shareWholePage(id);
+                JSONObject whole = takePendingDetail(id);
+                if (whole != null) return detailFromPending(id, whole);
+            }
             String name = payload == null ? "" : payload.optString("n");
             String url = payload == null ? id : payload.optString("u");
             String extra = payload == null ? "" : payload.optString("p");
@@ -1278,6 +1322,117 @@ public class HikerSpider extends Spider {
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "暂存整页剧集失败 err=%s", e.toString());
         }
+    }
+
+    /**
+     * 原生列表构建时调用：本页如果是「详情页的剧集列表」（按 {@link #isEpisodeItem} 认出来
+     * ≥2 条），把整页的剧集行按页面顺序登记成一组，返回组号；不是就返回空串。
+     *
+     * <p>判据用的是和海阔视图、原生详情完全同一个 {@code isEpisodeItem}，所以「哪些行算一集」
+     * 三处不会各说一套。目录行（{@code hiker://page/…}、点开是另一页）、纯点击卡、分区标题、
+     * 无地址的排版行都不进组。阅读类与音乐规则不进组：它们点开是正文/曲目，不是「一集」。
+     */
+    static String registerPageGroup(String siteId, ArticleListRule rule, List<ArticleList> items, String reverseTitle) {
+        if (items == null || items.size() < 2) return "";
+        if (rule != null && (isReadRule(rule) || "music".equalsIgnoreCase(String.valueOf(rule.getType()).trim()))) {
+            return "";
+        }
+        java.util.List<String[]> rows = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.LinkedHashSet<>();
+        for (ArticleList item : items) {
+            if (item == null) continue;
+            String title = stripHtml(item.getTitle());
+            String url = item.getUrl() == null ? "" : item.getUrl().trim();
+            if (TextUtils.isEmpty(title) || TextUtils.isEmpty(url)) continue;
+            if (isBlankUrl(url) || isClickOnlyCard(url)) continue;
+            // 目录行：点开是另一层列表，不是这一页的一集
+            if (com.fongmi.hiker.engine.HikerEngine.isDirUrl(url)) continue;
+            // 整页网页块（x5_webview 系列）在这个页面里是「嵌一段网页」，不是一集
+            String col = item.getType() == null ? "" : item.getType().trim();
+            if (col.startsWith("x5_webview")) continue;
+            if (!isEpisodeItem(item)) continue;
+            // 只把「条目本身就是一条播放地址」的行算作一集：这和 {@code detailContent} 里
+            // directPlay 是同一个判据——正是这些行今天会被「按单集交付」，也才不会把
+            // 首页海报卡（地址是详情页或 @rule 详情脚本）吞进选集。
+            if (!url.contains("@lazyRule=")) continue;
+            if (com.fongmi.hiker.engine.HikerEngine.isPseudoPageUrl(url)) continue;
+            // 图集条目（漫画目录的「第N话」，脚本产出 {@code pics://…}）不是视频的一集：
+            // 交给播放器只会得到「播放地址加载失败」，所以不进选集。
+            if (url.substring(url.indexOf("@lazyRule=")).contains("pics://")) continue;
+            if (!seen.add(url)) continue;
+            rows.add(new String[]{title, url});
+        }
+        if (rows.size() < 2) return "";
+        // 规则开了「页面倒序」（setPageReverse）时，外面的列表会被整体翻转：
+        // 兄弟表在发布前就按同一顺序翻好，播放页里的选集顺序才和屏幕上一致。
+        // 一定要在 put 之前翻：发布之后再改共享列表，点击线程可能正在读它。
+        if (com.fongmi.hiker.service.parser.JSEngine.isPageReversedFor(
+                reverseTitle == null ? (rule == null ? "" : rule.getTitle()) : reverseTitle)) {
+            java.util.Collections.reverse(rows);
+            SpiderDebug.log(TAG, "原生列表整页剧集按页面倒序翻转 集数=%d", rows.size());
+        }
+        String key = (siteId == null ? "" : siteId) + "#" + PAGE_GROUP_SEQ.incrementAndGet();
+        PAGE_GROUPS.put(key, new PageGroup(java.util.Collections.unmodifiableList(rows)));
+        SpiderDebug.log(TAG, "原生列表整页剧集登记 id=%s 组=%s 集数=%d", siteId, key, rows.size());
+        return key;
+    }
+
+    /** 组内各条目的地址；组不存在时返回空集（{@code toVodList} 用它判断哪一行要打组号）。 */
+    private static java.util.Set<String> pageGroupUrls(String key) {
+        PageGroup group = pageGroupOf(key);
+        java.util.Set<String> urls = new java.util.HashSet<>();
+        if (group == null || group.rows == null) return urls;
+        for (String[] row : group.rows) urls.add(row[1]);
+        return urls;
+    }
+
+    /** 取组号对应的那一页剧集行；过期或已被挤掉返回 null（调用方按「不接管」处理）。 */
+    private static PageGroup pageGroupOf(String key) {
+        if (TextUtils.isEmpty(key)) return null;
+        PageGroup group = PAGE_GROUPS.get(key);
+        if (group == null) return null;
+        if (System.currentTimeMillis() - group.at > PAGE_GROUP_TTL_MS) {
+            PAGE_GROUPS.remove(key);
+            return null;
+        }
+        return group;
+    }
+
+    /**
+     * 原生列表里点了这一条：它属于一张「整页剧集」页面就把整页登记成暂存剧集，
+     * 并返回<b>被点那一集的播放选择地址</b>（已按 {@link #playListUrl} 裹好，和详情里那一条一致），
+     * 交给 {@code VideoActivity.startEpisode(...)} 定位。
+     *
+     * <p>返回空串表示不接管：调用方保持原行为（进详情页），例如从历史/搜索进来、
+     * 页面已刷新过、或这本来就是一页目录。
+     */
+    public static String shareWholePage(String vodId) {
+        JSONObject payload = decodeStatic(vodId);
+        if (payload == null) return "";
+        PageGroup group = pageGroupOf(payload.optString("g"));
+        if (group == null || group.rows == null || group.rows.size() < 2) return "";
+        String url = payload.optString("u");
+        if (TextUtils.isEmpty(url)) return "";
+        JSONArray episodes = new JSONArray();
+        boolean hit = false;
+        try {
+            for (String[] row : group.rows) {
+                JSONObject ep = new JSONObject();
+                ep.put("n", row[0]);
+                ep.put("u", row[1]);
+                episodes.put(ep);
+                if (row[1].equals(url)) hit = true;
+            }
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "整页剧集拼装失败 err=%s", e.toString());
+            return "";
+        }
+        // 组里没有这一条：这张列表已经换过（同一页重新渲染出的是新组），
+        // 拿旧组顶替会给出和屏幕不一致的选集，宁可退回单集行为。
+        if (!hit) return "";
+        putPendingDetail(vodId, payload.optString("n"), payload.optString("pic"), episodes);
+        SpiderDebug.log(TAG, "原生列表整页剧集交给播放页 集数=%d 定位集=%s", episodes.length(), briefUrl(url));
+        return playListUrl(url);
     }
 
     /**
@@ -8780,9 +8935,27 @@ public class HikerSpider extends Spider {
      */
     private JSONArray toVodList(ArticleListRule rule, List<ArticleList> items, boolean allowDetail,
                                 String enterAddr, String enterParams) throws Exception {
+        return toVodList(rule, items, allowDetail, enterAddr, enterParams, null);
+    }
+
+    /**
+     * @param reverseTitle 判「本页是否倒序」用的规则标题（{@code setPageReverse} 记的就是标题）。
+     *                     null 时用 {@code rule.getTitle()}；目录层必须传父规则的标题——
+     *                     {@code dirContent} 就是拿 {@code parent.getTitle()} 去翻列表的，
+     *                     用子规则标题去判，兄弟表的顺序和屏幕就会反过来。
+     */
+    private JSONArray toVodList(ArticleListRule rule, List<ArticleList> items, boolean allowDetail,
+                                String enterAddr, String enterParams, String reverseTitle) throws Exception {
         logItemShapes(rule, items);
         JSONArray list = new JSONArray();
         if (items == null) return list;
+        // 本页若是「详情页的剧集列表」，把整页剧集行按顺序登记成一组的兄弟表：
+        // 点条目时凭 payload 里的组号直接取出整页交给播放页，不必重跑页面、不额外请求。
+        // 只对目录层（二级列表，allowDetail=false）登记：首页/分类/搜索页上的一张卡是「一部片」，
+        // 把整页当成选集交给播放器，就会变成一堆互不相干的「集」。
+        String pageGroupKey = allowDetail ? "" : registerPageGroup(siteId, rule, items,
+                reverseTitle == null ? (rule == null ? "" : rule.getTitle()) : reverseTitle);
+        java.util.Set<String> pageGroupRowUrls = pageGroupUrls(pageGroupKey);
         // 本规则 pages 表里每个子页的规则体（path → js 规则）。用来判断「hiker://page/xx」这一条
         // 点开是详情页还是一层列表 —— 见 isDetailPageItem。
         java.util.Map<String, String> pageRules = pageRulesOf(rule);
@@ -8802,6 +8975,8 @@ public class HikerSpider extends Spider {
             // （日志实证：藏书阁「全网热搜」只剩 1 条 x5_webview_single，标题空 → 判第 1 页为空）。
             // 名字用站点名兜底，点开仍是那张网页，语义没变。
             String url = item.getUrl() == null ? "" : item.getUrl().trim();
+            // 这一行是不是「整页剧集」里的一集：是就把组号写进 payload，点击处凭它取回整页。
+            String rowGroupKey = pageGroupRowUrls.contains(url) ? pageGroupKey : null;
             if (TextUtils.isEmpty(title)) {
                 String guess = webEntryTitle(url);
                 if (TextUtils.isEmpty(guess)) {
@@ -8888,7 +9063,7 @@ public class HikerSpider extends Spider {
                 // 直播盒子这类：条目 url 是普通网页，规则用 detail_find_rule 再出一层列表（平台→主播）。
                 // 海阔里这一层就是「详情页的剧集列表」，所以这里不再当目录多套一层，直接把
                 // detail_find_rule 塞进条目，点开即由 detailContent 展开成剧集。
-                vod.put("vod_id", encode(VOD_ID, title, url, item.getExtra(), rule.getDetail_find_rule(), rule.getDetail_col_type(), item.getPic()));
+                vod.put("vod_id", encode(VOD_ID, title, url, item.getExtra(), rule.getDetail_find_rule(), rule.getDetail_col_type(), item.getPic(), rowGroupKey));
             } else {
                 // 地址原样带进详情：可能是 {urls:[…]}（多线路）或含 $ / 换行的播放列表，
                 // 统一在 detailContent 里按海阔语义拆，别在这里提前只取第一条。
@@ -8896,7 +9071,7 @@ public class HikerSpider extends Spider {
                 // 脚本读的是 MY_PARAMS —— 也就是这里的 extra。以前这一支把 extra 写成 null，
                 // 规则 `${MY_PARAMS.id}` 拿到空值就转去 getMyVar('keyword')，一路 NPE，
                 // 表现为「点开只有一集、播放地址加载失败」。
-                vod.put("vod_id", encode(VOD_ID, title, url, item.getExtra(), null, null, item.getPic()));
+                vod.put("vod_id", encode(VOD_ID, title, url, item.getExtra(), null, null, item.getPic(), rowGroupKey));
             }
             list.put(vod);
         }
@@ -8914,7 +9089,7 @@ public class HikerSpider extends Spider {
     }
 
     /** 没有可点地址的行（分区标题、纯排版行）。hiker://empty 是海阔的占位页。 */
-    private boolean isBlankUrl(String url) {
+    private static boolean isBlankUrl(String url) {
         return TextUtils.isEmpty(url) || url.startsWith("hiker://empty");
     }
 
@@ -8922,7 +9097,7 @@ public class HikerSpider extends Spider {
      * 剥掉 {@code @lazyRule=}/{@code @rule=} 脚本与 {@code #noLoading#} 这类宿主标记后，
      * 还剩下的页面地址。纯点击卡（{@code #noLoading##noHistory#@lazyRule=…}）返回空串。
      */
-    private String clickCardPage(String url) {
+    private static String clickCardPage(String url) {
         int cut = url.indexOf("@lazyRule=");
         int rule = url.indexOf("@rule=");
         if (rule >= 0 && (cut < 0 || rule < cut)) cut = rule;
@@ -9097,7 +9272,7 @@ public class HikerSpider extends Spider {
      * 判据必须两条同时满足：① 剥完没有页面地址；② 脚本里有 {@code refreshPage}——
      * 播放解析脚本不会刷新页面，所以真正的条目不会被这条规则吃掉。
      */
-    private boolean isClickOnlyCard(String url) {
+    private static boolean isClickOnlyCard(String url) {
         if (TextUtils.isEmpty(url) || url.indexOf("@lazyRule=") < 0) return false;
         if (!TextUtils.isEmpty(clickCardPage(url))) return false;
         return url.contains("refreshPage");
@@ -9651,7 +9826,8 @@ public class HikerSpider extends Spider {
             // 可展开栏目的卡片要靠它把 MY_PARAMS 原样带回去重算本页，丢了就只剩
             // {RULE, isIndex, pageTitle} 里的 RULE undefined。
             String layerParams = !TextUtils.isEmpty(params) ? params : PAGE_PARAMS_CACHE.get(siteId);
-            if (subDirs.length() > 0 && toVodList(next, contentList, false, url, layerParams).length() == 0) {
+            if (subDirs.length() > 0 && toVodList(next, contentList, false, url, layerParams,
+                    parent == null ? null : parent.getTitle()).length() == 0) {
                 SpiderDebug.log(TAG, "dirContent 只有 chip 没有海报，改按筛选组交付（不挂顶部标签） url=%s", url);
                 subDirs = new JSONArray();
             }
@@ -9685,7 +9861,8 @@ public class HikerSpider extends Spider {
             // （「▐ 必听推荐」这种 text_1）、搜索输入框、按钮控件都不是海报，跟首页/分类页同一套过滤。
             // 以前目录页把原始条目整份当海报排出去，页面上就先是几张「图标当海报」的空卡，
             // 后面才轮到正片。
-            list = toVodList(next, isReadRule(next) ? usable : contents(usable), false, url, layerParams);
+            list = toVodList(next, isReadRule(next) ? usable : contents(usable), false, url, layerParams,
+                    parent == null ? null : parent.getTitle());
         }
         SpiderDebug.log(TAG, "dirContent id=%s url=%s items=%d cost=%dms", siteId, url, list.length(), System.currentTimeMillis() - start);
         if (list.length() > 0 && page > 1 && sameAsLastPage(siteId + "|dir|" + url + "|" + params, list)) {
@@ -10368,7 +10545,21 @@ public class HikerSpider extends Spider {
         return encodeStatic(prefix, name, url, extra, findRule, colType, pic);
     }
 
+    private String encode(String prefix, String name, String url, String extra, String findRule, String colType,
+                          String pic, String groupKey) {
+        return encodeStatic(prefix, name, url, extra, findRule, colType, pic, groupKey);
+    }
+
     private static String encodeStatic(String prefix, String name, String url, String extra, String findRule, String colType, String pic) {
+        return encodeStatic(prefix, name, url, extra, findRule, colType, pic, null);
+    }
+
+    /**
+     * @param groupKey 「整页剧集」组号（{@link #PAGE_GROUPS} 的 key）。非空时写进 payload 的
+     *                 {@code g}：点击处凭它取回同一页的剧集行，把整页交给播放页而不是只交一条。
+     */
+    private static String encodeStatic(String prefix, String name, String url, String extra, String findRule,
+                                       String colType, String pic, String groupKey) {
         JSONObject json = new JSONObject();
         try {
             json.put("n", name == null ? "" : name);
@@ -10377,6 +10568,7 @@ public class HikerSpider extends Spider {
             if (!TextUtils.isEmpty(findRule)) json.put("r", findRule);
             if (!TextUtils.isEmpty(colType)) json.put("c", colType);
             if (!TextUtils.isEmpty(pic)) json.put("pic", pic);
+            if (!TextUtils.isEmpty(groupKey)) json.put("g", groupKey);
         } catch (Throwable ignored) {
         }
         String b64 = android.util.Base64.encodeToString(json.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8),
@@ -10385,6 +10577,14 @@ public class HikerSpider extends Spider {
     }
 
     private JSONObject decode(String id) {
+        return decodeStatic(id);
+    }
+
+    /**
+     * 条目 payload 解码。静态版：点击处（列表点击链路）拿不到 spider 实例，也要能认出
+     * 「这条属于哪一页的整页剧集」，所以解码不能依赖实例状态。
+     */
+    static JSONObject decodeStatic(String id) {
         if (TextUtils.isEmpty(id)) return null;
         String body = id.startsWith(DIR_ID) ? id.substring(DIR_ID.length())
                 : id.startsWith(VOD_ID) ? id.substring(VOD_ID.length()) : id;
