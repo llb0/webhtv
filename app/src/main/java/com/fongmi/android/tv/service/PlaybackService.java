@@ -291,6 +291,11 @@ private AudioHistory.Record audioHistoryRecord;
             stopSelf();
             return START_NOT_STICKY;
         }
+        // 「服务在跑」这个事实必须由启动入口恢复，不能只靠 onCreate 一次性置位。
+        // shutdown() 会先把 running 置 false 再 stopSelf()，但 onDestroy 要等系统收尾：
+        // 这中间服务被通知栏/媒体键/前台服务重新 start 时，onCreate 不会再执行，running 就
+        // 永远停在 false，于是后续任何 shutdown() 都在门闩上早退，播放器与声音原样留着。
+        running = true;
         if (SpiderDebug.isEnabled()) SpiderDebug.log("playback-lifecycle", "service startCommand action=%s flags=%d startId=%d %s", intent == null ? null : intent.getAction(), flags, startId, serviceState());
         if (intent != null) handleAction(intent.getAction());
         return super.onStartCommand(intent, flags, startId);
@@ -393,7 +398,12 @@ private AudioHistory.Record audioHistoryRecord;
     }
 
     public void shutdown() {
-        if (!running) return;
+        // 门闩不能只看 running：shutdown 先置 running=false 再 stopSelf()，onDestroy 之前服务
+        // 还可能被重新 start，播放器实例一直活着。真机日志里「destroy-release action=SHUTDOWN」
+        // 之后仍有 player=true、位置继续推进、声音不停，就是这道门闩把收口整段吞掉了。
+        // 只有在「没在跑」且播放器确实已释放/已空时才算无事可做；只要播放器还握着内容就必须收，
+        // 否则退出页面后没人再能停下来。
+        if (!running && (player == null || player.isReleased() || player.isEmpty())) return;
         if (SpiderDebug.isEnabled()) SpiderDebug.log("playback-lifecycle", "service shutdown %s", serviceState());
         running = false;
         keepAlive = false;
