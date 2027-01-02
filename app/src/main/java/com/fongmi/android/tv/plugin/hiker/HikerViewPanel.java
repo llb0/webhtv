@@ -338,6 +338,12 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
             // 主框架是 assets 里的页面本体，放行。
             if (request.isForMainFrame()) return null;
             String url = request.getUrl() == null ? "" : request.getUrl().toString();
+            // 图集走宿主代取令牌（{@code readerpic://img?t=…}）：规则图地址上挂着 @js= 解密脚本与
+            // 防盗链头，WebView 自己请求只能拿到密文或被 403 挡掉。令牌化以后地址是短串，
+            // 取图/解密在宿主这边跑完再还字节 —— 与阅读器正文插图同一条通路。
+            if (com.fongmi.android.tv.utils.HikerPicProxy.isProxy(url)) {
+                return com.fongmi.android.tv.utils.HikerPicProxy.respond(url);
+            }
             if (!url.startsWith("http")) return null;
             // 页面里走 http 的子资源只有站点图片（脚本与样式都在 assets 本地）。
             // 不能再死盯 Accept 含 image/：部分 WebView 不把 Accept 透到这个回调里，

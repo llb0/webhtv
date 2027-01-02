@@ -7,6 +7,7 @@ import android.webkit.WebView;
 
 import com.github.catvod.crawler.SpiderDebug;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.Map;
@@ -91,11 +92,44 @@ public class HikerViewBridge {
     }
 
     /**
+     * 图集与封面换成宿主代取令牌，页面拿到的 {@code <img src>} 才是短地址。
+     *
+     * <p>规则图地址上挂着 {@code @js=} 解密脚本与防盗链头（漫画一张的地址就有 1500+ 字符，
+     * 含换行/括号/签名参数）。原样交给 {@code img.src}，WebView 要么发不出请求、要么拿回密文，
+     * 图集浮层于是整屏黑色占位（日志里 {@code 多图模式 count=25} 之后再无任何取图记录）。
+     * 令牌化后由 {@link HikerViewPanel} 的拦截器取图 + 解密，与阅读器正文插图同一条通路。
+     */
+    private void proxyPics(JSONObject result) {
+        if (result == null) return;
+        try {
+            JSONArray pics = result.optJSONArray("pics");
+            if (pics != null) {
+                for (int i = 0; i < pics.length(); i++) {
+                    String raw = pics.optString(i);
+                    if (TextUtils.isEmpty(raw)) continue;
+                    String link = com.fongmi.android.tv.utils.HikerPicProxy.linkOf(raw);
+                    pics.put(i, TextUtils.isEmpty(link) ? raw : link);
+                }
+                SpiderDebug.log(TAG, "hikerView 图集按令牌下发 count=%d", pics.length());
+            }
+            String pic = result.optString("pic");
+            if (!TextUtils.isEmpty(pic) && (pic.startsWith("http") || pic.startsWith("//"))) {
+                String link = com.fongmi.android.tv.utils.HikerPicProxy.linkOf(pic);
+                if (!TextUtils.isEmpty(link)) result.put("pic", link);
+            }
+        } catch (Throwable e) {
+            // 换不成令牌就按原样下发：宁可这张图显示不出来，也不能让整页点击没有结果。
+            SpiderDebug.log(TAG, "hikerView 图集令牌化失败，按原地址下发 err=%s", HikerPageSession.describe(e));
+        }
+    }
+
+    /**
      * 宿主主动把一个状态推给页面（返回键在本页内回退、播放回来刷新等）。
      * 与页面自己发起的 invoke 共用同一条回传通道。
      */
     public void deliver(String requestId, JSONObject result) {
         if (result == null) result = new JSONObject();
+        proxyPics(result);
         pending.put(requestId, new Slot(encode(result.toString())));
         String script = "window.HikerView && window.HikerView.onResult(" + JSONObject.quote(requestId) + ")";
         web.post(() -> web.evaluateJavascript(script, null));
