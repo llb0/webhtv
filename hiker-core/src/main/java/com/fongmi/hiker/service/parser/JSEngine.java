@@ -39,7 +39,7 @@ import org.mozilla.javascript.BaseFunction;
 import org.mozilla.javascript.ConsString;
 import org.mozilla.javascript.Context;
 import org.mozilla.javascript.ContextFactory;
-import org.mozilla.javascript.IdFunctionObject;
+import org.mozilla.javascript.Function;
 import org.mozilla.javascript.IdScriptableObject;
 import org.mozilla.javascript.ImporterTopLevel;
 import org.mozilla.javascript.JavaScriptException;
@@ -513,13 +513,13 @@ public class JSEngine {
         org.mozilla.javascript.Context rhino = org.mozilla.javascript.Context.enter();
         initRhino(rhino);
         try {
-            Scriptable scope = rhino.initStandardObjects();
-            ImporterTopLevel.init(rhino, scope, false);
-            HikerPackages.install(scope); // java.net.URL 交给宿主：规则自建连接不再依赖平台内部类可见性
-            
+            Scriptable scope = newScope(rhino);
             ScriptableObject.putProperty(scope, "javaContext", org.mozilla.javascript.Context.javaToJS(this, scope));//配置属性 javaContext:当前类JSEngine的上下文
             ScriptableObject.putProperty(scope, "javaLoader", org.mozilla.javascript.Context.javaToJS(clazz.getClassLoader(), scope));//配置属性 javaLoader:当前类的JSEngine的类加载器
             predefineCjkUndefined(jsStr, scope);
+            // 脚本自己 eval 的页面模块（hiker://page/xx）不经过任何入口，只有把这条规则的页表也扫一遍，
+            // 模块里的裸中文引用才兜得住（见 predefineCjkInRulePages 的方法说明）。
+            predefineCjkInRulePages(rule, scope);
             Object re;
             try {
                 re = rhino.evaluateString(scope, js, clazz.getSimpleName(), 1, null);
@@ -584,6 +584,19 @@ public class JSEngine {
         rhino.setLanguageVersion(200);
     }
 
+    /**
+     * 建一个新的 JS 作用域：标准对象 + 导入器 + 宿主类。
+     *
+     * <p>所有求值入口（页面脚本、回调脚本、代理脚本、图片解密）都从这里取作用域，
+     * 以后加入口不会再各写一份、漏掉 javaContext/javaLoader 这类公共注入。
+     */
+    private Scriptable newScope(org.mozilla.javascript.Context rhino) {
+        Scriptable scope = rhino.initStandardObjects();
+        ImporterTopLevel.init(rhino, scope, false);
+        HikerPackages.install(scope); // java.net.URL 交给宿主：规则自建连接不再依赖平台内部类可见性
+        return scope;
+    }
+
     /** 「名字里带中文」的标识符：只有这种名字才做 undefined 兜底。 */
     private static final java.util.regex.Pattern CJK_NAME = java.util.regex.Pattern
             .compile("[A-Za-z0-9_$\\u4e00-\\u9fff]*[\\u4e00-\\u9fff][A-Za-z0-9_$\\u4e00-\\u9fff]*");
@@ -620,21 +633,22 @@ public class JSEngine {
      * </ul>
      */
     private void predefineCjkUndefined(String source, Scriptable scope) {
+        predefineCjkUndefined(source, scope, null);
+    }
+
+    /**
+     * 同 {@link #predefineCjkUndefined(String, Scriptable)}，但把 {@code skipDeclared} 里的名字也算作「已声明」。
+     *
+     * <p>跨页扫描用：某页用 {@code const} 声明过的名字，别的页即使只是裸引用也不能预置成 undefined ——
+     * 否则后续页执行到那条 {@code const} 时会与已存在的全局属性撞成 redeclaration，
+     * 把一个本来能跑的站直接打成白页（比不兜底更糟）。
+     */
+    private void predefineCjkUndefined(String source, Scriptable scope, java.util.Set<String> skipDeclared) {
         if (StringUtil.isEmpty(source) || scope == null) return;
         String code = stripComments(source);
         java.util.Set<String> declared = new java.util.HashSet<>();
-        java.util.regex.Matcher dm = DECLARED_NAME.matcher(code);
-        while (dm.find()) declared.add(dm.group(1));
-        java.util.regex.Matcher pm = FUNC_PARAMS.matcher(code);
-        while (pm.find()) {
-            String[] parts = pm.group(1).split(",");
-            for (String part : parts) {
-                String name = part.trim();
-                int eq = name.indexOf('=');
-                if (eq >= 0) name = name.substring(0, eq).trim();
-                if (!name.isEmpty()) declared.add(name);
-            }
-        }
+        collectDeclaredNames(code, declared);
+        if (skipDeclared != null) declared.addAll(skipDeclared);
         java.util.Set<String> names = new java.util.LinkedHashSet<>();
         java.util.regex.Matcher nm = CJK_NAME.matcher(code);
         while (nm.find()) names.add(nm.group());
@@ -652,6 +666,71 @@ public class JSEngine {
         }
         HikerLog.host("WARN", "规则引用了未声明的中文标识符，已按 undefined 兜底（本体同样会抛 ReferenceError）：%s",
                 joined.toString());
+    }
+
+    /** 收集一段（已剥注释的）代码里真正声明过的名字：{@code var/let/const/function} 与函数形参。 */
+    private static void collectDeclaredNames(String code, java.util.Set<String> out) {
+        if (StringUtil.isEmpty(code) || out == null) return;
+        java.util.regex.Matcher dm = DECLARED_NAME.matcher(code);
+        while (dm.find()) out.add(dm.group(1));
+        java.util.regex.Matcher pm = FUNC_PARAMS.matcher(code);
+        while (pm.find()) {
+            String[] parts = pm.group(1).split(",");
+            for (String part : parts) {
+                String name = part.trim();
+                int eq = name.indexOf('=');
+                if (eq >= 0) name = name.substring(0, eq).trim();
+                if (!name.isEmpty()) out.add(name);
+            }
+        }
+    }
+
+    /**
+     * 把中文兜底扩到「这条规则的所有页」，覆盖规则脚本自己 eval 出来的那段代码。
+     *
+     * <p>规则普遍写 {@code eval(JSON.parse(fetch('hiker://page/xx')).rule)}：被 eval 的页面模块
+     * 不经过宿主的任何求值入口，入口上按 {@code jsStr} 做的预置看不见它。日志实证（阅动漫母版 + 24 子源）：
+     * 子源把 {@code const 分类颜色} 整行注释掉、后面照旧引用，点「分类」时 eval 出来的 dtfl 页在
+     * 第二层 eval 抛 {@code ReferenceError: "分类颜色" 未定义}（{@code JSEngine#1467(eval)#1(eval)} 行数 2），
+     * 整页解析失败、items=0，而同一页「首页」「周表」都正常。
+     *
+     * <p>为什么不去包 {@code eval} 本身：替换全局 eval 会把 direct eval 变成间接 eval，
+     * 被 eval 的代码再也看不到调用方的局部变量 —— 伤害面远大于本缺陷。这里只做「预置成 undefined」，
+     * 一个字符的 JS 语义都不改。
+     *
+     * <p>页表取三层（本页活对象 → 脚本换上的那份 → 首次快照），跨页声明过的名字统一跳过，
+     * 避免不同页之间「一页声明、一页裸引用」被预置后撞 redeclaration。
+     */
+    private void predefineCjkInRulePages(Object rule, Scriptable scope) {
+        try {
+            if (scope == null) return;
+            JSONObject object = ruleObjectOf(rule);
+            if (object == null) return;
+            java.util.List<JSONArray> tables = pageTablesOf(object, object.getString("title"));
+            if (tables == null || tables.isEmpty()) return;
+            java.util.Set<String> declaredAnywhere = new java.util.HashSet<>();
+            for (JSONArray pages : tables) {
+                if (pages == null) continue;
+                for (int i = 0; i < pages.size(); i++) {
+                    JSONObject page = pages.getJSONObject(i);
+                    if (page == null) continue;
+                    collectDeclaredNames(stripComments(page.getString("rule")), declaredAnywhere);
+                    collectDeclaredNames(stripComments(page.getString("preRule")), declaredAnywhere);
+                }
+            }
+            for (JSONArray pages : tables) {
+                if (pages == null) continue;
+                for (int i = 0; i < pages.size(); i++) {
+                    JSONObject page = pages.getJSONObject(i);
+                    if (page == null) continue;
+                    predefineCjkUndefined(page.getString("rule"), scope, declaredAnywhere);
+                    predefineCjkUndefined(page.getString("preRule"), scope, declaredAnywhere);
+                }
+            }
+        } catch (Throwable e) {
+            // 扫描失败不能把页面求值带崩：退回「只按入口脚本兜底」的老行为，但必须留痕，不静默。
+            HikerLog.w("规则页表中文兜底扫描失败（退回仅入口兜底）：%s", e.toString());
+        }
     }
 
     /**
@@ -736,10 +815,7 @@ public class JSEngine {
         org.mozilla.javascript.Context rhino = org.mozilla.javascript.Context.enter();
         initRhino(rhino);
         try {
-            Scriptable scope = rhino.initStandardObjects();
-            ImporterTopLevel.init(rhino, scope, false);
-            HikerPackages.install(scope); // java.net.URL 交给宿主：规则自建连接不再依赖平台内部类可见性
-            
+            Scriptable scope = newScope(rhino);
             ScriptableObject.putProperty(scope, "javaContext", org.mozilla.javascript.Context.javaToJS(this, scope));//配置属性 javaContext:当前类JSEngine的上下文
             ScriptableObject.putProperty(scope, "javaLoader", org.mozilla.javascript.Context.javaToJS(clazz.getClassLoader(), scope));//配置属性 javaLoader:当前类的JSEngine的类加载器
             predefineCjkUndefined(js, scope);
@@ -2207,9 +2283,7 @@ public class JSEngine {
         Context rhino = Context.enter();
         initRhino(rhino);
         try {
-            Scriptable scope = rhino.initStandardObjects();
-            ImporterTopLevel.init(rhino, scope, false);
-            HikerPackages.install(scope); // java.net.URL 交给宿主：规则自建连接不再依赖平台内部类可见性
+            Scriptable scope = newScope(rhino);
             ScriptableObject.putProperty(scope, "javaContext", Context.javaToJS(this, scope));
             ScriptableObject.putProperty(scope, "javaLoader", Context.javaToJS(clazz.getClassLoader(), scope));
             predefineCjkUndefined(js, scope);
@@ -2796,19 +2870,33 @@ public class JSEngine {
      */
     private Object evalWithEvalFunction(Object evalObj, String code, Object importParam) throws Exception {
         Context context = Context.getCurrentContext();
-        Scriptable scope = ((IdFunctionObject) evalObj).getParentScope();
+        // 按 Function 转而不是 IdFunctionObject：规则脚本传下来的是作用域里的 eval，
+        // 它对宿主来说是个不透明的 JS 函数，按具体实现类强转只是碰巧能用，换个包装就炸在这里。
+        Function fn = asEvalFunction(evalObj);
+        Scriptable scope = ((Scriptable) evalObj).getParentScope();
         // 模块体是在调用方 scope 里 eval 的，但它引用的常量未必在当前页脚本里出现过：
         // 母版把「动态分类」主体放在外层文件（yd_page_dtfl.js）里，用 分类颜色 / 随机颜色 这类
         // 由调用页声明的常量；调用页漏声明（或整行被注释）时，抛在模块体内，报错栈指向 eval 第 2 行，
         // 看不出是哪条脚本。预置必须在这里做，覆盖「模块里的裸中文引用」。
         predefineCjkUndefined(code, scope);
-        if (importParam == null) return ((IdFunctionObject) evalObj).call(context, scope, scope, new Object[]{code});
+        if (importParam == null) return fn.call(context, scope, scope, new Object[]{code});
         ScriptableObject.putProperty(scope, "__hkImportParam", importParam);
         try {
-            return ((IdFunctionObject) evalObj).call(context, scope, scope, new Object[]{code});
+            return fn.call(context, scope, scope, new Object[]{code});
         } finally {
             ScriptableObject.putProperty(scope, "__hkImportParam", Undefined.instance);
         }
+    }
+
+    /**
+     * 把规则脚本传下来的 {@code eval} 认成可调用的 Function，并给出「不是 eval 就得说清楚」的报错。
+     *
+     * <p>以前直接 {@code (IdFunctionObject)} 强转：规则传下来的若不是那个具体实现类，
+     * ClassCastException 又会被 {@code require} 的 catch 吞成「模块执行失败」，看不出根因。
+     */
+    private static Function asEvalFunction(Object evalObj) {
+        if (evalObj instanceof Function && evalObj instanceof Scriptable) return (Function) evalObj;
+        throw new IllegalArgumentException("eval 参数不是函数：" + (evalObj == null ? "null" : evalObj.getClass().getName()));
     }
 
     /**
@@ -5836,9 +5924,7 @@ public class JSEngine {
         org.mozilla.javascript.Context rhino = org.mozilla.javascript.Context.enter();
         initRhino(rhino);
         try {
-            Scriptable scope = rhino.initStandardObjects();
-            ImporterTopLevel.init(rhino, scope, false);
-            HikerPackages.install(scope); // java.net.URL 交给宿主：规则自建连接不再依赖平台内部类可见性
+            Scriptable scope = newScope(rhino);
             ScriptableObject.putProperty(scope, "javaContext", org.mozilla.javascript.Context.javaToJS(this, scope));
             ScriptableObject.putProperty(scope, "javaLoader", org.mozilla.javascript.Context.javaToJS(clazz.getClassLoader(), scope));
             JSONObject header = new JSONObject();
