@@ -6593,6 +6593,22 @@ public class HikerSpider extends Spider {
     }
 
     /**
+     * 「点了换本页 / 换到本页某一层」的状态 chip 卡：跳转由脚本自己接管，卡片本身没有可抓地址。
+     *
+     * <p>判据与 {@link #isModuleSwitch} 完全一致，只去掉 col_type 那一层限制 ——
+     * 那一版只认 {@code icon*}，可海阔里同语义的按钮大量是 {@code scroll_button}
+     * （爱壹帆分类页的电影/连续剧/综艺/动漫 就是一排 scroll_button）。少认一个类型，
+     * 这一排 chip 在宿主里就既进不了筛选条、也进不了列表，用户彻底点不到。
+     */
+    private boolean isStateChipCard(ArticleList item) {
+        if (item == null) return false;
+        String url = item.getUrl() == null ? "" : item.getUrl().trim();
+        if (TextUtils.isEmpty(url)) return false;
+        if (!url.contains("@lazyRule=") || !url.contains("refreshPage")) return false;
+        return !url.contains("@rule=");
+    }
+
+    /**
      * 本页的「大类行」：连续一段 icon* 切换卡（中间允许 blank_block/line 这类排版占位），至少两项。
      *
      * <p>只取第一段：一页里若有多段图标切换（如上排模块 + 下排频道），先出现的那段是整页模块切换，
@@ -7934,9 +7950,20 @@ public class HikerSpider extends Spider {
      * 两处都没占的，才由 {@link #toVodList} 做成 {@code vod_tag=folder} 的二级目录。
      */
     private java.util.Set<String> chipCardUrlsInUse(List<ArticleList> items) {
+        return chipCardUrlsInUse(items, true);
+    }
+
+    /**
+     * @param includeClassBar 这一层有没有渲染分类栏。首页/分类页有；<b>目录层（二级列表）没有</b> ——
+     *        {@code dirContent} 不下发 classes，{@code Result.getSubDirs} 也没有任何消费方，
+     *        这一层的「分类行」只能靠筛选条交付。把它当分类栏占用，就是把这一排 chip
+     *        从列表里剔掉、又没有任何一处显示它（日志实证：爱壹帆点进「分类」二级目录，
+     *        电影/连续剧/综艺/动漫 四张 tab 卡在宿主里彻底消失，进不去任何分类）。
+     */
+    private java.util.Set<String> chipCardUrlsInUse(List<ArticleList> items, boolean includeClassBar) {
         java.util.Set<String> used = new java.util.HashSet<>();
         if (items == null || items.isEmpty()) return used;
-        List<ArticleList> bar = pickClassRow(items);
+        List<ArticleList> bar = includeClassBar ? pickClassRow(items) : null;
         if (bar != null) {
             for (ArticleList it : bar) {
                 if (it == null) continue;
@@ -9354,6 +9381,19 @@ public class HikerSpider extends Spider {
     private JSONArray toVodList(ArticleListRule rule, List<ArticleList> items, boolean allowDetail,
                                 String enterAddr, String enterParams, String reverseTitle,
                                 List<ArticleList> rawItems) throws Exception {
+        return toVodList(rule, items, allowDetail, enterAddr, enterParams, reverseTitle, rawItems, null, true);
+    }
+
+    /**
+     * @param extraTaken     本层已经下发给宿主的「筛选条/分类栏」里出现的地址。剔除判据只认这份，
+     *                       保证「从列表里拿掉的」与「界面上真的能点的」是同一批（用户口径：
+     *                       排除它之前，先比较分类和筛选里到底有没有它）。
+     * @param classBarExists 这一层有没有分类栏。目录层为 false：那里只有筛选条，分类栏并不存在。
+     */
+    private JSONArray toVodList(ArticleListRule rule, List<ArticleList> items, boolean allowDetail,
+                                String enterAddr, String enterParams, String reverseTitle,
+                                List<ArticleList> rawItems, java.util.Set<String> extraTaken,
+                                boolean classBarExists) throws Exception {
         logItemShapes(rule, items);
         JSONArray list = new JSONArray();
         if (items == null) return list;
@@ -9376,10 +9416,12 @@ public class HikerSpider extends Spider {
         // 必须拿<b>过滤前</b>的原始条目去算：分类栏与筛选条就是从那些控件行里切出来的，
         // 传过滤后的这份等于让 chipCardUrlsInUse 重算一个空分类栏，判据恒成立。
         List<ArticleList> raw = rawItems == null || rawItems.isEmpty() ? items : rawItems;
-        java.util.Set<String> takenCardUrls = chipCardUrlsInUse(raw);
+        java.util.Set<String> takenCardUrls = chipCardUrlsInUse(raw, classBarExists);
+        if (extraTaken != null) takenCardUrls.addAll(extraTaken);
         // 分类栏那一行本身也不能再出一张同级目录卡：同一个地址在 chips 里已经是一个可点的标签，
         // 列表里再来一张一模一样的等于同一条入口出现两次。
-        List<ArticleList> classRow = pickClassRow(raw);
+        // 没有分类栏的层（目录层）不适用这条：那里这排 chip 只能由筛选条交出去。
+        List<ArticleList> classRow = classBarExists ? pickClassRow(raw) : null;
         for (ArticleList item : items) {
             if (item == null) {
                 emptyItems++;
@@ -9427,7 +9469,7 @@ public class HikerSpider extends Spider {
             // 归属优先级（这类卡一页出现多张时按这个顺序定，每张只归一处）：
             // 分类栏 → 筛选条 → 二级目录。前两处已经被占用的不再出卡，否则老小程序会多一条重复入口。
             if (isModuleSwitch(item) && !url.contains("toast://") && !takenCardUrls.contains(url)
-                    && !containsSame(classRow, item)) {
+                    && (classRow == null || !containsSame(classRow, item))) {
                 vod.put("vod_id", CATE_ID + encode("", title, url, null, null, null));
                 vod.put("vod_tag", "folder");
                 list.put(vod);
@@ -9435,6 +9477,25 @@ public class HikerSpider extends Spider {
                 continue;
             }
             if (isClickOnlyCard(url)) {
+                // 纯点击卡的剔除前提是「这一下点击在界面上另有出口」（分类栏或筛选条里已经有它）。
+                // 没有出口时不能剔除：那等于把整页唯一的入口吞掉（爱壹帆点进分类二级目录，
+                // 电影/连续剧/综艺/动漫 这排 tab 既不在筛选条、也不在列表，任何分类都进不去）。
+                // 交成二级目录卡：点一下就是在原生列表上新压一层，由 dynContent 重放它那段脚本。
+                // 剔除前提是「界面上另有出口」。出口只认调用方这一次**真正下发**的那批选项
+                // （extraTaken，按地址 + 标题两把键核对：值可能是原脚本，也可能被 chipScriptFor
+                // 回填成缓存里的那份，只比地址会漏判）。不认 toVodList 自己按页面形状猜的那份
+                // （{@link #chipCardUrlsInUse} 会把「这一排像分类栏」的整行都算进去）——
+                // 那正是「列表里已被剔掉、界面上却没有」的成因。
+                boolean laid = extraTaken != null
+                        && (extraTaken.contains(url) || extraTaken.contains("n:" + title));
+                if (!classBarExists && !laid && isStateChipCard(item)) {
+                    vod.put("vod_id", CATE_ID + encode("", title, url, null, null, null));
+                    vod.put("vod_tag", "folder");
+                    list.put(vod);
+                    SpiderDebug.log(TAG, "toVodList 纯点击卡未被分类/筛选收走，按二级目录交付 name=%s url=%s",
+                            title, briefUrl(url));
+                    continue;
+                }
                 skippedClickCard++;
                 SpiderDebug.log(TAG, "toVodList 剔除纯点击卡（点了只是切分类/刷新，无可抓地址） name=%s url=%s", title, url);
                 continue;
@@ -9671,6 +9732,37 @@ public class HikerSpider extends Spider {
                     path, briefUrl(url));
         }
         return detail;
+    }
+
+    /**
+     * 一次下发的 {@code filters} 里所有选项的身份键：地址一份、标题一份（前缀 {@code n:}）。
+     *
+     * <p>列表剔卡时按这两把键核对 —— 「要从列表里拿掉它，先看界面上是不是真的有它」。
+     * 只比地址不够：chipScriptFor 会把选中项的空地址按缓存回填成真实脚本，
+     * 与条目上的原始地址不一致，那种项会被误判成「不在筛选里」。
+     */
+    private static java.util.Set<String> filterTokensOf(JSONObject filters) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        if (filters == null) return out;
+        java.util.Iterator<String> tids = filters.keys();
+        while (tids.hasNext()) {
+            JSONArray groups = filters.optJSONArray(tids.next());
+            if (groups == null) continue;
+            for (int g = 0; g < groups.length(); g++) {
+                JSONObject group = groups.optJSONObject(g);
+                JSONArray values = group == null ? null : group.optJSONArray("value");
+                if (values == null) continue;
+                for (int i = 0; i < values.length(); i++) {
+                    JSONObject value = values.optJSONObject(i);
+                    if (value == null) continue;
+                    String v = value.optString("v");
+                    if (!TextUtils.isEmpty(v) && !isBlankChipUrl(v)) out.add(v);
+                    String n = value.optString("n");
+                    if (!TextUtils.isEmpty(n)) out.add("n:" + n);
+                }
+            }
+        }
+        return out;
     }
 
     /** 本规则 pages 表：path → 该页规则体。解析失败返回空表（判定退化为原来的目录语义）。 */
@@ -10208,9 +10300,6 @@ public class HikerSpider extends Spider {
         if (TextUtils.isEmpty(article)) article = articleBodyOf(items, bodyMinChars(next));
         JSONArray list;
         JSONObject dirFilters = new JSONObject();
-        // 这一层的子类标签（{tid:[{type_id,type_name}]}）：只有推出来的目录层才有，
-        // 首页/分类页不下发 —— 第一页的组全部进原生筛选。
-        JSONObject subdirs = new JSONObject();
         if (!TextUtils.isEmpty(article)) {
             String title = articleTitle(items);
             if (TextUtils.isEmpty(title)) title = data.optString("n");
@@ -10231,70 +10320,54 @@ public class HikerSpider extends Spider {
             // 宿主会把那张卡当「这一页的第 2 条」追加到同一个列表里。
             String asDetail = isReadRule(next) || page > 1 ? "" : detailShapeOf(next, usable, pageUrl, data);
             if (!TextUtils.isEmpty(asDetail)) return asDetail;
-            // 这一页自己的子类图标行（分类/热门/评书/榜单/我的）做成「分类」筛选组，
-            // 随本页响应一起交给宿主（TypeFragment 会把它挂成筛选条），同时记进缓存供首页再装配一次；
-            // 做成筛选后就不能再当海报排进列表，否则就是几张没有封面、点了没反应的空卡。
-            // 本页子类/榜档那一行：在「点开之后的目录层」按顶部 chip 标签交付（点一项再推一层，
-            // 层层嵌套、逐层返回）；它不再同时进「分类」筛选组 —— 同一条行既当标签又当筛选项，
-            // 用户点哪边都别扭。first page（首页/分类页）由 chipFilterGroups 收进原生筛选。
-            // 目录层的这一排 chip 允许「只有一排同键 chip 且本页没有 ⇄」的兜底：
-            // 那一层没有站点组出口，不收就整页空白（故事会点开一期只剩栏目 chip 就是这样）。
-            JSONArray subDirs = isReadRule(next) || page > 1 ? new JSONArray() : subDirsOf(items, true);
-            // 这一层能出的筛选组（宿主在同一页上算的那一套）已经把这条行收进去了 ——
-            // 典型：音乐/听书的 18 个「抖音/经典/情歌…」既是站点组的一部分，又被当成顶部标签，
-            // 用户点标签只是把同一页再推一层，等于没反应。这种情况只留筛选，不挂标签。
+            // 这一层的筛选组（宿主在同一页上算的那一套）。目录层传 classRow=null：这一层没有分类栏，
+            // 那排「点了换本页」的 chip 只能由筛选条交出去（chipFilterGroups 的 ④ 收无名状态 chip 行），
+            // 不能像首页那样因为「它已经在分类栏里」被跳过 —— 跳过就等于谁也没收它（爱壹帆的分类 tab）。
+            // 目录层还允许「只有一排同键 chip 且本页没有 ⇄」的兜底：那一层没有站点组出口，
+            // 不收就整页空白（故事会点开一期只剩栏目 chip 就是这样）。
             JSONArray layerGroups = isReadRule(next) || page > 1 ? new JSONArray() : chipFilterGroups(items, null);
-            if (subDirs.length() > 0 && rowAlreadyFiltered(layerGroups, subDirs)) {
-                SpiderDebug.log(TAG, "dirContent 子类行已在筛选组里可切换，不重复挂顶部标签 url=%s 项=%d 组=%d",
-                        url, subDirs.length(), layerGroups.length());
-                subDirs = new JSONArray();
-            }
-            // 这一层排完只剩 0 张海报（典型：点错了进到一张只有 chip 的页），顶部标签就是唯一出口：
-            // 那样用户必须先点标签才能看到内容，等于把「点海报」变成了「先点标签」。
-            // 这种层不出标签，把这一排 chip 交回筛选条，用户直接用漏斗换值。
             List<ArticleList> contentList = isReadRule(next) ? usable : contents(usable);
             // 「本页参数」取进这一层时那一份（8943 行落的 PAGE_PARAMS_CACHE）：payload 里的 p
             // 可能已经是空 {} —— 本页脚本会把 MY_RULE.params 换成子站的空对象并被回写进来。
             // 可展开栏目的卡片要靠它把 MY_PARAMS 原样带回去重算本页，丢了就只剩
             // {RULE, isIndex, pageTitle} 里的 RULE undefined。
             String layerParams = !TextUtils.isEmpty(params) ? params : PAGE_PARAMS_CACHE.get(siteId);
-            if (subDirs.length() > 0 && toVodList(next, contentList, false, url, layerParams,
-                    parent == null ? null : parent.getTitle(), items).length() == 0) {
-                SpiderDebug.log(TAG, "dirContent 只有 chip 没有海报，改按筛选组交付（不挂顶部标签） url=%s", url);
-                subDirs = new JSONArray();
-            }
-            if (subDirs.length() == 0) {
-                // 没标签时这一排 chip 走筛选组：优先交「宿主在同一页上会算出的那套组」，
-                // 只换 tid 把它挂到这一层上；算不出来才退回单一的「分类」组。
-                String tid = encode(DIR_ID, data.optString("n"), url, params, null, null);
-                if (layerGroups.length() > 0 && !TextUtils.isEmpty(tid)) {
-                    JSONObject filters = new JSONObject();
-                    filters.put(tid, layerGroups);
-                    // 这一排子类项是「本层自己的 chip」：之后在本层点筛选，换页型项的换页重放才被允许。
-                    registerLayerChips(layerChipKey(siteId, url), layerGroups);
-                    cacheFilters(filters);
-                    dirFilters = filters;
-                    SpiderDebug.log(TAG, "dirContent 子类行走筛选组 组=%d tid=%s", layerGroups.length(), briefUrl(tid));
+            // tid 与 dirClasses 给这一层算的必须完全一致：宿主按当前的 type_id 取这条筛选行。
+            String tid = encode(DIR_ID, data.optString("n"), url, params, null, null);
+            dirFilters = new JSONObject();
+            if (!TextUtils.isEmpty(tid) && layerGroups.length() > 0) {
+                dirFilters.put(tid, layerGroups);
+                // 这一排子类项是「本层自己的 chip」：之后在本层点筛选，换页型项的换页重放才被允许。
+                registerLayerChips(layerChipKey(siteId, url), layerGroups);
+                cacheFilters(dirFilters);
+                SpiderDebug.log(TAG, "dirContent 子类行走筛选组 组=%d tid=%s", layerGroups.length(), briefUrl(tid));
+            } else if (!TextUtils.isEmpty(tid)) {
+                // 宿主那套组没收它（这排 chip 形状特殊：没有组名、也不是它认的那几种状态行），
+                // 但这一层确实只有这一排可点的东西 —— 直接收成「分类」组，保证筛选条上一定有它。
+                JSONArray chips = isReadRule(next) || page > 1 ? new JSONArray() : subChipValues(items, null, true);
+                if (chips.length() >= 2) {
+                    JSONArray groups = new JSONArray();
+                    groups.put(chipGroup("分类", chips));
+                    dirFilters.put(tid, groups);
+                    registerLayerChips(layerChipKey(siteId, url), groups);
+                    cacheFilters(dirFilters);
+                    SpiderDebug.log(TAG, "dirContent 子类行宿主组没收到，直接挂分类筛选组 选项=%d tid=%s",
+                            chips.length(), briefUrl(tid));
                 } else {
                     dirFilters = isReadRule(next) ? new JSONObject() : dirSubFilters(data.optString("n"), url, params, items, true);
                 }
             } else {
-                // tid 与 dirClasses 给这一层算的必须完全一致：宿主按当前的 type_id 取这条标签行。
-                String tid = encode(DIR_ID, data.optString("n"), url, params, null, null);
-                if (!TextUtils.isEmpty(tid)) {
-                    subdirs.put(tid, subDirs);
-                    dirFilters = new JSONObject();
-                    SpiderDebug.log(TAG, "dirContent 子类行 → 顶部目录标签 tid=%s 项=%d", briefUrl(tid), subDirs.length());
-                } else {
-                    dirFilters = isReadRule(next) ? new JSONObject() : dirSubFilters(data.optString("n"), url, params, items, true);
-                }
+                dirFilters = isReadRule(next) ? new JSONObject() : dirSubFilters(data.optString("n"), url, params, items, true);
             }
+            // 交给列表的「已被筛选条占用」集合：只认这一次真正下发出去的那批选项（地址 + 标题两种键）。
+            // 用户口径：要把它从列表里排除，先比较分类和筛选里到底有没有它。
+            java.util.Set<String> laidTaken = filterTokensOf(dirFilters);
             // 列表只排内容条目：这一页的子类图标行（分类/热门/评书/榜单/我的）、分区标题行
             // （「▐ 必听推荐」这种 text_1）、搜索输入框、按钮控件都不是海报，跟首页/分类页同一套过滤。
             // 以前目录页把原始条目整份当海报排出去，页面上就先是几张「图标当海报」的空卡，
             // 后面才轮到正片。
-            list = toVodList(next, isReadRule(next) ? usable : contents(usable), false, url, layerParams,
-                    parent == null ? null : parent.getTitle(), items);
+            list = toVodList(next, contentList, false, url, layerParams,
+                    parent == null ? null : parent.getTitle(), items, laidTaken, false);
         }
         SpiderDebug.log(TAG, "dirContent id=%s url=%s items=%d cost=%dms", siteId, url, list.length(), System.currentTimeMillis() - start);
         if (list.length() > 0 && page > 1 && sameAsLastPage(siteId + "|dir|" + url + "|" + params, list)) {
@@ -10334,7 +10407,10 @@ public class HikerSpider extends Spider {
         root.put("total", list.length());
         root.put("list", list);
         if (dirFilters.length() > 0) root.put("filters", dirFilters);
-        if (subdirs.length() > 0) root.put("subdirs", subdirs);
+        // 「顶部目录标签」（subdirs）这条路已经封掉：Result.getSubDirs 全仓库没有一个调用者，
+        // 目录层也不下发 classes（dirClasses 只给分类页的 categories 用），这条行挂上去就是
+        // 一个谁也不会打开的抽屉 —— 同一排 chip 既不在筛选条、又从列表里被剔掉，页面上什么都不剩。
+        // 现在这一层只有两种交付形态：筛选条（本响应的 filters）和列表。
         return root.toString();
     }
 
@@ -10568,64 +10644,6 @@ public class HikerSpider extends Spider {
      * <p>以前只写缓存不随响应返回，表现就是「进这个分类永远没有筛选条」——首页那一次装配发生在这条
      * 筛选组被算出来之前，下次进站才会并进去，等于第一次和之后每一次都不生效。
      */
-    /**
-     * 本页子类/榜档那一行 → **目录标签**条目（点一项 openFolder 再推一层）。
-     *
-     * <p>取值口径与筛选那一组同源（{@link #chipsGroupValues}：去组名、去折叠、去平台切换器、
-     * 选中项空地址用同名缓存回填），只是交付形态换成可点开的目录 type_id。
-     * 只在推出来的目录层调用；首页/分类页的组一律进原生筛选。
-     */
-    /**
-     * @param rescueOnSiteOnly 目录层传 true：本页只有一排「站点层形状」的 chip 且没有 ⇄ 时，
-     *                         照样把它们当这一层的子类（见 {@link #rescueSiteOnlyRow}）。
-     */
-    private JSONArray subDirsOf(List<ArticleList> items, boolean rescueOnSiteOnly) throws Exception {
-        JSONArray dirs = new JSONArray();
-        if (items == null) return dirs;
-        List<ArticleList> classRow = pickClassRow(items);
-        JSONArray chips = classRow == null ? new JSONArray() : chipsGroupValues(classRow);
-        if (chips.length() == 0) chips = subChipValues(items, null, rescueOnSiteOnly);
-        for (int i = 0; i < chips.length(); i++) {
-            JSONObject chip = chips.optJSONObject(i);
-            if (chip == null) continue;
-            String title = chip.optString("n");
-            String url = chip.optString("v");
-            if (TextUtils.isEmpty(title) || TextUtils.isEmpty(url)) continue;
-            JSONObject dir = new JSONObject();
-            dir.put("type_id", CATE_ID + encode("", title, url, null, null, null));
-            dir.put("type_name", title);
-            dirs.put(dir);
-        }
-        return dirs;
-    }
-
-    /**
-     * 这一层的子类行是不是已经被筛选组完整覆盖（同一条行既在筛选里可切换、又当顶部标签挂着，
-     * 两处都显得没作用：点标签等于把同一页再推一层）。覆盖就只留筛选，别重复挂标签。
-     */
-    private boolean rowAlreadyFiltered(JSONArray groups, JSONArray row) {
-        if (groups == null || row == null || row.length() == 0) return false;
-        java.util.List<String> names = new java.util.ArrayList<>();
-        for (int i = 0; i < row.length(); i++) {
-            JSONObject item = row.optJSONObject(i);
-            String name = item == null ? "" : item.optString("type_name");
-            if (!TextUtils.isEmpty(name)) names.add(name);
-        }
-        if (names.isEmpty()) return false;
-        for (int g = 0; g < groups.length(); g++) {
-            JSONObject group = groups.optJSONObject(g);
-            JSONArray values = group == null ? null : group.optJSONArray("value");
-            if (values == null) continue;
-            java.util.Set<String> groupNames = new java.util.HashSet<>();
-            for (int i = 0; i < values.length(); i++) {
-                JSONObject value = values.optJSONObject(i);
-                if (value != null) groupNames.add(value.optString("n"));
-            }
-            if (groupNames.containsAll(names)) return true;
-        }
-        return false;
-    }
-
     /**
      * @param rescueOnSiteOnly 目录层传 true：本页只有一排「站点层形状」的 chip 且没有 ⇄ 时，
      *                         把它们收成「分类」组（见 {@link #rescueSiteOnlyRow}）。
