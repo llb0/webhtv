@@ -323,6 +323,13 @@ final class WebHomeThemeBridge {
         WebHomeTarget target = context.target;
         boolean themed = target != null && target.isV2()
                 && target.getManifest().getPage(WebThemePage.DETAIL) != null;
+        // 海阔的筛选/排序 chip（伪页 + @lazyRule + refreshPage）点它只该「换本页状态 + 重算本页」，
+        // 不能开详情：以前一律往下走，网页主题里点首页那个「分类」按钮就等于打开了那张「1 集」的
+        // 假详情，列表一点没换。网页主题的列表是网页自己画的，「重算本页」就是让它重载一次。
+        if (com.fongmi.android.tv.plugin.hiker.HikerSpider.runPageChip(site.getKey(), vodId)) {
+            SpiderDebug.log("webhome", "点击命中海阔状态 chip，重载本页 key=%s", site.getKey());
+            return reload(active);
+        }
         postIfActive(active, () -> {
             // 猫源配置站点的动作项（设置页、弹幕服务）点了本意是开网页，不是看片；
             // 详情页会先建起来闪一下，所以在这里先分流，和原生列表入口一致
