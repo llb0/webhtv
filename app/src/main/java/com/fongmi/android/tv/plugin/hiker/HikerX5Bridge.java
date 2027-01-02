@@ -71,11 +71,22 @@ public class HikerX5Bridge {
     private volatile String internalJs;
     /** 视图已释放：之后再进来的网页调用一律按空操作，别去碰已 destroy 的 WebView。 */
     private volatile boolean destroyed;
+    /**
+     * 当前 WebView 的 UA，<b>只在主线程读</b>。
+     *
+     * <p>{@code @JavascriptInterface} 的方法跑在 JavaBridge 线程上，那里读
+     * {@code web.getSettings().getUserAgentString()} 会被内核直接拒绝（日志实证：
+     * {@code RuntimeException: A WebView method was called on thread 'JavaBridge'}），
+     * {@code isPc} 于是永远返回 "false"，{@code getUa} 返回空串 —— 网页块按手机 UA 走分支、取不到 UA 去拼请求头。
+     * 所以由 {@link HikerViewPanel#setupWeb()}（主线程）读好交进来，这里只读缓存。
+     */
+    private volatile String ua;
 
-    public HikerX5Bridge(WebView web, HikerPageSession session, HikerViewBridge.Host host) {
+    public HikerX5Bridge(WebView web, HikerPageSession session, HikerViewBridge.Host host, String ua) {
         this.web = web;
         this.session = session;
         this.host = host;
+        this.ua = ua == null ? "" : ua;
     }
 
     public void destroy() {
@@ -512,27 +523,12 @@ public class HikerX5Bridge {
     /** 本体 {@code isPc}：当前 UA 是不是「PC 桌面」那一档。theme.js 在 eval 阶段就会调它。 */
     @JavascriptInterface
     public String isPc() {
-        boolean pc = false;
-        try {
-            WebView view = web;
-            String ua = view == null ? null : view.getSettings().getUserAgentString();
-            pc = UAEnum.PC.getContent().equals(ua);
-        } catch (Throwable e) {
-            SpiderDebug.log(TAG, "x5 isPc 取 UA 失败 err=%s", HikerPageSession.describe(e));
-        }
-        return String.valueOf(pc);
+        return String.valueOf(UAEnum.PC.getContent().equals(ua));
     }
 
     @JavascriptInterface
     public String getUa() {
-        try {
-            WebView view = web;
-            String ua = view == null ? null : view.getSettings().getUserAgentString();
-            return ua == null ? "" : ua;
-        } catch (Throwable e) {
-            SpiderDebug.log(TAG, "x5 getUa 失败 err=%s", HikerPageSession.describe(e));
-            return "";
-        }
+        return ua == null ? "" : ua;
     }
 
     /**

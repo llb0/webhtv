@@ -310,7 +310,10 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
         web.addJavascriptInterface(bridge, "hikerHost");
         // 内嵌网页块里那份 html 用的是规则自带的对象名 fba（getVar/putVar/open/refreshX5Desc…），
         // 与上面那套 hikerHost 不是一回事：hikerHost 给宿主自己的渲染层用，fba 给规则网页用。
-        x5 = new HikerX5Bridge(web, session, this);
+        // UA 必须在主线程读好再交给桥：@JavascriptInterface 跑在 JavaBridge 线程，
+        // 那里读 web.getSettings() 会被内核拒绝（日志实证 "A WebView method was called on thread 'JavaBridge'"），
+        // isPc 于是恒为 false、getUa 恒为空串。
+        x5 = new HikerX5Bridge(web, session, this, settings.getUserAgentString());
         web.addJavascriptInterface(x5, "fba");
         // 本体给网页注入的是同一个对象挂两个名字：fba 与 fy_bridge_app。
         // 规则网页（如 zetalpha 的 SlideX.html）会先 eval(fy_bridge_app.getInternalJs()) 取内部 JS，
