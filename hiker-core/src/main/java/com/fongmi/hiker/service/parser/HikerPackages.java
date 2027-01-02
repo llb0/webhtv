@@ -23,6 +23,17 @@ public class HikerPackages extends ScriptableObject {
 
     private static final String JAVA = "java";
     private static final String NET = "java.net";
+    /**
+     * 规则与远程依赖库直接引用的海阔客户端类：宿主没有这些 Java 类，
+     * 包路径下取到的是 NativeJavaPackage（属性是 object 不是函数），见 {@link HikerCompatClass}。
+     * 值是「包路径 → 类名」，两个都按海阔的真实语义复刻。
+     */
+    private static final java.util.Map<String, String> COMPAT = new java.util.HashMap<>();
+
+    static {
+        COMPAT.put("com.example.hikerview.ui.browser.model", "UrlDetector");
+        COMPAT.put("com.example.hikerview.service.parser", "PageParser");
+    }
 
     private final Scriptable delegate;
     private final String path;
@@ -46,6 +57,12 @@ public class HikerPackages extends ScriptableObject {
             Object java = scope.get(JAVA, scope);
             if (java instanceof Scriptable) {
                 ScriptableObject.putProperty(scope, JAVA, wrap(scope, (Scriptable) java, JAVA));
+            }
+            // 规则的另一种写法是裸类路径 com.example.hikerview…（Rhino 隐式导入 com）：
+            // 顶层 com 也换成转发器，兼容类的包路径才拦得住。
+            Object com = scope.get("com", scope);
+            if (com instanceof Scriptable) {
+                ScriptableObject.putProperty(scope, "com", wrap(scope, (Scriptable) com, "com"));
             }
         } catch (Throwable e) {
             HikerLog.w("Packages 覆盖 java.net.URL 失败（规则照旧走原生 URL）：%s", e);
@@ -74,7 +91,35 @@ public class HikerPackages extends ScriptableObject {
             // 换成 NativeJavaClass 后 new 出来就是 new HikerUrl(u)，构造签名与原 URL 一致。
             return new NativeJavaClass(ScriptableObject.getTopLevelScope(start instanceof Scriptable ? start : this), HikerUrl.class);
         }
-        return delegate.get(name, start);
+        String compat = COMPAT.get(path);
+        if (compat != null && compat.equals(name)) return compatBridge(start, compat);
+        Object child = delegate.get(name, start);
+        // 兼容类的包路径要能一路走到底：Rhino 的 NativeJavaPackage 每取一段就会返回一个新的、
+        // 没被代理的包对象，path 停在第一段的话特判永远命中不了。所以只把「通向兼容类」的那几段
+        // 继续包转发器，其它包原样透传（java.security / javax.crypto / org.jsoup 不受影响）。
+        if (child instanceof Scriptable) {
+            String next = "".equals(path) ? name : path + "." + name;
+            if (underCompat(next)) return wrap(start instanceof Scriptable ? start : this, (Scriptable) child, next);
+        }
+        return child;
+    }
+
+    /** {@code next} 是否还是某个兼容类包路径的前缀（等于它或比它浅）。 */
+    private static boolean underCompat(String next) {
+        if (next == null || next.isEmpty()) return false;
+        for (String pkg : COMPAT.keySet()) {
+            if (pkg.equals(next) || pkg.startsWith(next + ".")) return true;
+        }
+        return false;
+    }
+
+    /** 兼容类桥：其余类名照旧透传，只有规则真正依赖的那几个类换成语义复刻实现。 */
+    private Object compatBridge(Scriptable start, String cls) {
+        HikerCompatClass bridge = new HikerCompatClass(cls);
+        Scriptable scope = ScriptableObject.getTopLevelScope(start instanceof Scriptable ? start : this);
+        bridge.setParentScope(scope);
+        bridge.setPrototype(ScriptableObject.getObjectPrototype(scope));
+        return bridge;
     }
 
     @Override
@@ -82,6 +127,10 @@ public class HikerPackages extends ScriptableObject {
         if ("".equals(path) && JAVA.equals(name)) return true;
         if (JAVA.equals(path) && "net".equals(name)) return true;
         if (NET.equals(path) && "URL".equals(name)) return true;
+        String compat = COMPAT.get(path);
+        if (compat != null && compat.equals(name)) return true;
+        String next = "".equals(path) ? name : path + "." + name;
+        if (underCompat(next)) return true;
         return delegate.has(name, start);
     }
 

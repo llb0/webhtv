@@ -76,6 +76,53 @@
             return String(o);
         }
     };
+    /**
+     * `$.exports`：页面/依赖库之间挂方法的容器。
+     *
+     * <p>规则库是直接往上挂的——x5ui.js 第 264 行 `$.exports.show = function (){}`、
+     * 七猫短剧的 pages 里 `$.exports = {req, replaceString}`。`$` 上没有这一层时，
+     * 第一条「往 undefined 上设属性」就 TypeError，整段库/整页就此中断
+     * （与 `$.extend` 同一类缺口，都是库拿 `$` 当命名空间用）。
+     * 只在缺失时初始化，规则自己整体赋值的那份不会被覆盖。
+     */
+    if (typeof $.exports !== "object" || $.exports === null) $.exports = {};
+    /**
+     * jQuery 风格的 extend：`$.extend({...})` 把对象挂到 `$` 自己身上，
+     * `$.extend(target, a, b)` 合并进 target，第一参为 true 时深合并。
+     * 8.83 的 plugin.js 提供它，规则依赖库（x5ui.js）第 112 行就是 `$.extend({GoS:…})`——
+     * 缺了这句，整段库在那一行 TypeError，库里定义的 UI 与 Api 全部不生效。
+     */
+    $.extend = function () {
+        var args = Array.prototype.slice.call(arguments);
+        var deep = false;
+        if (typeof args[0] === "boolean") {
+            deep = args.shift();
+        }
+        var target;
+        if (args.length <= 1) {
+            // 单参：目标是 $ 自己（jQuery 语义），不是那个被传进来的对象。
+            target = $;
+        } else {
+            target = args.shift() || {};
+        }
+        if (typeof target !== "object" && typeof target !== "function") target = {};
+        for (var n = 0; n < args.length; n++) {
+            var src = args[n];
+            if (!src) continue;
+            for (var key in src) {
+                if (!Object.prototype.hasOwnProperty.call(src, key)) continue;
+                var value = src[key];
+                if (deep && value && typeof value === "object" &&
+                    (Array.isArray(value) || Object.prototype.toString.call(value) === "[object Object]")) {
+                    var base = target[key];
+                    target[key] = $.extend(true, Array.isArray(value) ? [] : {}, base, value);
+                } else if (value !== undefined) {
+                    target[key] = value;
+                }
+            }
+        }
+        return target;
+    };
     $.log = function () {
         try {
             log(Array.prototype.map.call(arguments, $.stringify).join(" "));
