@@ -1449,6 +1449,72 @@ public class HikerSpider extends Spider {
     }
 
     /**
+     * 原生列表点条目时先问一句：这一条是不是「本页状态开关」（筛选/排序 chip）。
+     *
+     * <p>海阔的筛选、排序按钮就是一条普通条目，地址是伪页 + {@code @lazyRule}：脚本只写状态变量
+     * （{@code setItem} / {@code putMyVar}）再 {@code refreshPage(false)}，返回的往往只是一句提示
+     * （{@code toast://}）。本体点它只重绘本页、根本不进详情。宿主以前把这层分发放在了详情里
+     * （{@code detailContent} 执行脚本后照样建详情），于是点一次筛选就打开一张「1 集」的假详情，
+     * 再点那 1 集必然是「这条地址无法识别」。
+     *
+     * <p>判据只用事实：伪页 + {@code @lazyRule} + 脚本执行后 {@code refreshPageCount} 真的变了。
+     * 只写了变量却没触发重算的不算（那和普通提示条目一样交回原路径，不能把正常条目吞掉）。
+     *
+     * @param siteKey 站点 key（列表 fragment 的 {@code getKey()}）
+     * @param vodId   条目 id（{@code hiker://vod?<base64 payload>} 或裸地址）
+     * @return true 表示脚本已执行、本页该重算：调用方刷新列表即可，不要打开详情
+     */
+    public static boolean runPageChip(String siteKey, String vodId) {
+        try {
+            com.fongmi.android.tv.bean.Site site = com.fongmi.android.tv.api.config.VodConfig.get().getSite(siteKey);
+            if (site == null || site.isEmpty()) return false;
+            Spider spider = site.recent().spider();
+            if (!(spider instanceof HikerSpider)) return false;
+            return ((HikerSpider) spider).runPageChip(vodId);
+        } catch (Throwable e) {
+            // 判不出来就按原路径进详情：宁可多开一页，也不能把正常条目吞掉
+            SpiderDebug.log(TAG, "状态 chip 判定失败，按原路径进详情 site=%s err=%s", siteKey, e.toString());
+            return false;
+        }
+    }
+
+    /** 实例版：见 {@link #runPageChip(String, String)}。 */
+    private boolean runPageChip(String vodId) {
+        JSONObject payload = decode(vodId);
+        String url = payload == null ? vodId : payload.optString("u");
+        String name = payload == null ? "" : payload.optString("n");
+        if (TextUtils.isEmpty(url) || !url.contains("@lazyRule=")) return false;
+        if (!HikerEngine.isPseudoPageUrl(url)) return false;
+        ArticleListRule r = rule();
+        if (r == null) {
+            SpiderDebug.log(TAG, "状态 chip 判定跳过：规则不可用 site=%s name=%s", siteId, name);
+            return false;
+        }
+        String js = url.substring(url.indexOf("@lazyRule=") + "@lazyRule=".length());
+        com.fongmi.hiker.service.parser.JSEngine engine =
+                com.fongmi.hiker.service.parser.JSEngine.getInstance();
+        // 作用域与详情入口同源：规则用 setItem 记的状态写在「这条条目」的桶里，
+        // 这里换个桶执行，写进去的状态列表重跑时读不到，点了等于没反应。
+        String prevScope = engine.getStorageScope();
+        engine.setStorageScope("D|" + siteId + "|" + vodId);
+        try {
+            int before = engine.refreshPageCount();
+            String ret = HikerEngine.lazyRule(js, url, r);
+            if (engine.refreshPageCount() == before) {
+                SpiderDebug.log(TAG, "状态 chip 未命中：脚本没触发 refreshPage，按原路径 name=%s ret=%s", name, ret);
+                return false;
+            }
+            SpiderDebug.log(TAG, "原生列表点击命中状态 chip，已执行脚本并重算本页 name=%s ret=%s", name, ret);
+            return true;
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "状态 chip 脚本执行失败，按原路径进详情 name=%s err=%s", name, e.toString());
+            return false;
+        } finally {
+            engine.setStorageScope(prevScope);
+        }
+    }
+
+    /**
      * 这一集刚才已经解析过（海阔视图点击时），播放页起播直接复用。
      *
      * <p>{@code content} 必须是 {@code playerContent} 的完整报文；只传直链一律不存，

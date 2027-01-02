@@ -467,6 +467,14 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
             getParent().openFolder(item.getId(), mExtends);
             headerVisible = mBinding.recycler.isHeaderVisible();
         } else {
+            // 海阔的筛选/排序 chip：点它只该「换本页状态 + 重算本页」，不进详情（同手机端）。
+            // 首页这一层用的是 HomeActivity.sRecommendCache，onRefresh() 会把缓存再画一遍、
+            // 不会重跑规则；这里直接让 viewModel 重取，才能读到 chip 刚写进去的状态变量。
+            if (com.fongmi.android.tv.plugin.hiker.HikerSpider.runPageChip(getKey(), item.getId())) {
+                if ("home".equals(getTypeId())) mViewModel.homeContent();
+                else onRefresh();
+                return;
+            }
             if (getSite().isIndex()) {
                 if (isHistoryResume()) HistoryResumeCoordinator.openSearch(requireActivity(), getHistoryResumeCid(), getHistoryResumeKey(), getHistoryResumeTargetCid(), item.getName());
                 else CollectActivity.start(requireActivity(), item.getName());

@@ -407,6 +407,13 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
         } else if (item.isFolder()) {
             getParent().openFolder(item.getId(), mExtends);
         } else {
+            // 海阔的筛选/排序 chip：点它只该「换本页状态 + 重算本页」，不进详情
+            // （判据与动作见 HikerSpider.runPageChip）。以前这一层没有，点一次筛选就开一张
+            // 「1 集」的假详情，再点那 1 集必然是「这条地址无法识别」。
+            if (com.fongmi.android.tv.plugin.hiker.HikerSpider.runPageChip(getKey(), item.getId())) {
+                onRefresh();
+                return;
+            }
             if (getSite().isIndex()) {
                 if (isHistoryResume()) HistoryResumeCoordinator.openSearch(requireActivity(), getHistoryResumeCid(), getHistoryResumeKey(), getHistoryResumeTargetCid(), item.getName());
                 else SearchActivity.start(requireActivity(), item.getName());
