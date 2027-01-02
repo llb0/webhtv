@@ -415,21 +415,18 @@ public class HikerPageSession {
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "hikerView 回退还原规则变量失败 site=%s err=%s", siteId, describe(e));
         }
-        // 变量还原完再重算这一页，保证「显示的内容」与「规则认定的状态」是同一份；
-        // 重算失败就用压栈时留下的那份条目兜底，至少不会变成空白页。
-        List<ArticleList> backup = new ArrayList<>(page.raw);
-        boolean ok;
-        try {
-            page.rule.setPage(page.page);
-            page.signatures.clear();
-            ok = load(page, "detail".equals(page.kind));
-        } catch (Throwable e) {
-            SpiderDebug.log(TAG, "hikerView 回退重算失败 site=%s url=%s err=%s", siteId, brief(page.url), describe(e));
-            ok = false;
-        }
-        if (!ok) {
-            page.raw.clear();
-            page.raw.addAll(backup);
+        // 返回不再重跑规则：这一层的内容压栈时就已经留在 page.raw 里（连同 headers 与变量快照），
+        // 重跑一遍等于把「返回」变成「重新进这一页」——每次都要一次网络往返、几秒白屏，
+        // 与浏览器的返回体验完全相反（用户口径：「返回还得重新加载，很违和」）。
+        // 只有条目真的丢了（异常路径）才退回重跑，保证不会出现空白页。
+        if (page.raw.isEmpty()) {
+            try {
+                page.rule.setPage(page.page);
+                page.signatures.clear();
+                load(page, "detail".equals(page.kind));
+            } catch (Throwable e) {
+                SpiderDebug.log(TAG, "hikerView 回退重算失败 site=%s url=%s err=%s", siteId, brief(page.url), describe(e));
+            }
         }
         syncEngineItems(page);
         return state();
@@ -568,6 +565,9 @@ public class HikerPageSession {
         // 光比对条目表永远看不出变化。海阔收到这个调用就重跑页面脚本，宿主也必须跟着重跑 —
         // 否则表现就是「点了没反应，点右上角刷新才有新页面」。
         int refreshBefore = com.fongmi.hiker.service.parser.JSEngine.getInstance().refreshPageCount();
+        // 点击前的规则变量：脚本很可能用 putMyVar 记「现在在哪个 tab」，条目一变就要压新一层，
+        // 下面那一层得配「点击前」的变量，返回时才对得上它显示的那一屏（否则退回到更早的进站状态）。
+        JSONObject varsBefore = com.fongmi.hiker.service.parser.JSEngine.getInstance().snapshotVars();
         JSONObject result;
         if ("input".equals(col) || "icon_1_search".equals(col)) {
             // input 的 url 是「拿到输入后要执行的脚本」，输入值就是脚本里 input 变量的值。
@@ -596,7 +596,7 @@ public class HikerPageSession {
             if (isToastOnly(result) && stack.peek() == page
                     && com.fongmi.hiker.service.parser.JSEngine.getInstance().refreshPageCount() != refreshBefore) {
                 String toast = result.optString("toast", "");
-                JSONObject repainted = republishIfChanged(page, before, null);
+                JSONObject repainted = republishIfChanged(page, before, null, varsBefore);
                 if (repainted == null) {
                     SpiderDebug.log(TAG, "hikerView 点击脚本 toast+refreshPage，条目未变，重跑本页 site=%s index=%d", siteId, index);
                     repainted = refresh();
@@ -619,7 +619,7 @@ public class HikerPageSession {
             // 脚本常把新内容直接写进条目（简介展开、分类切换都是这么画的），
             // 这里要是重跑规则，脚本刚写进去的状态会被重新执行一遍覆盖掉——
             // 表现为「点展开，右上角闪一下刷新提示，简介还是折叠的」。
-            JSONObject republished = republishIfChanged(page, before, null);
+            JSONObject republished = republishIfChanged(page, before, null, varsBefore);
             if (republished != null) {
                 SpiderDebug.log(TAG, "hikerView 点击脚本调用 refreshPage，按内存条目重绘 site=%s index=%d", siteId, index);
                 return republished;
@@ -627,7 +627,7 @@ public class HikerPageSession {
             SpiderDebug.log(TAG, "hikerView 点击脚本调用 refreshPage 但条目未变，重跑本页 site=%s index=%d", siteId, index);
             return refresh();
         }
-        return republishIfChanged(page, before, result);
+        return republishIfChanged(page, before, result, varsBefore);
     }
 
     /** 这次点击的结果是不是「要直接展示/执行的东西」，而不是「本页条目重绘」。 */
@@ -656,6 +656,13 @@ public class HikerPageSession {
      * @return 重绘后的整页状态；条目没变（或已经跳到别的页）时返回 {@code null}，由调用方决定后续动作
      */
     private JSONObject republishIfChanged(Page page, String before, JSONObject unchanged) {
+        return republishIfChanged(page, before, unchanged, null);
+    }
+
+    /**
+     * @param varsBefore 点击前的规则变量快照：压栈时留给下面那一层，保证它显示的内容与规则认定的状态一致
+     */
+    private JSONObject republishIfChanged(Page page, String before, JSONObject unchanged, JSONObject varsBefore) {
         if (stack.peek() != page) return unchanged;
         List<ArticleList> latest;
         try {
@@ -675,6 +682,33 @@ public class HikerPageSession {
         if (after.equals(before)) return unchanged;
         SpiderDebug.log(TAG, "hikerView 点击后条目变化，按 refreshPage 重绘 site=%s before=%s after=%s count=%d",
                 siteId, before, after, latest.size());
+        // 内容换成另一份 = 本层视图前进一层（点「分类」「首页」「榜单」这类页内 tab）。
+        // 以前是直接把栈顶页的 raw 换掉，点之前那一屏就此消失：返回键只剩「栈到底」，
+        // 只能退出海阔视图（日志实证：点分类 → 按内存条目重绘 → 下一次返回「页面栈到底，退回首页」）。
+        // 现在把新的那一份压成一层，旧内容留在下面，返回即时回到点之前那一屏。
+        if ("list".equals(page.kind) && stack.size() < MAX_REFRESH_LEVELS) {
+            Page next = new Page();
+            next.kind = page.kind;
+            next.title = page.title;
+            next.rule = page.rule;
+            next.url = page.url;
+            next.page = page.page;
+            next.canPage = page.canPage;
+            next.search = page.search;
+            next.vodId = page.vodId;
+            inheritHeaders(page, next);
+            next.headers.addAll(page.headers);
+            next.raw.addAll(latest);
+            next.signatures.add(signatureOf(latest));
+            // 这一份内容对应的变量状态：返回上一层时按旧页的快照退回去（界面与规则状态一致）。
+            next.vars = com.fongmi.hiker.service.parser.JSEngine.getInstance().snapshotVars();
+            // 下面那一层配「点击前」的变量：它的内容就是点击前那一屏，返回时 restoreVars 要还原到同一状态。
+            if (varsBefore != null && !varsBefore.isEmpty()) page.vars = varsBefore;
+            SpiderDebug.log(TAG, "hikerView 点击后条目变化，压一层新页 site=%s 从 %s 到 %s 栈深 %d",
+                    siteId, brief(page.title), brief(next.title), stack.size() + 1);
+            stack.push(next);
+            return state();
+        }
         page.raw.clear();
         page.raw.addAll(latest);
         return state();

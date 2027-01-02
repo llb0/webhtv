@@ -607,10 +607,20 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         hideProgress();
     }
 
-    /** 收起海阔视图但不丢会话：切回同一个源时页面还停在原处（页面栈与滚动位置都在会话里）。 */
+    /**
+     * 收起海阔视图：**连面板和会话一起拆掉**。
+     *
+     * <p>海阔视图不跨视图存活 —— 切到原生列表再切回来，一定重新进站、从首页开始，
+     * 会话与页面栈都不带过去（它只在一次连续的海阔浏览里有效）。
+     *
+     * <p>以前这里是「只 GONE，页面与会话都留着」，于是两头不一致：页面 DOM 还停在刚才那一层
+     * （看着像「切回来没重新加载首页」），而会话栈已经被 {@link #showHikerPage} 里那条
+     * {@code same} 判据当成「换了源」释放掉 —— 按返回直接「页面栈到底」，退出 App。
+     * 现在切走即重新初始化，回来必定是首页，返回栈从首页重新长出来。
+     */
     private void hideHikerPage() {
         if (mHiker == null) return;
-        mBinding.hikerView.setVisibility(View.GONE);
+        destroyHikerPage(true);
         mHikerExitPassthrough = false;
         // 退出海阔视图就恢复：工具条带与系统栏回到透明，壁纸照旧。
         applyHikerBackdrop(false);
@@ -1109,8 +1119,9 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     @Override
     public void onDestroyView() {
         requestNormalChrome();
-        // 视图销毁就把面板拆掉（WebView 不拆会漏）；会话留着，回来还在原页面。
-        destroyHikerPage(false);
+        // 视图销毁就把面板拆掉（WebView 不拆会漏），会话一起释放：海阔视图不跨视图保留页面栈，
+        // 下次进来从首页重新开始（与切到原生列表再切回同一条语义）。
+        destroyHikerPage(true);
         if (mWeb != null) mWeb.destroy();
         followingBadge = null;
         EventBus.getDefault().unregister(this);

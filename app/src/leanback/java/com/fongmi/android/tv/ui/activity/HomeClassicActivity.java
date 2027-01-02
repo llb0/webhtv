@@ -641,9 +641,15 @@ public class HomeClassicActivity extends BaseActivity implements CustomTitleView
         SpiderDebug.log("hiker", "hikerView 电视经典内嵌 key=%s", home.getKey());
     }
 
+    /**
+     * 收起海阔面板：**连面板和会话一起拆掉**，切回来重新进站、从首页开始。
+     *
+     * <p>海阔视图的页面栈只对一次连续浏览有效，不跨视图保留 —— 否则会出现「页面停在旧一层、
+     * 会话栈却已被释放」的两头不一致状态，按返回直接「栈到底」退出。
+     */
     private void hideHikerPage() {
         if (mHiker == null) return;
-        mBinding.hikerOverlay.setVisibility(View.GONE);
+        destroyHikerPage(true);
         // 退出海阔视图就恢复：顶栏那条带回到透明，壁纸照旧。
         applyHikerBackdrop(false);
         // 面板收掉后把 chrome 交回常态，后面的 WebHome / 原生列表都按 NORMAL 摆位。
