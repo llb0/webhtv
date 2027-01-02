@@ -769,6 +769,9 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
             notifyExit();
             return;
         }
+        // 退栈要重跑规则（几百毫秒到几秒）。宿主返回键不经过页面自己的 back()，这里不亮转圈的话
+        // 屏幕上什么变化都没有，用户会以为返回没反应、连按几下，最后一下落到了上一层内容上。
+        hostBusy(true);
         worker.execute(() -> {
             JSONObject result;
             try {
@@ -779,12 +782,32 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
             }
             JSONObject finalResult = result;
             post(() -> {
+                hostBusy(false);
                 if (finalResult == null || finalResult.optBoolean("back")) {
                     notifyExit();
                 } else if (bridge != null) {
                     bridge.deliver("host-" + (++delivered), finalResult);
                 }
             });
+        });
+    }
+
+    /**
+     * 让页面点亮/熄灭居中的加载转圈（宿主返回键这条路径专用）。
+     *
+     * <p>页面里的 {@code setBusy} 同时会置页面自己的 busy 标记，退栈期间的点击会被页面忽略 ——
+     * 这正是要的：正在退层，不接受新的点击。
+     */
+    private void hostBusy(boolean busy) {
+        if (web == null) return;
+        post(() -> {
+            try {
+                web.evaluateJavascript("(window.HikerView&&window.HikerView.hostBusy)?window.HikerView.hostBusy("
+                        + busy + "):0", null);
+            } catch (Throwable e) {
+                SpiderDebug.log(TAG, "hikerView 设置页面忙碌状态失败 busy=%b err=%s", busy,
+                        HikerPageSession.describe(e));
+            }
         });
     }
 

@@ -1087,6 +1087,17 @@
             open();
         },
 
+        /**
+         * 宿主返回键专用：退一层要重跑规则（几百毫秒到几秒），这期间页面必须转圈。
+         *
+         * <p>页面自己发起的「返回」（HikerFocus.onBack → back()）会自己 setBusy；但系统返回键 /
+         * 手势 / 遥控返回是宿主在 HikerViewPanel.back() 里直接退栈的，不经过页面那段代码，
+         * 不在这里亮一下，用户会以为返回没反应、反复按。
+         */
+        hostBusy: function (flag) {
+            setBusy(!!flag);
+        },
+
         onResult: function (id) {
             var result = pull(id);
             var resolve = pending.get(id);
