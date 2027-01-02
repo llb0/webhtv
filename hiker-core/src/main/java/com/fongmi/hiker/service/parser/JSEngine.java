@@ -1501,6 +1501,30 @@ public class JSEngine {
     }
 
     /**
+     * 读一条「页面变量」（规则脚本里 {@code putVar/getVar} 那一套，见 {@link #PAGE_VAR_PREFIX}）。
+     *
+     * <p>给宿主侧的网页块用：x5 里那份 html（轮播组件 SlideX 等）靠 {@code fba.getVar('slide_data')}
+     * 取父页写下的数据，本体里 fba 直接挂在同一个窗口上，宿主这里必须能从同一张变量表取到同样的值。
+     * 读不到就返回空串（与 {@code getVar(name, '')} 一致），不抛。
+     */
+    public String pageVarText(String name) {
+        if (StringUtil.isEmpty(name)) return "";
+        synchronized (varMap) {
+            String value = varMap.get(PAGE_VAR_PREFIX + name);
+            return value == null ? "" : value;
+        }
+    }
+
+    /** 写回一条页面变量（{@code fba.putVar}），与 {@link #pageVarText} 同一张表。值为 null 表示删掉。 */
+    public void setPageVarText(String name, String value) {
+        if (StringUtil.isEmpty(name)) return;
+        synchronized (varMap) {
+            if (value == null) varMap.remove(PAGE_VAR_PREFIX + name);
+            else varMap.put(PAGE_VAR_PREFIX + name, value);
+        }
+    }
+
+    /**
      * 开启「源码复用」：同一次请求（方法+地址+body+头）只真正抓一次。
      * 详情页枚举线路时会拿同一张详情页反复跑脚本，规则通常每次都 getResCode 同一地址，
      * 不开复用就会对同一个页面重复请求 N 次。用完必须 {@link #endSourceReuse()} 关掉。

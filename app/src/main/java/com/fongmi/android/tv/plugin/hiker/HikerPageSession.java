@@ -706,6 +706,27 @@ public class HikerPageSession {
     }
 
     /**
+     * 内嵌网页块（x5 里那份 html）点出来的地址：{@code fba.open(JSON)} 带的 url/extra。
+     *
+     * <p>语义与列表里点同一条完全一样，所以直接进同一条 {@link #route} 分发，不另造一套判据 ——
+     * 轮播点一张图就是「打开详情」，站点规则里怎么写都按原语义走。
+     */
+    public JSONObject openFromWebBlock(String url, String title) {
+        Page page = stack.peek();
+        if (page == null) return error("源已失效，请返回重进");
+        if (TextUtils.isEmpty(url)) {
+            SpiderDebug.log(TAG, "hikerView 网页块 open 没给地址，按空操作返回 title=%s", title == null ? "" : title);
+            return json("noop", true);
+        }
+        SpiderDebug.log(TAG, "hikerView 网页块 open url=%s title=%s", brief(url), title == null ? "" : title);
+        // route 里多处直接取 item.getTitle()（详情/播放/二级目录的标题都从这里来），
+        // 网页块没有「当前条目」，所以造一条只有标题的占位条目——传 null 会在第一处 getTitle 抛 NPE。
+        ArticleList placeholder = new ArticleList();
+        placeholder.setTitle(title == null ? "" : title);
+        return route(url, page, placeholder, 0, -1, false);
+    }
+
+    /**
      * @param fromScript 这条地址是规则脚本（{@code @lazyRule}）解析出来的。
      *                   海阔本体把「脚本给的 http(s)」当最终取流地址直接播，不再按扩展名判嗅探；
      *                   视图这边已经替规则跑完脚本，同样的事实必须一路带到播放那一步，

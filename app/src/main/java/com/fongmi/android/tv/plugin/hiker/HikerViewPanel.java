@@ -141,6 +141,8 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
     /** 首屏加载提示：与首页那条进度一样，居中一个转圈，不出文字。 */
     private HikerPageSession session;
     private HikerViewBridge bridge;
+    /** 内嵌网页块里的 {@code fba} 接口，见 {@link HikerX5Bridge}。 */
+    private HikerX5Bridge x5;
     private String ruleUa = "";
     /** 图集/正文自带的请求头（规则给的 Referer/Cookie）：页面里的图片要按它去取，否则多半 403。 */
     private volatile Map<String, String> mediaHeaders = new LinkedHashMap<>();
@@ -275,6 +277,11 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
         settings.setDatabaseEnabled(true);
         settings.setAllowFileAccess(true);
         settings.setAllowContentAccess(true);
+        // 网页块（x5 里那份 html）落在 hiker://files 下，规则给的是 hiker://files/rules/xxx/SlideX.html
+        // 这类地址，宿主落成 file:// 路径。页面自己是 file:///android_asset/…，iframe 要载另一目录的
+        // file 文档、并让它再引同目录的 src/js/*：这个开关默认是关的（内核只让 file 页面读同目录），
+        // 关着时整块就是白框，日志里连一条资源请求都不会有。
+        settings.setAllowFileAccessFromFileURLs(true);
         settings.setLoadsImagesAutomatically(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
@@ -296,6 +303,10 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
         web.setOnLongClickListener(v -> true);
         bridge = new HikerViewBridge(web, session, this);
         web.addJavascriptInterface(bridge, "hikerHost");
+        // 内嵌网页块里那份 html 用的是规则自带的对象名 fba（getVar/putVar/open/refreshX5Desc…），
+        // 与上面那套 hikerHost 不是一回事：hikerHost 给宿主自己的渲染层用，fba 给规则网页用。
+        x5 = new HikerX5Bridge(web, session, this);
+        web.addJavascriptInterface(x5, "fba");
         web.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onConsoleMessage(ConsoleMessage message) {
@@ -953,11 +964,16 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
         if (current == this) current = null;
         if (web != null) {
             web.removeJavascriptInterface("hikerHost");
+            web.removeJavascriptInterface("fba");
             web.stopLoading();
             web.destroy();
             web = null;
         }
         if (releaseSession) HikerPageSession.release(siteKey);
+        if (x5 != null) {
+            x5.destroy();
+            x5 = null;
+        }
         bridge = null;
         session = null;
         worker.shutdownNow();

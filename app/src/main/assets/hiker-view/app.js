@@ -1112,6 +1112,23 @@
             setBusy(!!flag);
         },
 
+        /**
+         * 内嵌网页块里的链接回到宿主分发后，把结果交给同一套渲染。
+         *
+         * <p>网页块（x5）里那份 html 点一张图，调的是 {@code fba.open(...)}：语义与列表里点同一条
+         * 完全一样（打开详情/下一层）。宿主要走的就是 {@code HikerPageSession} 那条分发，
+         * 拿到 state 之后必须落回同一套 renderState —— 否则点了只有转圈、页面不动。
+         */
+        applyState: function (result) {
+            setBusy(false);
+            renderState(result, false);
+        },
+
+        /** 网页块自己上报新高度（{@code fba.refreshX5Desc}）：只重定这一块，不重绘整页。 */
+        x5Resize: function (desc) {
+            global.HikerRender.x5Resize(desc);
+        },
+
         onResult: function (id) {
             var result = pull(id);
             var resolve = pending.get(id);

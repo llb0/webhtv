@@ -777,42 +777,58 @@
         }
     }
 
-    function x5(item, url) {
-        var desc = String((item && item.desc) || '');
+    /**
+     * 网页块的 desc 只表达「这一块要铺多高」，与渲染、与「网页块自己上报新高度」共用这一处解析
+     * （见 {@link x5Resize}），否则两边算出来的高度会不一致。
+     *
+     * <p>fill 模式（screen / float）不能只用 CSS 的 vh：vh 等于「布局视口」的高度，而 WebView 的
+     * 布局视口和真正可见的那块区域并不总是同一个数（缩放过、或页面上还挂着别的栏，就会差一截）。
+     * 只信 vh 的结果是：网页块按 100vh 铺，屏幕上却只占一大半，下面留一截空白（藏书阁「全网热搜」
+     * 就是这么露出来的：内容出来了，底部空着）。所以 fill 交给 fitX5 按真实可视区定高。
+     *
+     * <p>「float&&100%」是网页块铺满窗口的意思（藏书阁的「全网热搜」就是这么写的）。以前掉进
+     * px 兜底被读成 100px —— 一块只有一百像素高的网页，看着像没打开。这里的窗口就是视图本身
+     * （WebView 已经在顶栏下面），没有页内顶栏要扣，不减去 96。
+     */
+    function x5Metrics(desc) {
+        var d = String(desc || '');
         var height = '240px';
-        // fill：这块网页要铺多高，交给 fitX5 按真实可视区算（见下）。
-        // 关键点：这里不能只用 CSS 的 vh。vh 等于「布局视口」的高度，而 WebView 的布局视口和
-        // 真正可见的那块区域并不总是同一个数（缩放过、或页面上还挂着别的栏，就会差一截）。
-        // 只信 vh 的结果是：网页块按 100vh 铺，屏幕上却只占一大半，下面留一截空白
-        // （藏书阁「全网热搜」就是这么露出来的：内容出来了，底部空着）。
         var fill = '';
         var minus = 0;
-        var screenMinus = /screen\s*-\s*(\d+)/i.exec(desc);
+        var screenMinus = /screen\s*-\s*(\d+)/i.exec(d);
         if (screenMinus) {
             fill = 'screen';
             minus = parseInt(screenMinus[1], 10) || 0;
             height = 'calc(100vh - ' + minus + 'px)';
-        } else if (/screen/i.test(desc)) {
+        } else if (/screen/i.test(d)) {
             fill = 'screen';
             height = '100vh';
-        }
-        // 「float&&100%」是网页块铺满窗口的意思（藏书阁的「全网热搜」就是这么写的）。
-        // 以前掉进下面的 px 兜底，被读成 100px —— 一块只有一百像素高的网页，看着像没打开。
-        // 这里的窗口就是视图本身（WebView 已经在顶栏下面），没有页内顶栏要扣，不减去 96。
-        else if (/float/i.test(desc)) {
+        } else if (/float/i.test(d)) {
             fill = 'float';
             height = '100vh';
-        } else if (/video/i.test(desc)) height = '56.25vw';
-        else if (/auto/i.test(desc)) height = '70vh';
+        } else if (/video/i.test(d)) height = '56.25vw';
+        else if (/auto/i.test(d)) height = '70vh';
         else {
-            var px = /(\d{2,4})/.exec(desc);
+            var px = /(\d{2,4})/.exec(d);
             if (px) height = px[1] + 'px';
         }
+        return { height: height, fill: fill, minus: minus };
+    }
+
+    function x5(item, url) {
+        var desc = String((item && item.desc) || '');
+        var metrics = x5Metrics(desc);
+        var height = metrics.height;
+        var fill = metrics.fill;
+        var minus = metrics.minus;
         // 网页块的地址允许 data: 内联文档：规则常用
         // `'data:text/html;charset=utf-8,' + encodeURIComponent(html)` 把整块轮播/头图自己画出来
         // （爱壹帆 的头图轮播就是这种写法，宽高按 desc 给），这种地址不需要联网、也打不开外部页面，
         // 只认 http(s) 就会把整块判成「没有可直接打开的地址」。
-        if (!/^(https?:|data:)/i.test(url)) {
+        // file: 同样要放行：轮播组件（x5ui）把 html 与它的 js/css 下载到 hiker://files 下，
+        // 再把 `hiker://files/rules/xxx/SlideX.html` 交给网页块——宿主落成本地 file:// 路径，
+        // 判据不认就会把一整块能显示的轮播画成一句「该网页块没有可直接打开的地址」。
+        if (!/^(https?:|data:|file:)/i.test(url)) {
             return '<div class="card"><div class="name">' + colorize((item && item.title) || '网页块') + '</div>' +
                 '<div class="desc">该网页块没有可直接打开的地址</div></div>';
         }
@@ -845,6 +861,28 @@
             if (h < 160) h = 160;
             el.style.height = h + 'px';
         }
+    }
+
+    /**
+     * 网页块自己上报新高度（{@code fba.refreshX5Desc("list&&292")}）：轮播按实际图片算出高度后
+     * 要把块高改掉，本体是重画这一条 desc；这里只把 desc 重新解析一遍写回当前这块 iframe，
+     * 不重绘整页（重绘会丢 iframe 里的滚动位置/当前那一张）。
+     */
+    function x5Resize(desc) {
+        var metrics = x5Metrics(desc);
+        var box = document.querySelectorAll('iframe.x5');
+        for (var i = 0; i < box.length; i++) {
+            var el = box[i];
+            if (metrics.fill) {
+                el.setAttribute('data-fill', metrics.fill);
+                el.setAttribute('data-minus', String(metrics.minus));
+            } else {
+                el.removeAttribute('data-fill');
+                el.removeAttribute('data-minus');
+            }
+            el.style.height = metrics.height;
+        }
+        fitX5(document);
     }
 
     function inputBox(item, index, extra, title, tv) {
@@ -1132,6 +1170,7 @@
     global.HikerRender = {
         render: render,
         fitX5: fitX5,
+        x5Resize: x5Resize,
         typeOf: typeOf,
         esc: esc,
         colorize: colorize,
