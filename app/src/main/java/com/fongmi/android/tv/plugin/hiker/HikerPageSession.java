@@ -567,7 +567,8 @@ public class HikerPageSession {
         int refreshBefore = com.fongmi.hiker.service.parser.JSEngine.getInstance().refreshPageCount();
         // 点击前的规则变量：脚本很可能用 putMyVar 记「现在在哪个 tab」，条目一变就要压新一层，
         // 下面那一层得配「点击前」的变量，返回时才对得上它显示的那一屏（否则退回到更早的进站状态）。
-        JSONObject varsBefore = com.fongmi.hiker.service.parser.JSEngine.getInstance().snapshotVars();
+        java.util.Map<String, String> varsBefore =
+                com.fongmi.hiker.service.parser.JSEngine.getInstance().snapshotVars();
         JSONObject result;
         if ("input".equals(col) || "icon_1_search".equals(col)) {
             // input 的 url 是「拿到输入后要执行的脚本」，输入值就是脚本里 input 变量的值。
@@ -662,7 +663,8 @@ public class HikerPageSession {
     /**
      * @param varsBefore 点击前的规则变量快照：压栈时留给下面那一层，保证它显示的内容与规则认定的状态一致
      */
-    private JSONObject republishIfChanged(Page page, String before, JSONObject unchanged, JSONObject varsBefore) {
+    private JSONObject republishIfChanged(Page page, String before, JSONObject unchanged,
+                                          java.util.Map<String, String> varsBefore) {
         if (stack.peek() != page) return unchanged;
         List<ArticleList> latest;
         try {
