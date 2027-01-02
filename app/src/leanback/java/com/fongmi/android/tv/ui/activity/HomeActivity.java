@@ -1927,6 +1927,12 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
 
     @Override
     public void onRefresh() {
+        // 谁在最顶层就刷谁：海阔面板盖着网格时，标题长按与首页刷新刷的是它自己那一页。
+        // 以前无条件走 refreshHome()（重载整个配置/首页），面板还在原处，用户看到「刷新没反应」。
+        if (mHiker != null && mBinding.hikerOverlay.getVisibility() == View.VISIBLE) {
+            mHiker.refresh();
+            return;
+        }
         refreshHome();
     }
 

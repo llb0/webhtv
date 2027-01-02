@@ -504,6 +504,39 @@ public class HikerPageSession {
         return state();
     }
 
+    /**
+     * 重新进站：清掉页面栈，按规则从首页重新跑一遍（等价于退出海阔视图再进来 / 重启 App 后进站）。
+     *
+     * <p>给「规则弹窗改完站点级状态」用（换源、换模式这类）。这类改动必须让规则**完整初始化**
+     * 一遍才算数：{@link #refresh()} 只是重算当前页，规则自己会按「已经配置过」的缓存分支短路
+     * （日志实证：切源后的 refreshPage 重算里没有 {@code $preRule_<子源>}、没有子源接口请求，
+     * 于是 {@code MY_RULE.pages} 里没有新子源的页表，{@code request('hiker://page/hs')} 落到
+     * 「上一次记下的那份」——拿上一个子源的函数库去渲染，页面内容不变、靠新子源函数库生成的
+     * 那一行图标也出不来）。
+     *
+     * <p>{@link #open()} 本身就是完整初始化：重解析规则、{@link HikerEngine#resetRuleVars}
+     * 清掉运行期变量**和页表覆盖表**（见 {@code JSEngine.clearVarByRule}）、清页面变量、页码归 1。
+     * 站点选择这类状态由规则自己 {@code setItem} 落盘，清内存不会丢。
+     */
+    public JSONObject reopen() {
+        Page page = stack.peek();
+        SpiderDebug.log(TAG, "hikerView reopen 重新进站 site=%s 原栈深=%d 原页=%s",
+                siteId, stack.size(), page == null ? "" : brief(page.title));
+        // open() 第一件事就是清栈：失败时栈就空了，返回键会直接判成「栈到底」把海阔视图退掉。
+        // 所以先留一份，失败就整份放回去，界面停在原来那一页并弹一句提示。
+        java.util.Deque<Page> backup = new java.util.ArrayDeque<>(stack);
+        JSONObject result = open();
+        if (result == null || !result.has("error") || backup.isEmpty()) return result;
+        stack.clear();
+        stack.addAll(backup);
+        Page kept = stack.peek();
+        SpiderDebug.log(TAG, "hikerView reopen 重新进站失败，保留原页 site=%s 页=%s err=%s",
+                siteId, kept == null ? "" : brief(kept.title), result.optString("error"));
+        JSONObject state = state();
+        put(state, "toast", "重新进站失败，已保留当前页：" + result.optString("error"));
+        return state;
+    }
+
     // ---------------------------------------------------------------- 点击
 
     /**

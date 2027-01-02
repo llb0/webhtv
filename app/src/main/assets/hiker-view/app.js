@@ -1047,11 +1047,25 @@
             // App 端的声明改到 index.html 的 <head> 里同步执行，见那里的注释。
         },
 
-        // 弹窗改完状态后重算当前页。宿主侧入口：HikerViewPanel.reloadFromPopup()。
-        // 走的和「翻页 / 返回」同一条链：call('refresh') 让宿主用同一页面、同一栈位置把规则重跑一遍，
-        // 拿到 state 后整页重绘。弹窗回调不在页面这条刷新链上（它由宿主自己的弹层线程池驱动），
-        // 所以不能指望 refreshPageCount 自然被页面看到，必须由这里显式叫一次。
+        // 弹窗改完状态后重算。宿主侧入口：HikerViewPanel.reloadFromPopup()。
+        // 走 call('reopen') 而不是 call('refresh')：弹窗改的是**站点级状态**（换源、换模式），
+        // 规则要按新状态完整初始化一遍才算数。只重算当前页时规则会走「已经配置过」的缓存分支
+        // 短路，新子源的页表进不了 MY_RULE，request('hiker://page/hs') 就落到上一次记下的那份，
+        // 表现为「切了源但内容没变、靠新子源生成的那排图标消失」。reopen 等价于退出再进站。
         reload: function (opts) {
+            if (backOverlay()) return;
+            setBusy(true, (opts && opts.hint) || '正在刷新…');
+            call('reopen').then(function (result) {
+                setBusy(false);
+                renderState(result, false);
+            }).catch(function () {
+                setBusy(false);
+            });
+        },
+
+        // 宿主「刷新」入口：长按标题 / 工具条刷新，刷的是**当前这一页**（页码、栈位置都不动），
+        // 与规则自己 refreshPage 同义。宿主侧入口：HikerViewPanel.refresh()。
+        refresh: function (opts) {
             if (backOverlay()) return;
             setBusy(true, (opts && opts.hint) || '正在刷新…');
             call('refresh').then(function (result) {

@@ -184,20 +184,37 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
     }
 
     /**
-     * 让页面按 {@code refresh} 重跑当前页并整页重绘 —— 只给「规则弹窗改完状态」用。
+     * 规则弹窗改完站点级状态后，按新状态**重新进站**（连页面栈一起重来）。
      *
-     * <p>不在这里另造渲染：转发给页面自己的 {@code HikerView.reload()}，它内部就是
-     * {@code call('refresh')} + {@code renderState}，与翻页/返回同一条路径，
-     * 栈位置、页面对象、会话都不变，只是把规则重算一遍。
-     * 必须回到 UI 线程调 {@code evaluateJavascript}：本方法的调用方在弹窗的工作线程上。
+     * <p>不能退化成 {@link #refresh()}：弹窗改的是换源/换模式这类状态，只重算本页时规则会走
+     * 「已经配置过」的缓存分支短路，新子源的页表进不了 {@code MY_RULE}，取页拿到的是上一个子源
+     * 那一份 —— 页面内容不变、靠新子源函数库生成的那行图标也出不来，得再操作一次或重启才恢复。
+     * 所以这里叫页面的 {@code HikerView.reload()}，它内部是 {@code call('reopen')}。
+     *
+     * <p>必须回到 UI 线程调 {@code evaluateJavascript}：本方法的调用方在弹窗的工作线程上。
      */
     public void reloadFromPopup() {
         post(() -> {
             WebView view = web;
             if (destroyed || view == null) return;
-            SpiderDebug.log(TAG, "规则弹窗要求重算本页，交给页面 HikerView.reload()");
+            SpiderDebug.log(TAG, "规则弹窗要求重新进站，交给页面 HikerView.reload()");
             view.evaluateJavascript(
                     "window.HikerView && window.HikerView.reload ? window.HikerView.reload() : 0", null);
+        });
+    }
+
+    /**
+     * 宿主刷新入口：重算当前页（页码与栈位置不变），刷的是这个面板自己，不是它下面那些原生列表。
+     *
+     * <p>手机端长按标题 / 工具条刷新、电视端标题长按 / 首页刷新都调这里，前提是本面板可见。
+     */
+    public void refresh() {
+        post(() -> {
+            WebView view = web;
+            if (destroyed || view == null) return;
+            SpiderDebug.log(TAG, "宿主刷新：重算海阔视图当前页 site=%s", siteKey);
+            view.evaluateJavascript(
+                    "window.HikerView && window.HikerView.refresh ? window.HikerView.refresh() : 0", null);
         });
     }
 

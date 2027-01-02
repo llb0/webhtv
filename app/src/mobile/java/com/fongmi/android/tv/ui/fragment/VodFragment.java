@@ -310,7 +310,19 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         SiteDialog.create().change().show(this);
     }
 
+    /** 海阔面板是否正铺在列表区域（决定「刷新」该刷谁，见 {@link #reloadConfig}）。 */
+    private boolean hikerVisible() {
+        return mHiker != null && mBinding != null && mBinding.hikerView.getVisibility() == View.VISIBLE;
+    }
+
     private boolean reloadConfig(View view) {
+        // 刷新跟着顶层走：海阔视图铺在列表区域时，长按标题刷的是它自己那一页。
+        // 以前这里无条件重载源配置——配置在界面上一层都看不见，重载完海阔视图还在原处，
+        // 用户看到的就是「点了刷新什么都没变」。
+        if (hikerVisible()) {
+            mHiker.refresh();
+            return true;
+        }
         VodConfig.get().clear("mobile-vod-reload").config(getConfig()).load(new Callback() {
             @Override
             public void start() {
@@ -357,7 +369,11 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         if (item.getItemId() == R.id.multi_repo) {
             MultiRepoDialog.show(requireActivity());
         } else if (item.getItemId() == R.id.refresh) {
-            if (mWeb != null && mWeb.isVisible()) mWeb.reload();
+            // 谁在最顶层就刷谁：海阔视图铺在列表区域时刷它自己那一页。
+            // 以前这里只认 WebHome，海阔源两边都不算，落到 homeContent() 去重载原生列表——
+            // 那份列表当时根本没显示。
+            if (hikerVisible()) mHiker.refresh();
+            else if (mWeb != null && mWeb.isVisible()) mWeb.reload();
             else homeContent();
         } else if (item.getItemId() == R.id.keep) KeepActivity.start(requireActivity());
         else if (item.getItemId() == R.id.search) {

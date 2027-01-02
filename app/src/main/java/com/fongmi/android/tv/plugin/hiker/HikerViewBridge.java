@@ -235,6 +235,10 @@ public class HikerViewBridge {
                 return session.back();
             case "refresh":
                 return session.refresh();
+            // 规则弹窗改完站点级状态（换源/换模式）后要的是「完整初始化一遍」，
+            // 重算当前页会被规则自己的缓存分支短路，新站点根本不生效。见 HikerPageSession#reopen。
+            case "reopen":
+                return session.reopen();
             case "click": {
                 JSONObject arg = TextUtils.isEmpty(payload) ? new JSONObject() : new JSONObject(payload);
                 return session.click(arg.optInt("index", -1), arg.optString("value", ""));
