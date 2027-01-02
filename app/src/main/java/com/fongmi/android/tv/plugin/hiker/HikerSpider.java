@@ -557,7 +557,7 @@ public class HikerSpider extends Spider {
                         SpiderDebug.log(TAG, "module-classes 本页没算出筛选，用规则声明的那份 filters=%d", filters.length());
                     }
                     mergeCachedFilters(filters);
-                    list = toVodList(rule, contents, true, items);
+                    list = toVodList(rule, contents, true, items, exitTokensOf(classes, filters));
                     SpiderDebug.log(TAG, "homeContent id=%s url=%s mode=module-classes classes=%d filters=%d items=%d cost=%dms",
                             siteId, url, classes.length(), filters.length(), list.length(), System.currentTimeMillis() - start);
                 } else if (cateClasses.length() > 0 || declaredClasses.length() > 0) {
@@ -577,7 +577,7 @@ public class HikerSpider extends Spider {
                     // 海阔的筛选行只在分类页渲染时 push，首页这一层本来就没有，
                     // 不合并的话「电影/剧集」进去永远是空筛选条。
                     mergeCachedFilters(filters);
-                    list = toVodList(rule, contents, true, items);
+                    list = toVodList(rule, contents, true, items, exitTokensOf(classes, filters));
                     SpiderDebug.log(TAG, "homeContent id=%s url=%s mode=dyn-classes classes=%d filters=%d items=%d cost=%dms",
                             siteId, url, classes.length(), filters.length(), list.length(), System.currentTimeMillis() - start);
                 } else {
@@ -604,7 +604,7 @@ public class HikerSpider extends Spider {
                                     siteId, url, classes.length(), System.currentTimeMillis() - start);
                         } else {
                             classes = singleClass(rule);
-                            list = toVodList(rule, contents, true, items);
+                            list = toVodList(rule, contents, true, items, exitTokensOf(classes, filters));
                             // 这一页连一条分类行都没有（规则把状态存在 setItem/storage 里时，清变量也回不到
                             // 第 1 页）。本体的顶部分类栏是首页面自带的数组，不会因为翻页消失；宿主每次重建，
                             // 只能把这条规则上一次给出的那份沿用回来，点一下分类就回到它自己的分类页。
@@ -712,7 +712,9 @@ public class HikerSpider extends Spider {
             }
             // 分类页里规则常把「搜索框」这类控件和正片一起 push（col_type=input / 纯脚本 url），
             // 之前分类分支没做过滤，页面上就多出一张「搜索」卡片。这里和首页/目录走同一套过滤。
-            JSONArray list = toVodList(rule, contents(items), true, items);
+            // 分类页不下发 classes/filters，界面上的分类栏与筛选条是上一次进站给的那份：
+            // 出口按缓存核对（shownFilterTokens），不是按「本页算不算得出筛选组」核对。
+            JSONArray list = toVodList(rule, contents(items), true, items, shownFilterTokens());
             SpiderDebug.log(TAG, "category id=%s tid=%s page=%d url=%s items=%d cost=%dms",
                     siteId, tid, page, url, list.length(), System.currentTimeMillis() - start);
             if (list.length() == 0) {
@@ -4231,7 +4233,8 @@ public class HikerSpider extends Spider {
             rule.setEnv("MY_KEYWORD", key);
             long start = System.currentTimeMillis();
             List<ArticleList> items = HikerEngine.search(rule, url, js);
-            JSONArray list = toVodList(rule, contents(items), true, items);
+            // 搜索页界面没有分类栏、也没有筛选条：出口是空集，控件卡一律按二级目录出卡。
+            JSONArray list = toVodList(rule, contents(items), true, items, java.util.Collections.emptySet());
             JSONObject root = new JSONObject();
             root.put("list", list);
             root.put("header", playHeader());
@@ -6254,8 +6257,17 @@ public class HikerSpider extends Spider {
             // 每个跳过原因都留一条日志：整页被过滤成 0 条时，只有「保留 0 条」这一行是没法定位的
             // （含羞草首页 42 条全没、真正该进列表的 movie_2 也被丢了，就是差这一行）。
             String skip = null;
-            if (inNavRow(navRows, item)) skip = "导航 chip 行";
-            else if (containsSame(tabRow, item) || containsSame(pageTabs, item)) skip = "本页 tab 行";
+            List<ArticleList> navRow = navRowOf(navRows, item);
+            // 页内子分类导航行（行里带「返回/收起」这类页内动作）里的内容项：这一页自己的分类入口，
+            // 点一下换到另一个子分类。它不是影片，但也不能在这里剔掉 —— 剔掉之后它既不在筛选条、
+            // 也不在列表里，整页的分类入口就全没了（爱壹帆 电影/连续剧/综艺/动漫 进不去的成因）。
+            // 必须独占第一分支：下面「控件列 scroll_button」那条会把这一排整行当垃圾删掉。
+            boolean pageNavEntry = navRow != null && isPageNavRow(navRow) && !isPageNavAction(item);
+            if (pageNavEntry) {
+                // 放行，交给 toVodList 按「界面上到底有没有出口」处置：有出口不出卡，没出口出二级目录卡。
+            } else if (navRow != null) {
+                skip = isPageNavRow(navRow) ? "页内返回/收起" : "导航 chip 行";
+            } else if (containsSame(tabRow, item) || containsSame(pageTabs, item)) skip = "本页 tab 行";
             // 「你已经在当前页」的占位卡（地址是 toast://已在当前页）：它是当前子类，不是影片。
             // 音乐首页/分类页那张绿色「分类」卡就是它，留在列表里点它只会弹一句 toast。
             // 判据必须是「地址头就是 toast://」——只看整串里有没有 toast:// 会把正片全删掉：
@@ -6935,6 +6947,45 @@ public class HikerSpider extends Spider {
     private static boolean inNavRow(List<List<ArticleList>> rows, ArticleList item) {
         if (rows == null || item == null) return false;
         for (List<ArticleList> row : rows) if (containsSame(row, item)) return true;
+        return false;
+    }
+
+    /** 这一项属于哪一排导航 chip（不属于任何一排时返回 null）。 */
+    private static List<ArticleList> navRowOf(List<List<ArticleList>> rows, ArticleList item) {
+        if (rows == null || item == null) return null;
+        for (List<ArticleList> row : rows) if (containsSame(row, item)) return row;
+        return null;
+    }
+
+    /** 页内「返回/收起」这类动作项的标题用词（规则自己的词汇，不涉及站点名）。 */
+    private static final String[] PAGE_NAV_ACTION_WORDS = {"返回首页", "返回", "首页", "收起", "∧", "∨", "︿", "﹀", "▲", "▼"};
+
+    /**
+     * 这一项是不是页内导航行里的「返回/收起」按钮：折叠脚本地址，或标题就是返回/收起那几个词。
+     *
+     * <p>它不是分类入口 —— 点了只是退回上一层或折起这一排，所以永远不进列表。
+     */
+    private boolean isPageNavAction(ArticleList item) {
+        if (item == null) return false;
+        String url = item.getUrl() == null ? "" : item.getUrl().trim();
+        if (isFoldClick(url)) return true;
+        String name = chipName(item.getTitle());
+        if (TextUtils.isEmpty(name)) return false;
+        for (String word : PAGE_NAV_ACTION_WORDS) if (name.equals(word)) return true;
+        return false;
+    }
+
+    /**
+     * 这一排 chip 是「页内子分类导航行」：整行并列的 chip，且行里带着返回/收起项。
+     *
+     * <p>判据用形态事实（分类栏不会带返回项），不按类名写死：爱壹帆分类页顶部那排
+     * {@code 返回首页 / ∧ / 电影 / 连续剧 / 综艺 / 动漫} 就是这种行 —— 它被
+     * {@code pickClassRow} 认成「顶部分类栏」后，同一排 tab 既被当分类栏删掉筛选组、
+     * 又被当导航从列表里删掉，结果一个分类都进不去（用户实证）。
+     */
+    private boolean isPageNavRow(List<ArticleList> row) {
+        if (row == null || row.size() < 2) return false;
+        for (ArticleList item : row) if (isPageNavAction(item)) return true;
         return false;
     }
 
@@ -7943,54 +7994,35 @@ public class HikerSpider extends Spider {
     }
 
     /**
-     * 这一页「点了换本页状态」的 icon 卡，已经被前两层占用的地址集合。
+     * 这一次真正下发到界面上的「出口键集」：分类栏（顶部 tab）的名字、筛选条每个选项的名字与取值。
      *
-     * <p>归属优先级：分类栏 → 筛选条 → 二级目录。一张卡只落一处：已经在分类栏（顶部标签）或
-     * 筛选条（筛选项）里的，列表里不能再出一张同名目录卡，否则老小程序会多一条重复入口。
-     * 两处都没占的，才由 {@link #toVodList} 做成 {@code vod_tag=folder} 的二级目录。
+     * <p>控件卡该不该出卡只看这一份：界面上确实有它的位置 → 不出卡，避免同一条入口出现两次；
+     * 界面上没有它 → 必须按二级目录出卡，否则它就是「既不在条上、也不在列表里」的死区。
+     * 判据只认下发内容，不认「这一页长得像不像有分类栏」——后者会把页内子分类导航行当成顶部分类栏，
+     * 同一排 tab 于是既被当分类栏删掉筛选组、又被当导航从列表里删掉。
      */
-    private java.util.Set<String> chipCardUrlsInUse(List<ArticleList> items) {
-        return chipCardUrlsInUse(items, true);
+    private static java.util.Set<String> exitTokensOf(JSONArray classes, JSONObject filters) {
+        java.util.Set<String> out = filterTokensOf(filters);
+        if (classes != null) {
+            for (int i = 0; i < classes.length(); i++) {
+                JSONObject one = classes.optJSONObject(i);
+                String name = one == null ? "" : one.optString("type_name");
+                if (!TextUtils.isEmpty(name)) out.add("n:" + name.trim());
+            }
+        }
+        return out;
     }
 
     /**
-     * @param includeClassBar 这一层有没有渲染分类栏。首页/分类页有；<b>目录层（二级列表）没有</b> ——
-     *        {@code dirContent} 不下发 classes，{@code Result.getSubDirs} 也没有任何消费方，
-     *        这一层的「分类行」只能靠筛选条交付。把它当分类栏占用，就是把这一排 chip
-     *        从列表里剔掉、又没有任何一处显示它（日志实证：爱壹帆点进「分类」二级目录，
-     *        电影/连续剧/综艺/动漫 四张 tab 卡在宿主里彻底消失，进不去任何分类）。
+     * 分类页期间界面上仍然挂着的那份筛选条。
+     *
+     * <p>分类页本身不下发 classes/filters（{@code categoryContent} 的返回体只有 list），
+     * 宿主顶部的分类栏与筛选条是上一次进站时给的那份（{@code FILTER_WARM_CACHE} 就是它的来源，
+     * {@code mergeCachedFilters} 把这份并进了下一次下发）。所以这一层的出口要按缓存核对，
+     * 不能按「本页有没有算出筛选组」核对：算不出组不等于界面上没有条。
      */
-    private java.util.Set<String> chipCardUrlsInUse(List<ArticleList> items, boolean includeClassBar) {
-        java.util.Set<String> used = new java.util.HashSet<>();
-        if (items == null || items.isEmpty()) return used;
-        List<ArticleList> bar = includeClassBar ? pickClassRow(items) : null;
-        if (bar != null) {
-            for (ArticleList it : bar) {
-                if (it == null) continue;
-                String u = it.getUrl() == null ? "" : it.getUrl().trim();
-                if (!TextUtils.isEmpty(u)) used.add(u);
-            }
-        }
-        try {
-            JSONArray groups = chipFilterGroups(items, bar);
-            for (int i = 0; i < groups.length(); i++) {
-                JSONObject group = groups.optJSONObject(i);
-                JSONArray values = group == null ? null : group.optJSONArray("value");
-                if (values == null) continue;
-                for (int j = 0; j < values.length(); j++) {
-                    JSONObject value = values.optJSONObject(j);
-                    String u = value == null ? "" : value.optString("v");
-                    if (!TextUtils.isEmpty(u)) used.add(u.trim());
-                }
-            }
-        } catch (Throwable e) {
-            // 算不出筛选组就当作「没有占用」：宁可多出一张目录卡，也不能把入口整片吞掉。
-            SpiderDebug.log(TAG, "统计已占用的控件地址失败，按未占用处理 err=%s", e.toString());
-        }
-        if (SpiderDebug.isEnabled()) {
-            SpiderDebug.log(TAG, "控件卡归属：分类栏/筛选条已占用 %d 条地址", used.size());
-        }
-        return used;
+    private java.util.Set<String> shownFilterTokens() {
+        return filterTokensOf(FILTER_WARM_CACHE.get(siteId));
     }
 
     private JSONObject dynFilters(List<ArticleList> items, JSONArray cateClasses) throws Exception {
@@ -9364,6 +9396,15 @@ public class HikerSpider extends Spider {
     }
 
     /**
+     * @param exitTokens 这一次真正下发到界面上的出口键集（分类栏 tab 名 + 筛选条选项名/取值），
+     *                   由 {@link #exitTokensOf} / {@link #shownFilterTokens} 算出。控件卡的取舍只看它。
+     */
+    private JSONArray toVodList(ArticleListRule rule, List<ArticleList> items, boolean allowDetail,
+                                List<ArticleList> rawItems, java.util.Set<String> exitTokens) throws Exception {
+        return toVodList(rule, items, allowDetail, null, null, null, rawItems, exitTokens, true);
+    }
+
+    /**
      * @param enterAddr   进入这一层时用的地址（目录层的 payload {@code u}）。{@code rule.getUrl()} 不能用：
      *                    本页脚本一旦改写 MY_RULE，rule 上的 url 就变成子规则那一张真实网页
      *                    （藏书阁 → 故事会 的 {@code intro.php?url=…;GET;UTF-8;{User-Agent@…}}），
@@ -9414,14 +9455,14 @@ public class HikerSpider extends Spider {
         int skippedClickCard = 0;
         // 「点了换本页状态」这类 icon 卡已经被分类栏/筛选条占用的地址：列表里不再重复出卡。
         // 必须拿<b>过滤前</b>的原始条目去算：分类栏与筛选条就是从那些控件行里切出来的，
-        // 传过滤后的这份等于让 chipCardUrlsInUse 重算一个空分类栏，判据恒成立。
-        List<ArticleList> raw = rawItems == null || rawItems.isEmpty() ? items : rawItems;
-        java.util.Set<String> takenCardUrls = chipCardUrlsInUse(raw, classBarExists);
-        if (extraTaken != null) takenCardUrls.addAll(extraTaken);
-        // 分类栏那一行本身也不能再出一张同级目录卡：同一个地址在 chips 里已经是一个可点的标签，
-        // 列表里再来一张一模一样的等于同一条入口出现两次。
-        // 没有分类栏的层（目录层）不适用这条：那里这排 chip 只能由筛选条交出去。
-        List<ArticleList> classRow = classBarExists ? pickClassRow(raw) : null;
+        // 传过滤后的这份等于让出口判据重算一个空分类栏，判据恒成立。
+        // 控件卡的归属只认「这一次真正下发到界面上的出口」：分类栏 tab 的名字 + 筛选条每个选项的
+        // 名字与取值（由调用方算好传进来）。界面上确实有它的位置 → 不出卡，避免同一条入口重复两次；
+        // 界面上没有它 → 必须按二级目录出卡，否则它就是「既不在条上、也不在列表里」的死区。
+        // 以前这里按「这一页长得像什么」去猜：猜出来的与界面实际下发的那份
+        // 必然对不上，于是分类栏里已经有的 tab 卡又重复出卡（阅动漫 首页/分类/周表 三张绿卡），
+        // 而分类栏里根本没有的页内子类反被剔除（爱壹帆 电影/连续剧/综艺/动漫 一个都进不去）。
+        // 结论只能由下发内容决定，不能由页面形状倒推。
         for (ArticleList item : items) {
             if (item == null) {
                 emptyItems++;
@@ -9468,8 +9509,16 @@ public class HikerSpider extends Spider {
             // 压一层新页面、有返回栈，返回就回到上一页。地址就是它那段脚本，走动态分类重放（dynContent）。
             // 归属优先级（这类卡一页出现多张时按这个顺序定，每张只归一处）：
             // 分类栏 → 筛选条 → 二级目录。前两处已经被占用的不再出卡，否则老小程序会多一条重复入口。
-            if (isModuleSwitch(item) && !url.contains("toast://") && !takenCardUrls.contains(url)
-                    && (classRow == null || !containsSame(classRow, item))) {
+            // 「这一下点击在界面上另有出口」：分类栏某个 tab 或筛选条某个选项就是它（按地址与
+            // 标题两把键核对，值可能是原脚本，也可能被 chipScriptFor 回填成缓存里的那份）。
+            boolean laid = extraTaken != null && !url.isEmpty()
+                    && (extraTaken.contains(url) || extraTaken.contains("n:" + title));
+            if (isModuleSwitch(item) && !url.contains("toast://")) {
+                if (laid) {
+                    SpiderDebug.log(TAG, "toVodList 大类卡已在分类栏/筛选条上，不再重复出卡 name=%s url=%s",
+                            title, briefUrl(url));
+                    continue;
+                }
                 vod.put("vod_id", CATE_ID + encode("", title, url, null, null, null));
                 vod.put("vod_tag", "folder");
                 list.put(vod);
@@ -9484,11 +9533,9 @@ public class HikerSpider extends Spider {
                 // 剔除前提是「界面上另有出口」。出口只认调用方这一次**真正下发**的那批选项
                 // （extraTaken，按地址 + 标题两把键核对：值可能是原脚本，也可能被 chipScriptFor
                 // 回填成缓存里的那份，只比地址会漏判）。不认 toVodList 自己按页面形状猜的那份
-                // （{@link #chipCardUrlsInUse} 会把「这一排像分类栏」的整行都算进去）——
+                // （「这一排像分类栏」的整行都会被算成占用）——
                 // 那正是「列表里已被剔掉、界面上却没有」的成因。
-                boolean laid = extraTaken != null
-                        && (extraTaken.contains(url) || extraTaken.contains("n:" + title));
-                if (!classBarExists && !laid && isStateChipCard(item)) {
+                if (isStateChipCard(item) && !laid) {
                     vod.put("vod_id", CATE_ID + encode("", title, url, null, null, null));
                     vod.put("vod_tag", "folder");
                     list.put(vod);
@@ -10898,7 +10945,10 @@ public class HikerSpider extends Spider {
                 groups = moduleMode ? moduleFilterGroups(items) : chipFilterGroups(items, null);
             }
         }
-        JSONArray list = toVodList(rule, contents(items), true, items);
+        // 这一次真正下发的筛选条（groups 为空时 root 里不带 filters，界面上就是没有条）。
+        JSONObject sentFilters = new JSONObject();
+        if (groups.length() > 0) sentFilters.put(CATE_ID + payload, groups);
+        JSONArray list = toVodList(rule, contents(items), true, items, exitTokensOf(null, sentFilters));
         // 分类页 push 出来的筛选行按这个分类的 type_id 落进缓存：宿主下次回列表（homeContent）
         // 就能直接带上它，不必等再把这个分类翻一遍。
         if (groups.length() > 0 && !TextUtils.isEmpty(clickUrl)) {

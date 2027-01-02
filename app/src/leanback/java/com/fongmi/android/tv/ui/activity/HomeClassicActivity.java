@@ -1207,6 +1207,12 @@ public class HomeClassicActivity extends BaseActivity implements CustomTitleView
             return;
         }
         if (which == mMenuButtonCount + 1) {
+            // 菜单里的「刷新」= 刷新当前页：海阔视图可见时刷它自己那一页，页码与栈位置都不动，
+            // 也不重读源配置（那是长按标题的语义，见 onRefresh）。
+            if (isHikerVisible()) {
+                mHiker.refresh();
+                return;
+            }
             refreshHome();
             return;
         }
@@ -1289,6 +1295,10 @@ public class HomeClassicActivity extends BaseActivity implements CustomTitleView
 
     @Override
     public void onRefresh() {
+        // 长按标题 = 把这一遍源重来（与定制布局同一语义）：整条源配置重读，海阔面板连会话一起拆掉，
+        // 再从这个源的首页重新进站。以前这里只重载配置，面板被 showHikerPage 的 same 判据复用，
+        // 页面仍停在刚才那一层。折叠菜单里的「刷新」走 onHomeMenu，只刷当前页。
+        if (isHikerVisible()) destroyHikerPage(true);
         refreshHome();
     }
 

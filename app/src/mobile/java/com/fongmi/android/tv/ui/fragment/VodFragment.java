@@ -316,11 +316,11 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     }
 
     private boolean reloadConfig(View view) {
-        // 刷新跟着顶层走：海阔视图铺在列表区域时，长按标题刷的是它自己那一页。
+        // 刷新跟着顶层走：海阔视图铺在列表区域时，长按标题刷的是海阔这一遍源。
         // 以前这里无条件重载源配置——配置在界面上一层都看不见，重载完海阔视图还在原处，
         // 用户看到的就是「点了刷新什么都没变」。
         if (hikerVisible()) {
-            mHiker.refresh();
+            reloadHikerSource();
             return true;
         }
         VodConfig.get().clear("mobile-vod-reload").config(getConfig()).load(new Callback() {
@@ -345,6 +345,42 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
             }
         });
         return true;
+    }
+
+    /**
+     * 海阔视图里长按标题/logo：**把这一遍源重来**，不是刷当前页。
+     *
+     * <p>链路与非海阔源下长按标题同一条（重读源配置：规则原文、站点表都是新读的），区别是先一步
+     * {@link #destroyHikerPage(boolean)} 把面板和页面栈一起拆掉 —— 否则 {@link #showHikerPage} 里那条
+     * {@code same} 判据会认为「还是这个源」，复用旧面板，页面仍停在刚才那一层，看起来就是「刷新没反应」。
+     *
+     * <p>折叠菜单里的「刷新」（{@code onMenuItemClick} 的 {@code R.id.refresh}）不走这里：
+     * 它只刷当前页，页码与栈位置都不动。两个入口语义不同，别合并。
+     */
+    private void reloadHikerSource() {
+        destroyHikerPage(true);
+        showProgress();
+        VodConfig.get().clear("mobile-vod-hiker-reload").config(getConfig()).load(new Callback() {
+            @Override
+            public void start() {
+                showProgress();
+            }
+
+            @Override
+            public void success() {
+                hideProgress();
+                loadHome();
+            }
+
+            @Override
+            public void error(String msg) {
+                Notify.dismiss();
+                Notify.show(msg);
+                hideProgress();
+                // 配置没读成也要把界面收回来：面板已拆，不重新进站就是一片空白。
+                loadHome();
+            }
+        });
     }
 
     private void onFilter(View view) {

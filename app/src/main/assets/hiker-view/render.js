@@ -832,9 +832,58 @@
             return '<div class="card"><div class="name">' + colorize((item && item.title) || '网页块') + '</div>' +
                 '<div class="desc">该网页块没有可直接打开的地址</div></div>';
         }
-        return '<iframe class="x5" src="' + esc(url) + '" data-fill="' + fill + '" data-minus="' + minus +
+        // 网页块里的 html 跑在宿主页的 iframe 里，而 JavascriptInterface（fba / fy_bridge_app）
+        // 只注入主框架：iframe 里压根没有这两个对象。规则网页（x5ui / SlideX 这类）第一句
+        // eval(fy_bridge_app.getInternalJs()) 就抛 ReferenceError，被它自己的 try/catch 吞掉，
+        // 于是永远停在调试态（eruda 黑块 + 写死的假数据），点分类调 fba.putVar 也全是 undefined。
+        // 本体没有这层 iframe —— 那个 html 就是本体自己那一页，接口天然就在。
+        // 所以能拿到原文的块（内联 data: 与本地 file: html）改成 srcdoc 内联文档，
+        // 并在文档最前面注入一段「把父页的 fba / fy_bridge_app / HikerView 指过来」的脚本，
+        // 它在块自己的脚本之前执行，块于是拿到与本体同一份接口（同一个 Java 对象、同一份变量表）。
+        var inline = x5InlineHtml(url);
+        var doc = inline == null ? null : x5Preamble(url) + inline;
+        var body = doc == null
+            ? 'src="' + esc(url) + '" referrerpolicy="no-referrer"'
+            : 'srcdoc="' + esc(doc) + '"';
+        return '<iframe class="x5" ' + body + ' data-fill="' + fill + '" data-minus="' + minus +
             '" style="height:' + height + '" ' +
-            'referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe>';
+            'sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe>';
+    }
+
+    /**
+     * 取网页块自己的 html 原文：内联 {@code data:text/html,…} 直接解码，本地
+     * {@code file://…/xxx.html} 走桥同步读（{@code hikerHost.readText}）。
+     *
+     * <p>取不到（网络地址、读失败）返回 null，调用方仍按 {@code src} 载 iframe。
+     */
+    function x5InlineHtml(url) {
+        try {
+            if (/^data:/i.test(url)) {
+                var comma = url.indexOf(',');
+                if (comma < 0) return null;
+                var meta = url.substring(5, comma);
+                var body = url.substring(comma + 1);
+                return /;base64,/i.test(meta) ? atob(body) : decodeURIComponent(body);
+            }
+            if (/^file:/i.test(url)) {
+                var text = window.hikerHost && window.hikerHost.readText ? window.hikerHost.readText(url) : '';
+                return text ? text : null;
+            }
+        } catch (e) { }
+        return null;
+    }
+
+    /**
+     * 内联文档的前置内容：本地 html 的 js/css 都写在它自己目录下，必须补 {@code <base>}；
+     * 再把父页的三个接口对象指过来（父页是宿主自己的文件页，同源可直接取引用）。
+     */
+    function x5Preamble(url) {
+        var base = /^file:/i.test(url) ? '<base href="' + esc(url.replace(/[^/]*$/, '')) + '">' : '';
+        return base + '<script>(function(){try{var p=window.parent;if(!p)return;' +
+            'if(!window.fy_bridge_app)window.fy_bridge_app=p.fy_bridge_app;' +
+            'if(!window.fba)window.fba=p.fy_bridge_app||p.fba;' +
+            'if(!window.HikerView)window.HikerView=p.HikerView;' +
+            '}catch(e){}})();</script>';
     }
 
     /**

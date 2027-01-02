@@ -196,6 +196,32 @@ public class HikerViewBridge {
      * （页面 console.log 与其它 WebView 的 console 都没落地），所以取证行改走这条桥——
      * {@link #invoke} / {@link #take} / {@link #action} 都在用的同一条通道，确定会执行。
      */
+    /**
+     * 同步读一个本地文件原文（网页块里的 html）：页面要把块改成 {@code srcdoc} 内联文档，
+     * 好在块自己的脚本之前把 {@code fba / fy_bridge_app / HikerView} 指进去（见 render.js 的 x5()）。
+     *
+     * <p>只认本地路径（{@code hiker://files/…}、{@code file://…}、绝对路径），不联网：
+     * 网络地址的块仍按 iframe 的 {@code src} 走，跨源拿不到宿主接口这件事在页面上有说明。
+     */
+    @JavascriptInterface
+    public String readText(String path) {
+        if (TextUtils.isEmpty(path)) return "";
+        if (!(path.startsWith("hiker://files/") || path.startsWith("file://") || path.startsWith("/"))) {
+            SpiderDebug.log(TAG, "hikerView readText 只认本地路径，忽略 path=%s", path.length() > 160 ? path.substring(0, 160) : path);
+            return "";
+        }
+        try {
+            String text = com.fongmi.hiker.compat.HikerFiles.read(path);
+            SpiderDebug.log(TAG, "hikerView readText %s len=%d", path.length() > 160 ? path.substring(0, 160) : path,
+                    text == null ? 0 : text.length());
+            return text == null ? "" : text;
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "hikerView readText 失败 path=%s err=%s", path.length() > 160 ? path.substring(0, 160) : path,
+                    HikerPageSession.describe(e));
+            return "";
+        }
+    }
+
     @JavascriptInterface
     public void log(String message) {
         if (message == null || message.isEmpty()) return;

@@ -1896,7 +1896,13 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
             return;
         }
         if (which == mMenuButtonCount + 1) {
-            onRefresh();
+            // 菜单里的「刷新」= 刷新当前页：海阔视图可见时刷它自己那一页，页码与栈位置都不动，
+            // 也不重读源配置（那是长按标题的语义，见 onRefresh）。
+            if (isHikerVisible()) {
+                mHiker.refresh();
+                return;
+            }
+            refreshHome();
             return;
         }
         int categoryIndex = which - mMenuButtonCount - 2;
@@ -1932,12 +1938,11 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
 
     @Override
     public void onRefresh() {
-        // 谁在最顶层就刷谁：海阔面板盖着网格时，标题长按与首页刷新刷的是它自己那一页。
-        // 以前无条件走 refreshHome()（重载整个配置/首页），面板还在原处，用户看到「刷新没反应」。
-        if (mHiker != null && mBinding.hikerOverlay.getVisibility() == View.VISIBLE) {
-            mHiker.refresh();
-            return;
-        }
+        // 长按标题（以及首页分类 tab 的长按）= 把这一遍源重来：整条源配置重读（规则原文、站点表、
+        // 解析器都是新读的），海阔面板连会话一起拆掉再从这个源的首页重新进站。
+        // 以前这里只刷海阔当前页，规则/配置改过也不会生效。
+        // 折叠菜单里的「刷新」不走这里 —— 那个只刷当前页（见 onHomeMenu）。
+        if (isHikerVisible()) destroyHikerPage(true);
         refreshHome();
     }
 

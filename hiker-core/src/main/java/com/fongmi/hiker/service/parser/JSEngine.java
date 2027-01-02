@@ -516,10 +516,14 @@ public class JSEngine {
             Scriptable scope = newScope(rhino);
             ScriptableObject.putProperty(scope, "javaContext", org.mozilla.javascript.Context.javaToJS(this, scope));//配置属性 javaContext:当前类JSEngine的上下文
             ScriptableObject.putProperty(scope, "javaLoader", org.mozilla.javascript.Context.javaToJS(clazz.getClassLoader(), scope));//配置属性 javaLoader:当前类的JSEngine的类加载器
+            java.util.Set<String> entryDeclared = declaredNamesOf(jsStr);
             predefineCjkUndefined(jsStr, scope);
             // 脚本自己 eval 的页面模块（hiker://page/xx）不经过任何入口，只有把这条规则的页表也扫一遍，
             // 模块里的裸中文引用才兜得住（见 predefineCjkInRulePages 的方法说明）。
-            predefineCjkInRulePages(rule, scope);
+            // 入口脚本自己声明过的名字必须一起跳过：搜索页（find_rule）这类脚本里就有
+            // {@code const 分类颜色 = getRangeColors()}，若页表扫描把它预置成 undefined 属性，
+            // 这条 const 立刻撞成 redeclaration，整个搜索页报废。
+            predefineCjkInRulePages(rule, scope, entryDeclared);
             Object re;
             try {
                 re = rhino.evaluateString(scope, js, clazz.getSimpleName(), 1, null);
@@ -636,6 +640,13 @@ public class JSEngine {
         predefineCjkUndefined(source, scope, null);
     }
 
+    /** 一段代码里真正声明过的名字（剥注释后按 var/let/const/function 与形参收集）。 */
+    private static java.util.Set<String> declaredNamesOf(String source) {
+        java.util.Set<String> declared = new java.util.HashSet<>();
+        collectDeclaredNames(stripComments(source), declared);
+        return declared;
+    }
+
     /**
      * 同 {@link #predefineCjkUndefined(String, Scriptable)}，但把 {@code skipDeclared} 里的名字也算作「已声明」。
      *
@@ -701,7 +712,7 @@ public class JSEngine {
      * <p>页表取三层（本页活对象 → 脚本换上的那份 → 首次快照），跨页声明过的名字统一跳过，
      * 避免不同页之间「一页声明、一页裸引用」被预置后撞 redeclaration。
      */
-    private void predefineCjkInRulePages(Object rule, Scriptable scope) {
+    private void predefineCjkInRulePages(Object rule, Scriptable scope, java.util.Set<String> skipDeclared) {
         try {
             if (scope == null) return;
             JSONObject object = ruleObjectOf(rule);
@@ -709,11 +720,15 @@ public class JSEngine {
             java.util.List<JSONArray> tables = pageTablesOf(object, object.getString("title"));
             if (tables == null || tables.isEmpty()) return;
             java.util.Set<String> declaredAnywhere = new java.util.HashSet<>();
+            if (skipDeclared != null) declaredAnywhere.addAll(skipDeclared);
             for (JSONArray pages : tables) {
                 if (pages == null) continue;
                 for (int i = 0; i < pages.size(); i++) {
-                    JSONObject page = pages.getJSONObject(i);
-                    if (page == null) continue;
+                    // 页表项不一定是对象（有的站把 pages 写成字符串数组），用 opt 取，别让一条怪数据
+                    // 抛异常把整轮兜底扫描废掉。
+                    Object raw = pages.get(i);
+                    if (!(raw instanceof JSONObject)) continue;
+                    JSONObject page = (JSONObject) raw;
                     collectDeclaredNames(stripComments(page.getString("rule")), declaredAnywhere);
                     collectDeclaredNames(stripComments(page.getString("preRule")), declaredAnywhere);
                 }
@@ -721,8 +736,9 @@ public class JSEngine {
             for (JSONArray pages : tables) {
                 if (pages == null) continue;
                 for (int i = 0; i < pages.size(); i++) {
-                    JSONObject page = pages.getJSONObject(i);
-                    if (page == null) continue;
+                    Object raw = pages.get(i);
+                    if (!(raw instanceof JSONObject)) continue;
+                    JSONObject page = (JSONObject) raw;
                     predefineCjkUndefined(page.getString("rule"), scope, declaredAnywhere);
                     predefineCjkUndefined(page.getString("preRule"), scope, declaredAnywhere);
                 }
@@ -740,6 +756,13 @@ public class JSEngine {
      * 页面照样抛 ReferenceError。剥不准只会让个别名字多兜或少兜一次，不会改变有效代码。
      */
     private static String stripComments(String s) {
+        // 页表里绝大多数页只有 rule、没有 preRule（阅动漫 24 个子源逐个核对过：pages 里
+        // rule 全在、preRule 基本没有），page.getString("preRule") 于是返回 null。
+        // 这里以前直接 s.length()，NPE 一路冒到 {@link #predefineCjkInRulePages} 的 catch，
+        // 整轮「按页表预置中文标识符」被放弃 —— 退回只按入口脚本兜底，于是规则自己 eval 出来的
+        // 页面模块（阅动漫 dtfl/hs）第二层 eval 抛 ReferenceError: 分类颜色 未定义，
+        // 首页/分类解析全部失败，海阔视图只剩「规则脚本没有给出页面内容」。
+        if (s == null || s.isEmpty()) return "";
         StringBuilder out = new StringBuilder(s.length());
         int n = s.length();
         char quote = 0;

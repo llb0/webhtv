@@ -763,6 +763,56 @@ public class HikerPageSession {
     }
 
     /**
+     * 网页块把「详情规则」一起送来了：{@code fy_bridge_app.open(JSON)} 里的
+     * {@code findRule / preRule / pages / col_type / group / rule}。
+     *
+     * <p>本体（{@code JsBridgeHolder.lambda$open$13}）拿到这些字段后是 {@code new ArticleListRule()}，
+     * {@code find_rule = findRule}、{@code preRule}、{@code pages}（非空才设）、{@code col_type}、{@code group}、
+     * {@code params = JSON(extra)}、{@code title = rule 非空 ? rule : title}，然后开原生详情页。
+     * 也就是说<b>详情怎么解析由网页自己定</b>，宿主不该再按 url 去猜（猜不着就是「规则脚本没有给出页面内容」）。
+     *
+     * <p>与本体唯一的不同：本体的 UA/Cookie 走全局浏览器设置，宿主这边的 UA/Cookie/请求头是挂在规则对象上的
+     * （{@code applyHeaders} 按 rule 取值），所以这里把当前规则的环境字段一并继承过来，只覆盖网页给的那几项。
+     */
+    public JSONObject openWithDetailRule(String url, String title, String extra, String findRule, String preRule,
+                                         String pages, String colType, String group, String ruleName) {
+        Page page = stack.peek();
+        if (page == null) return error("源已失效，请返回重进");
+        if (TextUtils.isEmpty(url)) {
+            SpiderDebug.log(TAG, "hikerView 网页块 openWithDetailRule 没给地址，按空操作返回 title=%s",
+                    title == null ? "" : title);
+            return json("noop", true);
+        }
+        ArticleListRule current = page.rule == null ? rule() : page.rule;
+        ArticleListRule detail = new ArticleListRule();
+        detail.setUrl(url);
+        detail.setFind_rule(findRule);
+        if (!TextUtils.isEmpty(preRule)) detail.setPreRule(preRule);
+        if (!TextUtils.isEmpty(pages)) detail.setPages(pages);
+        if (!TextUtils.isEmpty(colType)) detail.setCol_type(colType);
+        if (!TextUtils.isEmpty(group)) detail.setGroup(group);
+        if (!TextUtils.isEmpty(extra)) detail.setParams(extra);
+        detail.setTitle(TextUtils.isEmpty(ruleName) ? (title == null ? "" : title) : ruleName);
+        if (current != null) {
+            detail.setUa(current.getUa());
+            detail.setType(current.getType());
+            detail.setLast_chapter_rule(current.getLast_chapter_rule());
+            if (TextUtils.isEmpty(colType)) detail.setCol_type(current.getCol_type());
+            if (TextUtils.isEmpty(group)) detail.setGroup(current.getGroup());
+            if (TextUtils.isEmpty(preRule)) detail.setPreRule(current.getPreRule());
+            if (TextUtils.isEmpty(pages)) detail.setPages(current.getPages());
+        }
+        SpiderDebug.log(TAG, "hikerView 网页块自带详情规则 url=%s title=%s findRuleLen=%d preRuleLen=%d pagesLen=%d col=%s",
+                brief(url), title == null ? "" : title, findRule == null ? 0 : findRule.length(),
+                detail.getPreRule() == null ? 0 : detail.getPreRule().length(),
+                detail.getPages() == null ? 0 : detail.getPages().length(), detail.getCol_type());
+        // 网页块没有「当前条目」：route/openDetail 多处直接取 item.getTitle()，造一条只有标题的占位条目。
+        ArticleList placeholder = new ArticleList();
+        placeholder.setTitle(title == null ? "" : title);
+        return openDetail(url, title, extra, placeholder, false, detail);
+    }
+
+    /**
      * @param fromScript 这条地址是规则脚本（{@code @lazyRule}）解析出来的。
      *                   海阔本体把「脚本给的 http(s)」当最终取流地址直接播，不再按扩展名判嗅探；
      *                   视图这边已经替规则跑完脚本，同样的事实必须一路带到播放那一步，
@@ -1160,8 +1210,21 @@ public class HikerPageSession {
     }
 
     private JSONObject openDetail(String url, String title, String extra, ArticleList item, boolean fromScript) {
+        return openDetail(url, title, extra, item, fromScript, null);
+    }
+
+    /**
+     * @param forced 网页块自带的那条详情规则（{@code fy_bridge_app.open} 的 findRule）。
+     *               非空时<b>不再按 url 猜规则</b>：网页把详情怎么解析已经写清楚了，猜只会把它丢掉。
+     */
+    private JSONObject openDetail(String url, String title, String extra, ArticleList item, boolean fromScript,
+                                  ArticleListRule forced) {
         Page page = stack.peek();
         ArticleListRule current = page == null ? rule() : page.rule;
+        if (forced != null) {
+            SpiderDebug.log(TAG, "hikerView 详情用网页块自带的 findRule url=%s", brief(url));
+            return openDetailPage(page, url, title, extra, item, fromScript, forced);
+        }
         // 地址自带的 @rule= 是这一条的详情脚本，优先用它（规则级 detail_find_rule 是兜底）。
         ArticleListRule detail = HikerEngine.ruleFromItem(current, url, extra);
         if (detail != null) {
@@ -1185,6 +1248,12 @@ public class HikerPageSession {
             // 整页剧集与线路全部作废、退化成只推这一集（播放页于是没有选集、没有线路）。
             return play(url, title, indexOfItem(page == null ? null : page.raw, item), fromScript);
         }
+        return openDetailPage(page, url, title, extra, item, fromScript, detail);
+    }
+
+    /** 详情层的建页、装载与落栈：两条来源（按 url 猜出来的规则 / 网页块自带的规则）共用这一段。 */
+    private JSONObject openDetailPage(Page page, String url, String title, String extra, ArticleList item,
+                                     boolean fromScript, ArticleListRule detail) {
         Page next = new Page();
         next.kind = "detail";
         next.title = title;
@@ -1438,6 +1507,17 @@ public class HikerPageSession {
             return com.fongmi.hiker.utils.HttpParser.getFirstPageUrl(url);
         }
         return CommonParser.parsePageClassUrl(url, 1, rule);
+    }
+
+    /**
+     * 当前这一层（{@code stack} 顶）的规则。
+     *
+     * <p>网页块里 {@code fy_bridge_app.parseLazyRule} 要按「当前规则」的变量域跑脚本，与点击同口径
+     * （{@code route} 里那条 {@code @lazyRule=} 传的也是 {@code page.rule}）；还没进过任何层时退回源配置。
+     */
+    ArticleListRule currentRule() {
+        Page page = stack.peek();
+        return page == null || page.rule == null ? rule() : page.rule;
     }
 
     private ArticleListRule rule() {

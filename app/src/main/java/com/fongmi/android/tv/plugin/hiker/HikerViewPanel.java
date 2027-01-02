@@ -141,7 +141,12 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
     /** 首屏加载提示：与首页那条进度一样，居中一个转圈，不出文字。 */
     private HikerPageSession session;
     private HikerViewBridge bridge;
-    /** 内嵌网页块里的 {@code fba} 接口，见 {@link HikerX5Bridge}。 */
+    /**
+     * 内嵌网页块里的本体桥接对象，见 {@link HikerX5Bridge}。
+     *
+     * <p>本体里 {@code fba} 与 {@code fy_bridge_app} 是同一个对象（{@code theme.js: window.fba =
+     * fy_bridge_app;}），所以这里也只用同一个实例注册这两个名字：网页里混着调时变量表、结果表才是一份。
+     */
     private HikerX5Bridge x5;
     private String ruleUa = "";
     /** 图集/正文自带的请求头（规则给的 Referer/Cookie）：页面里的图片要按它去取，否则多半 403。 */
@@ -307,6 +312,11 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
         // 与上面那套 hikerHost 不是一回事：hikerHost 给宿主自己的渲染层用，fba 给规则网页用。
         x5 = new HikerX5Bridge(web, session, this);
         web.addJavascriptInterface(x5, "fba");
+        // 本体给网页注入的是同一个对象挂两个名字：fba 与 fy_bridge_app。
+        // 规则网页（如 zetalpha 的 SlideX.html）会先 eval(fy_bridge_app.getInternalJs()) 取内部 JS，
+        // 取到了才关掉自己的 debug 分支；取不到会被它自己的 try{}catch{} 吞掉，
+        // 整块轮播停在调试态（假数据 + 豆瓣图），最后黑块。这里同一个实例注册两次。
+        web.addJavascriptInterface(x5, "fy_bridge_app");
         web.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onConsoleMessage(ConsoleMessage message) {
@@ -965,6 +975,7 @@ public class HikerViewPanel extends FrameLayout implements HikerViewBridge.Host 
         if (web != null) {
             web.removeJavascriptInterface("hikerHost");
             web.removeJavascriptInterface("fba");
+            web.removeJavascriptInterface("fy_bridge_app");
             web.stopLoading();
             web.destroy();
             web = null;
