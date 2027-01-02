@@ -706,6 +706,13 @@ public class HikerPageSession {
             boolean opened = HikerUi.openWebPage(url, item == null ? "" : HikerSpider.stripHtml(item.getTitle()));
             return opened ? json("noop", true) : error("网页无法打开");
         }
+        // 网页块用的是 {@code data:text/html;charset=utf-8,…} 内联文档（规则把整块 HTML 自己拼好塞进来，
+        // 爱壹帆 的首页头图轮播就是这种）：内容已经由页面里的 iframe 铺在眼前，点它没有任何「打开」
+        // 动作可做——不放行就会一路落到最后的「这条地址无法识别」，白弹一句错。
+        if (itemCol.startsWith("x5_webview") && url.regionMatches(true, 0, "data:", 0, 5)) {
+            SpiderDebug.log(TAG, "hikerView 点击 data: 网页块，内容已内嵌在页面里，按空操作返回 index=%d", index);
+            return json("noop", true);
+        }
         if (url.startsWith("x5Rule://") || url.startsWith("x5WebView://")) {
             JSONObject sniffed = x5Rule(url, page, item, index, fromScript);
             if (sniffed != null) return sniffed;
@@ -780,6 +787,16 @@ public class HikerPageSession {
         // `hiker://empty?vod_id=…&p=https%3A%2F%2F…@rule=js:$.require(…).detail()` 这种海报卡
         // （p= 带 http、脚本里带 $）判成了播放，表现就是「大部分海报点不进详情、只弹一句没有可播地址」。
         if (isDirectMedia(url)) return play(url, HikerSpider.stripHtml(item.getTitle()), index, fromScript);
+        // 规则脚本用 {@code video://https://…} 表达「这个地址是播放页，直接进播放器并对它嗅探」
+        // （海阔手册的「自动提取视频」）。HikerSpider.playerContent 认这个前缀（日志里那句
+        // {@code player video:// 转网页嗅探}），海阔视图的点击路由却只认 pics:// / magnet: /
+        // http + 视频后缀，video:// 一路落到「这条地址无法识别」——同一个地址走原生详情能播、
+        // 在视图里点就播不了（爱壹帆 的「正片」就是这种：脚本解析出
+        // {@code video://https://vv.jisuzyv.com/play/…/index.m3u8}，被这一层判成无法识别）。
+        if (url.toLowerCase().startsWith("video://")) {
+            SpiderDebug.log(TAG, "hikerView 点击得到 video:// 取流包装，交给播放器 url=%s", brief(url));
+            return play(url, HikerSpider.stripHtml(item == null ? "" : item.getTitle()), index, fromScript);
+        }
         // 规则算出来的**本机文件**（什锦铺 短剧：整段 mp4 下到本机解密后 {\code return path+'#isVideo=true#'}）：
         // 地址是裸绝对路径，既不是 http 也不是任何已知 scheme，旧判据一路落到「这条地址无法识别」。
         // 本体拿到本地文件一律直接交给播放器；列表页也照这个来——它是这一集的取流结果，不是下一层页面。

@@ -813,6 +813,19 @@ public class HikerSpider extends Spider {
                     SpiderDebug.log(TAG, "详情入口伪地址解析出真实地址 name=%s ret=%s", name, ret);
                     url = ret;
                 } else {
+                    // 脚本没给出可打开的内容地址。地址本身是伪页面（{@code hiker://empty} 这种域名根）时，
+                    // 这一条不是影片，而是**本页的状态开关**：规则用 putMyVar/setItem 写变量 +
+                    // refreshPage(false) + {@code return 'toast://'} 做筛选/排序 chip，本体点它只重绘列表、
+                    // 根本不进详情。以前这里照样往下建详情页（抓的还是 hiker://empty），规则拿不到参数只能
+                    // 返回「详情参数缺失」，宿主再按「条目本身就是播放地址」把它交成一集 —— 界面上就凭空
+                    // 多出一部「1 集」的片，点它播放必然是「这条地址无法识别」。
+                    // 真正的页面地址（http(s)/站点页）上出现这种提示不能拦：那是「脚本只写状态、详情由
+                    // 规则按变量自取」的正常写法（FoFo 这类），地址本身还是要进详情的。
+                    if (com.fongmi.hiker.engine.HikerEngine.isPseudoPageUrl(url)) {
+                        SpiderDebug.log(TAG, "详情入口伪地址执行 @lazyRule 只返回提示「%s」，本条不是影片，不进详情 name=%s",
+                                ret, name);
+                        return "";
+                    }
                     SpiderDebug.log(TAG, "详情入口伪地址已执行 @lazyRule（返回「%s」），详情页由规则按状态变量自取 name=%s",
                             ret, name);
                 }

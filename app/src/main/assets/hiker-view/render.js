@@ -808,7 +808,11 @@
             var px = /(\d{2,4})/.exec(desc);
             if (px) height = px[1] + 'px';
         }
-        if (!/^https?:/i.test(url)) {
+        // 网页块的地址允许 data: 内联文档：规则常用
+        // `'data:text/html;charset=utf-8,' + encodeURIComponent(html)` 把整块轮播/头图自己画出来
+        // （爱壹帆 的头图轮播就是这种写法，宽高按 desc 给），这种地址不需要联网、也打不开外部页面，
+        // 只认 http(s) 就会把整块判成「没有可直接打开的地址」。
+        if (!/^(https?:|data:)/i.test(url)) {
             return '<div class="card"><div class="name">' + colorize((item && item.title) || '网页块') + '</div>' +
                 '<div class="desc">该网页块没有可直接打开的地址</div></div>';
         }
