@@ -46,8 +46,6 @@ public final class HikerUrlJs {
             +             "    $.toString = function(fun){\n"
             +             "        return toStringFun(fun,arguments);\n"
             +             "    }\n"
-            +             "    //exports 容器：x5ui.js 第 264 行 $.exports.show=…、七猫短剧 pages 里 $.exports={…}\n"
-            +             "    if (typeof $.exports !== \"object\" || $.exports === null) $.exports = {};\n"
             +             "    //jQuery 风格 extend：规则依赖库（x5ui.js 第 112 行）第一句就是 $.extend({...})，缺了整段库 TypeError\n"
             +             "    $.extend = function(){\n"
             +             "        var args = Array.prototype.slice.call(arguments);\n"

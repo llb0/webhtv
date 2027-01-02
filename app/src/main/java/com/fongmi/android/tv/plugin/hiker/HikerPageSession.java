@@ -1807,32 +1807,29 @@ public class HikerPageSession {
         // 换线路＝页面按 chip 脚本重画整排集数。按懒加载交付：当前线路给本页剧集，
         // 其余只给名字，切过去时由 lineContent 点 chip 重跑取。分组标题认不出「播放线路」
         // （标题不带「共 N 集」），这一整排以前被丢掉，播放页就只剩一条叫「选集」的线路。
-        java.util.List<String> switchLazy = new java.util.ArrayList<>();
-        java.util.List<com.fongmi.hiker.engine.PlayListParser.Line> switchLines = HikerSpider.switchChipLines(
-                siteId, page.rule, page.url, page.raw, page.vodId, page.title, pic, switchLazy);
-        if (!switchLines.isEmpty()) {
-            HikerSpider.putPendingDetail(page.vodId, page.title, pic, switchLines, switchLazy);
-            return queueResult(page, episodeUrl, episode, pic, playUrl, header, parse,
-                    switchLines.get(0).episodes.size(), content);
-        }
-        // 同一页里自带多条线路：详情页用一行分组标题（「▶ 云播资源 [共 10 集]」「▶ z360m3u8 共11集」）
-        // 把各线路的集隔开。这些标题和集就在 page.raw 里，一次就能全给——不必让用户在播放页点 chip
-        // 重跑脚本（那是「线路在另一张页面」才要付的代价）。
-        // 以前这里只按「这一集上面最近的标题」认一条线路，其余线路的集就被并进同一条线路：
-        // 播放页只有一条线路、选集里同一批集重复多轮（咸鱼影视的 z360/wsym/modum/ikm 四组就是这样）。
-        java.util.List<com.fongmi.hiker.engine.PlayListParser.Line> pageLines = HikerSpider.groupedLines(page.raw);
-        if (pageLines.size() >= 2) {
+        // 线路两个来源取并集（判据与原生列表进详情同一个方法，两边不会各说一套）：
+        // 分组标题切出来的段（集就在这一页，一次给全）+ 换线路 chip 里没被它覆盖的那些（懒加载，
+        // 切过去时由 lineContent 点 chip 重跑取）。名字重合的只留分组标题那条，否则同名两条线路，
+        // 播放页按名字挑线会挑到没集的那条。
+        java.util.List<String> mergedLazy = new java.util.ArrayList<>();
+        java.util.List<com.fongmi.hiker.engine.PlayListParser.Line> mergedLines = HikerSpider.mergedDetailLines(
+                siteId, page.rule, page.url, page.raw, page.vodId, page.title, pic, mergedLazy);
+        // 这里比原生列表进详情多一道门槛：只有「≥2 条线路」或「另有按需取的线路」时才按线路交付。
+        // 单条分组标题不足以认定这一页是多线路结构（正文块里也常写「全剧共 40 集」），
+        // 那时继续走下面的分段/单线路兜底，线路名由 lineNameAt 从最近的标题取——与改动前一致。
+        if (!mergedLines.isEmpty() && (mergedLines.size() >= 2 || !mergedLazy.isEmpty())) {
             int at = -1;
-            for (int i = 0; i < pageLines.size(); i++) {
-                if (lineHasEpisode(pageLines.get(i), episodeUrl)) {
+            for (int i = 0; i < mergedLines.size(); i++) {
+                if (lineHasEpisode(mergedLines.get(i), episodeUrl)) {
                     at = i;
                     break;
                 }
             }
-            int count = (at < 0 ? pageLines.get(0) : pageLines.get(at)).episodes.size();
-            SpiderDebug.log(TAG, "hikerView 详情页自带 %d 条线路（分组标题），一次全给 当前集落在线路=%s 集数=%d 片名=%s",
-                    pageLines.size(), at < 0 ? "未匹配(按第1条起播)" : pageLines.get(at).name, count, brief(page.title));
-            HikerSpider.putPendingDetail(page.vodId, page.title, pic, pageLines);
+            int count = (at < 0 ? mergedLines.get(0) : mergedLines.get(at)).episodes.size();
+            SpiderDebug.log(TAG, "hikerView 详情页线路合并交付 %d 条（按需 %d） 当前集落在线路=%s 集数=%d 片名=%s",
+                    mergedLines.size(), mergedLazy.size(),
+                    at < 0 ? "未匹配(按第1条起播)" : mergedLines.get(at).name, count, brief(page.title));
+            HikerSpider.putPendingDetail(page.vodId, page.title, pic, mergedLines, mergedLazy);
             return queueResult(page, episodeUrl, episode, pic, playUrl, header, parse, count, content);
         }
         // 章节分段页（听书/长篇小说的 1-50 / 51-100 …）：这一页只画当前那一段。

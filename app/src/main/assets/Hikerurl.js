@@ -77,16 +77,6 @@
         }
     };
     /**
-     * `$.exports`：页面/依赖库之间挂方法的容器。
-     *
-     * <p>规则库是直接往上挂的——x5ui.js 第 264 行 `$.exports.show = function (){}`、
-     * 七猫短剧的 pages 里 `$.exports = {req, replaceString}`。`$` 上没有这一层时，
-     * 第一条「往 undefined 上设属性」就 TypeError，整段库/整页就此中断
-     * （与 `$.extend` 同一类缺口，都是库拿 `$` 当命名空间用）。
-     * 只在缺失时初始化，规则自己整体赋值的那份不会被覆盖。
-     */
-    if (typeof $.exports !== "object" || $.exports === null) $.exports = {};
-    /**
      * jQuery 风格的 extend：`$.extend({...})` 把对象挂到 `$` 自己身上，
      * `$.extend(target, a, b)` 合并进 target，第一参为 true 时深合并。
      * 8.83 的 plugin.js 提供它，规则依赖库（x5ui.js）第 112 行就是 `$.extend({GoS:…})`——

@@ -423,10 +423,7 @@ public class JSEngine {
         // 规则自己把「这一页属于哪个站点规则」base64 编在 params.RULE 里传下来（阅动漫就是这么做的）。
         // 子站页表（hs 这些页）只在那一份里，宿主必须先把它记成取页的一层，否则本次求值里
         // request('hiker://page/hs') 只能看到母版那 22 页——就是「分类无数据」的来源。
-        String evalSite = rememberParamsRule(articleListRule);
-        // 本次求值归属哪个子站记进线程栈：求值末尾 syncMyRule 把脚本换上的页表落桶时要靠它，
-        // 而且必须用「这次」的子站，不能用全局最后写入值（并发下会被别的子站盖掉）。
-        pushEvalSite(articleListRule == null ? null : articleListRule.getTitle(), evalSite);
+        rememberParamsRule(articleListRule);
         HikerLog.d("parsePage 下发 rule=%s type=%s 母版页数=%d 参数=%s url=%s",
                 articleListRule == null ? "" : articleListRule.getTitle(), type,
                 pageCountOf(articleListRule == null ? null : articleListRule.getPages()),
@@ -442,8 +439,6 @@ public class JSEngine {
         } catch (Exception e) {
             setError("运行出错：" + e.getMessage(), callbackKey, JSON.toJSON(articleListRule));
             HikerLog.e(e, "parsePage[" + type + "]: ");
-        } finally {
-            popEvalSite();
         }
     }
 
@@ -875,80 +870,10 @@ public class JSEngine {
     private static final java.util.Map<String, String> PAGE_TABLE_BY_RULE =
             new java.util.concurrent.ConcurrentHashMap<>();
 
-    /**
-     * 规则名 → 当前子站名。来源只有一个：{@code params.RULE}（base64 的那份「本页所属站点规则」）里的 title。
-     *
-     * <p>多站点母版规则每次求值都会把它传下来（日志：{@code 参数里的站点规则没有页表 rule=阅动漫 站点=次元城APP}），
-     * 所以它比任何「最近一次写页表」的推测都可靠：切源之后下一层求值立刻就是新子站。
-     */
-    private static final java.util.Map<String, String> SITE_BY_RULE =
-            new java.util.concurrent.ConcurrentHashMap<>();
-
-    /**
-     * {@code 规则名|子站名} → 那个子站自己的页表。
-     *
-     * <p>为什么必须分桶：阅动漫的 24 个子站有同名 path 但内容不同（次元城的 {@code hs} 5137 字节、定义了
-     * {@code Api}；路漫漫的 {@code hs} 只有 352 字节）。以前只有一个 key（规则名），后写的那份覆盖前一份，
-     * 于是「切到次元城却拿到路漫漫的 hs」→ {@code Api} 未定义 → 整页解析失败
-     * （日志：{@code 命中 path=hs len=352} 与 {@code 命中 path=hs len=5137} 交替出现）。
-     * 分桶之后按 {@link #SITE_BY_RULE} 的当前子站选桶，每个子站各留各的那份。
-     */
-    private static final java.util.Map<String, String> PAGE_TABLE_BY_SITE =
-            new java.util.concurrent.ConcurrentHashMap<>();
-
-    /**
-     * 本次求值里的「规则名 + 当前子站」，压栈式记录。
-     *
-     * <p>为什么不能只靠 {@link #SITE_BY_RULE}：那是全局最后写入值，两个子站的求值并发跑
-     * （日志里 pool-3 / pool-46 同时活跃）时后写的会盖掉先写的，页表就可能被记进别人的桶。
-     * 栈只在本次求值的线程内可见，内外层嵌套也能各自取到自己那一层。
-     */
-    private static final ThreadLocal<java.util.ArrayDeque<String[]>> EVAL_SITERULE =
-            new ThreadLocal<>();
-
-    private static void pushEvalSite(String ruleTitle, String site) {
-        if (StringUtil.isEmpty(ruleTitle)) return;
-        java.util.ArrayDeque<String[]> stack = EVAL_SITERULE.get();
-        if (stack == null) {
-            stack = new java.util.ArrayDeque<>();
-            EVAL_SITERULE.set(stack);
-        }
-        stack.push(new String[]{ruleTitle, site == null ? "" : site});
-    }
-
-    private static void popEvalSite() {
-        java.util.ArrayDeque<String[]> stack = EVAL_SITERULE.get();
-        if (stack == null) return;
-        if (!stack.isEmpty()) stack.pop();
-        if (stack.isEmpty()) EVAL_SITERULE.remove();
-    }
-
-    /**
-     * 本次求值该规则对应的子站名。
-     *
-     * <p>栈里有这条规则的条目就**只认它**（空串＝本次没带子站信息，例如阅动漫首页求值
-     * {@code 参数=} 为空）：空不能退回去拿全局残留值，否则这次求值的页表会被记进上一次那个子站的桶，
-     * 污染别人那份。只有栈里根本没有这条规则（非求值线程调用）时才看全局表。
-     */
-    private static String evalSiteOf(String ruleTitle) {
-        if (StringUtil.isEmpty(ruleTitle)) return "";
-        java.util.ArrayDeque<String[]> stack = EVAL_SITERULE.get();
-        if (stack != null) {
-            for (String[] item : stack) {
-                if (item != null && ruleTitle.equals(item[0])) return item[1] == null ? "" : item[1];
-            }
-        }
-        String site = SITE_BY_RULE.get(ruleTitle);
-        return site == null ? "" : site;
-    }
-
     /** 页表覆盖表只在有上限的窗口里留着：规则换站/进站会重设，残留的旧表不该无限长。 */
     static void forgetPageTable(String ruleTitle) {
         if (StringUtil.isEmpty(ruleTitle)) return;
         PAGE_TABLE_BY_RULE.remove(ruleTitle);
-        SITE_BY_RULE.remove(ruleTitle);
-        String prefix = ruleTitle + "|";
-        PAGE_TABLE_BY_SITE.keySet().removeIf(key -> key != null && key.startsWith(prefix));
     }
     private static volatile boolean RULE_SETTERS_READY;
 
@@ -1093,15 +1018,8 @@ public class JSEngine {
         String table = JSON.toJSONString(pages);
         if (PAGE_TABLE_BY_RULE.size() > 64) PAGE_TABLE_BY_RULE.clear();
         PAGE_TABLE_BY_RULE.put(ruleTitle, table);
-        // 子站桶：脚本这次换上的是「当前子站」的页表（SITE_BY_RULE 由 params.RULE 在本次求值前设好），
-        // 按子站分开存，别的子站下次写自己的那份时不会把它顶掉。
-        String site = evalSiteOf(ruleTitle);
-        if (StringUtil.isNotEmpty(site)) {
-            if (PAGE_TABLE_BY_SITE.size() > 128) PAGE_TABLE_BY_SITE.clear();
-            PAGE_TABLE_BY_SITE.put(ruleTitle + "|" + site, table);
-        }
-        HikerLog.d("页表记下脚本换上的那份 rule=%s 字段=%s 子站=%s 页数=%d 页=%s", ruleTitle, key,
-                StringUtil.isEmpty(site) ? "-" : site, pages.size(), pagePathsOf(pages));
+        HikerLog.d("页表记下脚本换上的那份 rule=%s 字段=%s 页数=%d 页=%s", ruleTitle, key,
+                pages.size(), pagePathsOf(pages));
     }
 
     /**
@@ -1115,43 +1033,32 @@ public class JSEngine {
      * <p>只在真的带 pages 时才记：那条规则没带（宿主老版本里被脚本 delete 掉的情形）就什么都不做，
      * 不会把脚本自己换上的页表覆盖成空。
      */
-    private static String rememberParamsRule(ArticleListRule rule) {
-        if (rule == null) return "";
+    private static void rememberParamsRule(ArticleListRule rule) {
+        if (rule == null) return;
         String params = rule.getParams();
-        if (StringUtil.isEmpty(params)) return "";
+        if (StringUtil.isEmpty(params)) return;
         try {
             JSONObject object = JSON.parseObject(params);
             String encoded = object == null ? null : object.getString("RULE");
-            if (StringUtil.isEmpty(encoded)) return "";
+            if (StringUtil.isEmpty(encoded)) return;
             JSONObject inner = parseBase64Rule(encoded);
-            if (inner == null) return "";
+            if (inner == null) return;
             String title = inner.getString("title");
             JSONArray pages = parsePageTable(inner.getString("pages"));
-            if (StringUtil.isNotEmpty(title)) {
-                // 有没有 pages 都要记：子站身份是「取页该看哪个桶」的判据，页表可以由脚本自己换上
-                // （阅动漫的 RULE 里确实不带 pages，日志：参数里的站点规则没有页表 … 站点=次元城APP）。
-                if (SITE_BY_RULE.size() > 64) SITE_BY_RULE.clear();
-                SITE_BY_RULE.put(rule.getTitle(), title);
-            }
             if (StringUtil.isEmpty(title) || pages == null || pages.isEmpty()) {
-                HikerLog.d("参数里的站点规则没有页表 rule=%s 站点=%s（当前子站已记下，页表由脚本换上）",
-                        rule.getTitle(), title);
-                return title;
+                HikerLog.d("参数里的站点规则没有页表 rule=%s 站点=%s", rule.getTitle(), title);
+                return;
             }
             String table = JSON.toJSONString(pages);
             if (PAGE_TABLE_BY_RULE.size() > 64) PAGE_TABLE_BY_RULE.clear();
             PAGE_TABLE_BY_RULE.put(title, table);
-            if (PAGE_TABLE_BY_SITE.size() > 128) PAGE_TABLE_BY_SITE.clear();
-            PAGE_TABLE_BY_SITE.put(rule.getTitle() + "|" + title, table);
             // 取页时手里那份规则的对象是母版（title=阅动漫），页表却是子站的：
             // 两个名字都要能查到同一份表，否则写进去的这份永远取不到。
             if (!title.equals(rule.getTitle())) PAGE_TABLE_BY_RULE.put(rule.getTitle(), table);
             HikerLog.d("页表记下参数里的站点规则 rule=%s 站点=%s 页数=%d 页=%s", rule.getTitle(), title,
                     pages.size(), pagePathsOf(pages));
-            return title;
         } catch (Throwable e) {
             HikerLog.w("页表解析参数里的站点规则失败 rule=%s err=%s", rule.getTitle(), e.toString());
-            return "";
         }
     }
 
@@ -1209,40 +1116,30 @@ public class JSEngine {
     }
 
     /**
-     * 取页要看的页表，按优先级排好：**当前子站桶 → 规则名桶 → 本页活对象 → 规则首次快照**。
+     * 取页要看的页表，按优先级排好：**本页活对象 → 脚本换上的那份 → 规则首次快照**。
      *
-     * <p>子站页表排第一，是因为多站点母版规则里同名 path 到处都是：阅动漫的 24 个子站
-     * 各自都有 {@code hs}/{@code erji}/{@code dtfl}，内容却完全不同（次元城的 {@code hs} 5137 字节、
-     * 在里面定义 {@code Api}；路漫漫的 {@code hs} 只有 352 字节）。母版那份 22 页里也留着其中一份，
-     * 以前按「活对象在前」的顺序取页，切到用 {@code Api} 的子站后拿到的仍是别人那份 {@code hs}，
-     * 于是 {@code Api} 未定义、整页解析失败、顶部按钮与筛选一起消失
-     * （日志实证：{@code 页表记下…页数=4 页=dtfl,yzm,hs,erji} 之后仍然 {@code 命中 path=hs len=352}）。
+     * <p>为什么「本页活对象」必须排第一：{@code request('hiker://page/…')} 的第三参被
+     * {@link #getFunctionStr} 自动填成 {@code MY_RULE}，也就是<b>这一次求值里脚本自己改过的 pages</b>。
+     * 多站点母版规则（阅动漫）换子站的方式就是改 {@code MY_RULE.pages}，所以活对象永远是最新、
+     * 也是唯一与本次求值同一时刻的那份。把内存表放到它前面，等于用「上一次记下的那份」盖掉
+     * 「这次刚换上的那份」，切源之后的第一次取页就会拿到上一个子站的同名页
+     * （{@code hs} 在路漫漫是 352 字节、在次元城是 5137 字节，取错那份会让 {@code Api} 未定义）。
      *
-     * <p>子站桶按 {@link #SITE_BY_RULE}（来自 {@code params.RULE} 的 title）选，切源后下一层求值立刻是
-     * 新子站的那份，不会被另一个子站写入的页表顶掉。
-     *
-     * <p>子站页表里没有的页（{@code loader}/{@code dataLoad}/{@code funcTools} 这些宿主内置入口）
-     * 会自动落到后两层，所以「入口页永远取得到」这条不变量不受影响。
+     * <p>内存表与快照是活对象缺席时的兜底：{@code loader}/{@code dataLoad}/{@code funcTools}
+     * 这些宿主内置入口只在规则原始页表里，任何一层单用都会「找不到页面」。
      */
     private java.util.List<JSONArray> pageTablesOf(Object rule, String ruleTitle) {
-        java.util.List<JSONArray> tables = new java.util.ArrayList<>(4);
+        java.util.List<JSONArray> tables = new java.util.ArrayList<>(3);
         JSONObject object = ruleObjectOf(rule);
-        if (object != null && StringUtil.isEmpty(ruleTitle)) ruleTitle = object.getString("title");
-        if (StringUtil.isNotEmpty(ruleTitle)) {
-            String site = evalSiteOf(ruleTitle);
-            if (StringUtil.isNotEmpty(site)) {
-                JSONArray siteTable = parsePageTable(PAGE_TABLE_BY_SITE.get(ruleTitle + "|" + site));
-                if (siteTable != null && !siteTable.isEmpty()) tables.add(siteTable);
-            }
-            JSONArray overridden = parsePageTable(PAGE_TABLE_BY_RULE.get(ruleTitle));
-            if (overridden != null && !overridden.isEmpty()) tables.add(overridden);
-        }
         if (object != null) {
             JSONArray own = parsePageTable(object.getString("pages"));
             if (own == null) own = object.getJSONArray("pages");
             if (own != null && !own.isEmpty()) tables.add(own);
+            if (StringUtil.isEmpty(ruleTitle)) ruleTitle = object.getString("title");
         }
         if (StringUtil.isNotEmpty(ruleTitle)) {
+            JSONArray overridden = parsePageTable(PAGE_TABLE_BY_RULE.get(ruleTitle));
+            if (overridden != null && !overridden.isEmpty()) tables.add(overridden);
             JSONObject snapshot = ruleObjectOf(ruleJsonMap.get(ruleTitle));
             JSONArray snapPages = snapshot == null ? null : parsePageTable(snapshot.getString("pages"));
             if (snapPages == null && snapshot != null) snapPages = snapshot.getJSONArray("pages");
@@ -3007,14 +2904,10 @@ public class JSEngine {
         }
         index = path.indexOf(';');
         if (index >= 0) path = path.substring(0, index);
-        // 与 pageRuleJson 同一套「多层页表」：当前子站桶 → 规则名桶 → 规则首次快照里的母版页表。
-        // 母版规则里 loader/dataLoad 这类内置页只在前两者缺席时才用后者，各层互不改写。
-        java.util.List<JSONArray> tables = new java.util.ArrayList<>(3);
-        String site = evalSiteOf(ruleTitle);
-        if (StringUtil.isNotEmpty(site)) {
-            JSONArray siteTable = parsePageTable(PAGE_TABLE_BY_SITE.get(ruleTitle + "|" + site));
-            if (siteTable != null && !siteTable.isEmpty()) tables.add(siteTable);
-        }
+        // 与 pageRuleJson 同一套「多层页表」：脚本换上的子站页表 → 规则首次快照里的母版页表。
+        // 母版规则里 loader/dataLoad 这类内置页只在前者缺席时才用后者，两层互不改写。
+        // 这里没有「本页活对象」这一层：走到 require 时手里只有规则名，拿不到本次求值的 MY_RULE。
+        java.util.List<JSONArray> tables = new java.util.ArrayList<>(2);
         JSONArray overridden = parsePageTable(PAGE_TABLE_BY_RULE.get(ruleTitle));
         if (overridden != null && !overridden.isEmpty()) tables.add(overridden);
         String json = StringUtil.isEmpty(ruleTitle) ? null : ruleJsonMap.get(ruleTitle);
@@ -3075,8 +2968,8 @@ public class JSEngine {
                 return "";
             }
             String title = object.getString("title");
-            // 顺序见 pageTablesOf：当前子站页表 → 本页活对象 → 规则首次快照。
-            // 母版规则（阅动漫）换子站后，hs 这类子站页只有第一层是对的，内存对象里是同名但别的子站那份；
+            // 顺序见 pageTablesOf：本页活对象的页表 → 脚本换上的那份（PAGE_TABLE_BY_RULE）→ 规则首次快照。
+            // 母版规则（阅动漫）换子站后，hs 这类子站页只在第一层（本次求值的 MY_RULE 里）；
             // loader/dataLoad 这些内置页只在后两层 —— 任何一层单用都会「找不到页面」，必须按序叠着看。
             java.util.List<JSONArray> tables = pageTablesOf(object, title);
             for (int i = 0; i < tables.size(); i++) {

@@ -326,7 +326,7 @@ public class HikerSpider extends Spider {
             HikerEngine.preRule(rule);
             // ① 先按原规则把这一页跑一遍：脚本里选的线路、音质这些状态变量都在这一次跑出来，
             //    不先恢复状态直接点 chip，脚本会按默认值跑，取回来的可能是另一条线路的剧集。
-            run(rule, pageUrl);
+            List<ArticleList> before = run(rule, pageUrl);
             clickRule(chipUrl, rule);
             List<ArticleList> items = run(rule, pageUrl);
             // 与详情里排「当前线路/当前段」时同一个调法（toggleIsChrome=true、preferCarriers=true）：
@@ -336,6 +336,22 @@ public class HikerSpider extends Spider {
             PlayListParser.Line line = toLine(flag, items, pageUrl, true, true, null, isReadRule(rule));
             if (line == null || line.episodes == null || line.episodes.isEmpty()) {
                 SpiderDebug.log(TAG, "lineContent 线路「%s」取不到剧集", flag);
+                return "";
+            }
+            // 自检：这条 chip 到底有没有把页面切过去。
+            // 有的 chip 只改样式、不写状态变量（脚本里没有 putMyVar/setItem），点完重跑还是原来那一段；
+            // 这时若照旧把重跑出来的集用 flag 命名，就成了一条「名字是这条线路、内容是上一条线路」的
+            // 假线路——播放页看不出任何异常，用户只会觉得点别的线路播的还是同一批集。
+            // 判据用集地址集合：与点击前完全一致就说明这一下没生效。地址顺序变了但集合相同也判无效：
+            // 排序类 chip 本来就不该出现在线路里（登记前已按 isOrderChip 排过）。
+            java.util.Set<String> beforeUrls = episodeUrlsOf(before, isReadRule(rule));
+            java.util.Set<String> afterUrls = new java.util.LinkedHashSet<>();
+            for (PlayListParser.Episode episode : line.episodes) {
+                if (episode != null && !TextUtils.isEmpty(episode.url)) afterUrls.add(episode.url);
+            }
+            if (!beforeUrls.isEmpty() && beforeUrls.equals(afterUrls)) {
+                SpiderDebug.log(TAG, "lineContent 线路「%s」点击后集集合与点击前完全相同（chip 没切动页面），按取不到处理 集=%d",
+                        flag, afterUrls.size());
                 return "";
             }
             List<String> rows = new ArrayList<>();
@@ -541,7 +557,7 @@ public class HikerSpider extends Spider {
                         SpiderDebug.log(TAG, "module-classes 本页没算出筛选，用规则声明的那份 filters=%d", filters.length());
                     }
                     mergeCachedFilters(filters);
-                    list = toVodList(rule, contents, true);
+                    list = toVodList(rule, contents, true, items);
                     SpiderDebug.log(TAG, "homeContent id=%s url=%s mode=module-classes classes=%d filters=%d items=%d cost=%dms",
                             siteId, url, classes.length(), filters.length(), list.length(), System.currentTimeMillis() - start);
                 } else if (cateClasses.length() > 0 || declaredClasses.length() > 0) {
@@ -561,7 +577,7 @@ public class HikerSpider extends Spider {
                     // 海阔的筛选行只在分类页渲染时 push，首页这一层本来就没有，
                     // 不合并的话「电影/剧集」进去永远是空筛选条。
                     mergeCachedFilters(filters);
-                    list = toVodList(rule, contents, true);
+                    list = toVodList(rule, contents, true, items);
                     SpiderDebug.log(TAG, "homeContent id=%s url=%s mode=dyn-classes classes=%d filters=%d items=%d cost=%dms",
                             siteId, url, classes.length(), filters.length(), list.length(), System.currentTimeMillis() - start);
                 } else {
@@ -588,7 +604,7 @@ public class HikerSpider extends Spider {
                                     siteId, url, classes.length(), System.currentTimeMillis() - start);
                         } else {
                             classes = singleClass(rule);
-                            list = toVodList(rule, contents, true);
+                            list = toVodList(rule, contents, true, items);
                             // 这一页连一条分类行都没有（规则把状态存在 setItem/storage 里时，清变量也回不到
                             // 第 1 页）。本体的顶部分类栏是首页面自带的数组，不会因为翻页消失；宿主每次重建，
                             // 只能把这条规则上一次给出的那份沿用回来，点一下分类就回到它自己的分类页。
@@ -696,7 +712,7 @@ public class HikerSpider extends Spider {
             }
             // 分类页里规则常把「搜索框」这类控件和正片一起 push（col_type=input / 纯脚本 url），
             // 之前分类分支没做过滤，页面上就多出一张「搜索」卡片。这里和首页/目录走同一套过滤。
-            JSONArray list = toVodList(rule, contents(items), true);
+            JSONArray list = toVodList(rule, contents(items), true, items);
             SpiderDebug.log(TAG, "category id=%s tid=%s page=%d url=%s items=%d cost=%dms",
                     siteId, tid, page, url, list.length(), System.currentTimeMillis() - start);
             if (list.length() == 0) {
@@ -1232,6 +1248,17 @@ public class HikerSpider extends Spider {
      */
     static List<PlayListParser.Line> switchChipLines(String siteId, ArticleListRule rule, String pageUrl,
             List<ArticleList> content, String vodId, String vodName, String vodPic, List<String> lazyNames) {
+        return switchChipLines(siteId, rule, pageUrl, content, vodId, vodName, vodPic, lazyNames, null);
+    }
+
+    /**
+     * 同上，另带「已经由分组标题给过集的线路名」{@code skipNames}：这些名字的数据就在这一页里
+     * （{@link #groupedLines} 已经把它们连集一起给出去了），chip 行里的同名项既不能再出一条线路，
+     * 也不能登记成懒加载——同一个名字两条线路，播放页按名字挑线会挑到没集的那条。
+     */
+    static List<PlayListParser.Line> switchChipLines(String siteId, ArticleListRule rule, String pageUrl,
+            List<ArticleList> content, String vodId, String vodName, String vodPic, List<String> lazyNames,
+            java.util.Set<String> skipNames) {
         if (content == null || content.isEmpty()) return new ArrayList<>();
         DetailChips chips;
         try {
@@ -1240,13 +1267,13 @@ public class HikerSpider extends Spider {
             SpiderDebug.log(TAG, "detail 播放线路行扫描失败 err=%s", e.toString());
             return new ArrayList<>();
         }
-        return switchChipLines(siteId, rule, pageUrl, content, chips, vodId, vodName, vodPic, lazyNames);
+        return switchChipLines(siteId, rule, pageUrl, content, chips, vodId, vodName, vodPic, lazyNames, skipNames);
     }
 
     /** 同上，复用已经扫好的控件结构（详情页一整页只扫一次）。 */
     private static List<PlayListParser.Line> switchChipLines(String siteId, ArticleListRule rule, String pageUrl,
             List<ArticleList> content, DetailChips chips, String vodId, String vodName, String vodPic,
-            List<String> lazyNames) {
+            List<String> lazyNames, java.util.Set<String> skipNames) {
         List<PlayListParser.Line> lines = new ArrayList<>();
         // 分段行有自己的路径（rangeLines 先跑）：那里 lineGroup 也是这条，不能再按线路交付一遍。
         if (chips == null || chips.lineGroup == null || chips.rangeLine) return lines;
@@ -1284,21 +1311,116 @@ public class HikerSpider extends Spider {
         }
         String currentName = chipName(row.get(currentIdx).getTitle());
         if (TextUtils.isEmpty(currentName)) currentName = DEFAULT_LINE;
-        lines.add(PlayListParser.newLine(currentName, episodes));
+        // 这排 chip 里已经有名字由分组标题给过集的，当前线路那一条也不能再出：
+        // 同一批集出现两次，播放页按名字挑到的可能是另一条。
+        boolean currentCovered = skipNames != null && skipNames.contains(currentName);
+        if (!currentCovered) lines.add(PlayListParser.newLine(currentName, episodes));
         int lazy = 0;
+        int alreadyGiven = 0;
         if (vodId != null && lazyNames != null) {
             for (int i = 0; i < row.size(); i++) {
                 if (i == currentIdx) continue;
                 String name = chipName(row.get(i).getTitle());
                 if (TextUtils.isEmpty(name)) continue;
+                // 分组标题已经把这条线路的集给全了：不再登记，也不出现在「按需取」名单里。
+                if (skipNames != null && skipNames.contains(name)) {
+                    alreadyGiven++;
+                    continue;
+                }
                 recordLazyLineAt(siteId, vodId, name, rule, pageUrl, row.get(i).getUrl().trim(), vodName, vodPic);
                 lazyNames.add(name);
                 lazy++;
             }
         }
-        SpiderDebug.log(TAG, "detail 播放线路行按线路交付 当前=%s 线路=%d 懒=%d 集数=%d",
-                currentName, row.size(), lazy, episodes.size());
+        SpiderDebug.log(TAG, "detail 播放线路行按线路交付 当前=%s 线路=%d 懒=%d 已有集=%d 集数=%d",
+                currentName, row.size(), lazy, alreadyGiven, episodes.size());
         return lines;
+    }
+
+    /**
+     * 详情页线路一次给全：**分组标题段（数据就在这一页）+ 换线路 chip 里没被它覆盖的那些（懒加载）**。
+     *
+     * <p>两个来源在同一种页面上会同时出现：规则用「▶ 云播资源 [共 10 集]」这类分组标题把几条线路的集
+     * 直接铺在同一页里，同一页顶部还挂着一排换线路 chip。哪一方在前，决定了用户点开时看到什么：
+     * <ul>
+     * <li>只走 chip：chip 那条有集，分组标题切出来的其余线路的集也在这一页里却要再点一次才出现；</li>
+     * <li>只走分组标题：chip 指向的、页面上没有铺开的线路整批消失（它们不在任何一段标题下面）。</li>
+     * </ul>
+     * 所以这里取并集，顺序按「谁的数据已经在手上」排：分组标题的段在前（点开就能播），
+     * chip 里没被覆盖的追加在后（切过去时才取）。名字重合的只留分组标题那条——同名两条线路，
+     * 播放页按名字挑线会挑到没集的那条，正是「线路名和列表对不上」的来源。
+     *
+     * <p>双入口共用这一个判据：{@link #linesOfDetailPage}（原生列表进详情）与
+     * {@code HikerPageSession.detailContent}（海阔视图点集）都从这里拿线路，两边不会各说一套。
+     *
+     * @param chips 已经扫好的控件结构；传 null 时按 {@code content} 现扫一份。
+     */
+    static List<PlayListParser.Line> mergedDetailLines(String siteId, ArticleListRule rule, String pageUrl,
+            List<ArticleList> content, String vodId, String vodName, String vodPic, List<String> lazyNames) {
+        return mergedDetailLines(siteId, rule, pageUrl, content, null, vodId, vodName, vodPic, lazyNames);
+    }
+
+    /**
+     * 同上，复用调用方已经扫好的控件结构（原生列表进详情时一整页只扫一次，别为线路再扫一遍）。
+     * {@code DetailChips} 是本类的私有内部类型，只有本类自己的调用点能走这个重载。
+     */
+    static List<PlayListParser.Line> mergedDetailLines(String siteId, ArticleListRule rule, String pageUrl,
+            List<ArticleList> content, DetailChips chips, String vodId, String vodName, String vodPic,
+            List<String> lazyNames) {
+        List<PlayListParser.Line> grouped = groupedLines(content);
+        // 比对名字时必须与 chip 一侧同一个归一口径（{@link #chipName}＝cleanTitle：去 html、
+        // 剥 ⇧/⇩ 这类标记、还原实体）。分组标题经 {@link #groupTitleOf} 剥掉的是「▶ ▪ ·」这类前缀，
+        // 两边各用各的口径时「✓ 高清1」对「高清1」比不相等，同一条线路就会出两次。
+        java.util.Set<String> covered = new java.util.LinkedHashSet<>();
+        for (PlayListParser.Line line : grouped) {
+            if (line != null && !TextUtils.isEmpty(line.name)) covered.add(chipName(line.name));
+        }
+        DetailChips scan = chips;
+        if (scan == null && content != null && !content.isEmpty()) {
+            try {
+                scan = scanChips(content, pageUrl, isReadRule(rule));
+            } catch (Throwable e) {
+                // 扫不出来就当作「这一页没有换线路 chip」：分组标题那份照样给，另一边不因此整片消失。
+                SpiderDebug.log(TAG, "detail 合并线路时扫描控件结构失败，只按分组标题交付 err=%s", e.toString());
+                scan = null;
+            }
+        }
+        List<PlayListParser.Line> chipLines = scan == null ? new ArrayList<>()
+                : switchChipLines(siteId, rule, pageUrl, content, scan, vodId, vodName, vodPic, lazyNames, covered);
+        if (grouped.isEmpty()) return chipLines;
+        if (chipLines.isEmpty()) return grouped;
+        List<PlayListParser.Line> merged = new ArrayList<>(grouped);
+        for (PlayListParser.Line line : chipLines) {
+            if (line == null || TextUtils.isEmpty(line.name)) continue;
+            if (covered.contains(chipName(line.name))) {
+                // 同名线路只留分组标题那条（它的集就在这一页里）。跳过的这一条必须留痕：
+                // 用户对着本体核「线路怎么少了一条」时，日志要能说明是重名合并，不是漏抓。
+                SpiderDebug.log(TAG, "detail 换线路chip「%s」与分组标题重名，按分组标题那条交付", line.name);
+                continue;
+            }
+            merged.add(line);
+        }
+        SpiderDebug.log(TAG, "detail 线路合并 分组标题=%d 换线路chip=%d 合并=%d 按需=%d",
+                grouped.size(), chipLines.size(), merged.size(), lazyNames == null ? 0 : lazyNames.size());
+        return merged;
+    }
+
+    /**
+     * 这一页条目里所有算作「一集」的地址（判据与详情排线路时同一个 {@link #isEpisodeItem}）。
+     *
+     * <p>只给 {@link #lineContent} 的自检用：点 chip 前后各取一次，两次集合完全相同
+     * 就说明这一下点击没有把页面切过去。
+     */
+    private static java.util.Set<String> episodeUrlsOf(List<ArticleList> items, boolean readPage) {
+        java.util.Set<String> urls = new java.util.LinkedHashSet<>();
+        if (items == null) return urls;
+        for (ArticleList item : items) {
+            if (item == null || !isEpisodeItem(item, readPage)) continue;
+            String link = item.getUrl() == null ? "" : item.getUrl().trim();
+            if (link.isEmpty() || link.startsWith("pics://")) continue;
+            urls.add(link);
+        }
+        return urls;
     }
 
     /** 剧集地址裹上「线路 chip 脚本」：{@code hiker://line?<chip b64>|<剧集 b64>}。 */
@@ -1832,19 +1954,20 @@ public class HikerSpider extends Spider {
                     chipLines.size(), TextUtils.join("/", lineNames(chipLines)));
             return chipLines;
         }
-        // 「播放线路」行：整整一排换线路 chip（✓ 高清1 / 国际17 / …），下面才是「选集（共 N 集）」。
-        // 标题「播放线路」不带「共 N 集」，分组标题认不出来，整排 chip 会被当排版件丢掉——
-        // 只剩一条名字取自「选集」的线路。按懒加载交付：当前线路给剧集，其余只给名字。
-        List<PlayListParser.Line> switchLines = switchChipLines(siteId, rule, pageUrl, content, chips,
+        // 线路有两个来源，同一页可能都有：
+        // ① 规则自己写的分组标题（「云播资源 [共 10 集]」+ 紧跟其后的剧集）：一份源码就把几条线路的集
+        //    全铺在这一页里，点开就能播；
+        // ② 顶部「播放线路」那一排换线路 chip（✓ 高清1 / 国际17 / …）：chip 下面没有剧集，
+        //    换线路＝按 chip 脚本重画整页，只能懒加载。
+        // 以前这里写死了「chip 优先、chip 空才看分组标题」，结果是同页既有标题段又有 chip 时，
+        // 标题段切出来的那些线路的集明明就在手上，用户却要先点一次 chip 重跑才看得到。
+        // 现在取并集（{@link #mergedDetailLines}）：分组标题的段在前，chip 里没被覆盖的追加在后。
+        List<PlayListParser.Line> merged = mergedDetailLines(siteId, rule, pageUrl, content, chips,
                 lazyVodId, vodName, vodPic, lazyNames);
-        if (!switchLines.isEmpty()) return switchLines;
-        // 详情页自己带线路分组标题时，按标题切线路：名字是规则给的真名
-        // （全能影视的「云播资源 [共 10 集]」），不是宿主编的「线路1」。
-        List<PlayListParser.Line> grouped = groupedLines(content);
-        if (!grouped.isEmpty()) {
-            SpiderDebug.log(TAG, "detail 按分组标题切线路 %d 条 names=%s",
-                    grouped.size(), TextUtils.join("/", lineNames(grouped)));
-            return grouped;
+        if (!merged.isEmpty()) {
+            SpiderDebug.log(TAG, "detail 按分组标题+换线路chip 合并交付 %d 条 names=%s",
+                    merged.size(), TextUtils.join("/", lineNames(merged)));
+            return merged;
         }
         // 扣掉档位行之后内容是另一批条目时，控件结构得重扫：档位行本身就是那一片的 tag/chip，
         // 带着它扫出来的分组会把档位选项再来一遍（档位已经在上面按线路交付过了）。
@@ -4108,7 +4231,7 @@ public class HikerSpider extends Spider {
             rule.setEnv("MY_KEYWORD", key);
             long start = System.currentTimeMillis();
             List<ArticleList> items = HikerEngine.search(rule, url, js);
-            JSONArray list = toVodList(rule, contents(items), true);
+            JSONArray list = toVodList(rule, contents(items), true, items);
             JSONObject root = new JSONObject();
             root.put("list", list);
             root.put("header", playHeader());
@@ -9200,8 +9323,17 @@ public class HikerSpider extends Spider {
         }
     }
 
-    private JSONArray toVodList(ArticleListRule rule, List<ArticleList> items, boolean allowDetail) throws Exception {
-        return toVodList(rule, items, allowDetail, null, null);
+    /**
+     * @param rawItems 这一页<b>过滤前</b>的原始条目（{@code contents()} 之前的那份）。
+     *                 「点了换本页状态」的 icon 卡要判「这张卡是不是已经被分类栏/筛选条占了」，
+     *                 而分类栏与筛选条本身就是从原始条目里切出来的行；{@code contents()} 会把
+     *                 这些控件行 skip 掉，拿过滤后的列表去重算分类栏永远是空的，判据就恒成立
+     *                 （每张 icon 卡都会当成二级目录再出一张，老小程序因此多一条重复入口）。
+     *                 传 null 或空时退回 {@code items}，等价于「这一层没有控件可占」。
+     */
+    private JSONArray toVodList(ArticleListRule rule, List<ArticleList> items, boolean allowDetail,
+                                List<ArticleList> rawItems) throws Exception {
+        return toVodList(rule, items, allowDetail, null, null, null, rawItems);
     }
 
     /**
@@ -9212,10 +9344,6 @@ public class HikerSpider extends Spider {
      *                    一次请求都没发）。空时退回 rule.getUrl()。
      * @param enterParams 同上，进入这一层时带的参数（目录层 payload {@code p}）。
      */
-    private JSONArray toVodList(ArticleListRule rule, List<ArticleList> items, boolean allowDetail,
-                                String enterAddr, String enterParams) throws Exception {
-        return toVodList(rule, items, allowDetail, enterAddr, enterParams, null);
-    }
 
     /**
      * @param reverseTitle 判「本页是否倒序」用的规则标题（{@code setPageReverse} 记的就是标题）。
@@ -9224,7 +9352,8 @@ public class HikerSpider extends Spider {
      *                     用子规则标题去判，兄弟表的顺序和屏幕就会反过来。
      */
     private JSONArray toVodList(ArticleListRule rule, List<ArticleList> items, boolean allowDetail,
-                                String enterAddr, String enterParams, String reverseTitle) throws Exception {
+                                String enterAddr, String enterParams, String reverseTitle,
+                                List<ArticleList> rawItems) throws Exception {
         logItemShapes(rule, items);
         JSONArray list = new JSONArray();
         if (items == null) return list;
@@ -9244,7 +9373,13 @@ public class HikerSpider extends Spider {
         int skippedNoUrl = 0;
         int skippedClickCard = 0;
         // 「点了换本页状态」这类 icon 卡已经被分类栏/筛选条占用的地址：列表里不再重复出卡。
-        java.util.Set<String> takenCardUrls = chipCardUrlsInUse(items);
+        // 必须拿<b>过滤前</b>的原始条目去算：分类栏与筛选条就是从那些控件行里切出来的，
+        // 传过滤后的这份等于让 chipCardUrlsInUse 重算一个空分类栏，判据恒成立。
+        List<ArticleList> raw = rawItems == null || rawItems.isEmpty() ? items : rawItems;
+        java.util.Set<String> takenCardUrls = chipCardUrlsInUse(raw);
+        // 分类栏那一行本身也不能再出一张同级目录卡：同一个地址在 chips 里已经是一个可点的标签，
+        // 列表里再来一张一模一样的等于同一条入口出现两次。
+        List<ArticleList> classRow = pickClassRow(raw);
         for (ArticleList item : items) {
             if (item == null) {
                 emptyItems++;
@@ -9292,7 +9427,7 @@ public class HikerSpider extends Spider {
             // 归属优先级（这类卡一页出现多张时按这个顺序定，每张只归一处）：
             // 分类栏 → 筛选条 → 二级目录。前两处已经被占用的不再出卡，否则老小程序会多一条重复入口。
             if (isModuleSwitch(item) && !url.contains("toast://") && !takenCardUrls.contains(url)
-                    && !containsSame(pickClassRow(items), item)) {
+                    && !containsSame(classRow, item)) {
                 vod.put("vod_id", CATE_ID + encode("", title, url, null, null, null));
                 vod.put("vod_tag", "folder");
                 list.put(vod);
@@ -10124,7 +10259,7 @@ public class HikerSpider extends Spider {
             // {RULE, isIndex, pageTitle} 里的 RULE undefined。
             String layerParams = !TextUtils.isEmpty(params) ? params : PAGE_PARAMS_CACHE.get(siteId);
             if (subDirs.length() > 0 && toVodList(next, contentList, false, url, layerParams,
-                    parent == null ? null : parent.getTitle()).length() == 0) {
+                    parent == null ? null : parent.getTitle(), items).length() == 0) {
                 SpiderDebug.log(TAG, "dirContent 只有 chip 没有海报，改按筛选组交付（不挂顶部标签） url=%s", url);
                 subDirs = new JSONArray();
             }
@@ -10159,7 +10294,7 @@ public class HikerSpider extends Spider {
             // 以前目录页把原始条目整份当海报排出去，页面上就先是几张「图标当海报」的空卡，
             // 后面才轮到正片。
             list = toVodList(next, isReadRule(next) ? usable : contents(usable), false, url, layerParams,
-                    parent == null ? null : parent.getTitle());
+                    parent == null ? null : parent.getTitle(), items);
         }
         SpiderDebug.log(TAG, "dirContent id=%s url=%s items=%d cost=%dms", siteId, url, list.length(), System.currentTimeMillis() - start);
         if (list.length() > 0 && page > 1 && sameAsLastPage(siteId + "|dir|" + url + "|" + params, list)) {
@@ -10745,7 +10880,7 @@ public class HikerSpider extends Spider {
                 groups = moduleMode ? moduleFilterGroups(items) : chipFilterGroups(items, null);
             }
         }
-        JSONArray list = toVodList(rule, contents(items), true);
+        JSONArray list = toVodList(rule, contents(items), true, items);
         // 分类页 push 出来的筛选行按这个分类的 type_id 落进缓存：宿主下次回列表（homeContent）
         // 就能直接带上它，不必等再把这个分类翻一遍。
         if (groups.length() > 0 && !TextUtils.isEmpty(clickUrl)) {
