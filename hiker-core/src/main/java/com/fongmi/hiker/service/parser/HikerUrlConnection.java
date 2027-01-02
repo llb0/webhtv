@@ -38,8 +38,12 @@ import java.util.Map;
  *   <li>状态码 ≥ 400 时 {@link #getInputStream()} 抛 {@link IOException}、{@link #getErrorStream()}
  *       给出响应体（与 HttpURLConnection 一致，规则里 "{@code code>=400?getErrorStream():getInputStream()}"
  *       的写法照样成立）；</li>
- *   <li>正文按文本读取（{@link HttpHelper} 的既有解码口径），{@link #getInputStream()} 交回 UTF-8 字节流
- *       —— 图文规则拿到的都是 JSON/HTML，字节级二进制不走这类规则。</li>
+ *   <li>正文按**原字节**交回（{@link #getInputStream()} 是原始响应体字节流），不按文本解码：规则拿它
+ *       {@code java.lang.String(bytes, 'UTF-8')} 解文本照旧成立，而 protobuf 这种二进制响应（河豚的
+ *       {@code /api/proto/v5/drama/*}）只有保住字节才解得开 —— 先按文本解码再转回字节，
+ *       非法序列会被替换成 U+FFFD，字节永久损坏。规则自己按 {@code java.lang.String(bytes, 'GBK')}
+ *       解码的写法也是这条才对：以前交回去的是「已按 charset 解码文本的 UTF-8 字节」，规则再解一次
+ *       必然乱码；本体原生的 {@code URL} 交回的就是原始字节，这里与之对齐。</li>
  * </ul>
  */
 public class HikerUrlConnection {
@@ -56,7 +60,8 @@ public class HikerUrlConnection {
 
     private boolean executed;
     private int statusCode;
-    private String responseBody = "";
+    /** 响应体原始字节：规则侧可能当文本读，也可能（protobuf）按字节解，所以不在这里解码。 */
+    private byte[] responseBytes = new byte[0];
     private JSONObject responseHeaders;
     private String error = "";
 
@@ -97,6 +102,23 @@ public class HikerUrlConnection {
     }
 
     public void setDoInput(boolean ignored) {
+    }
+
+    /**
+     * 规则的 POST 写法里紧跟 {@code setDoOutput} 的就是它（{@code J.http} 这类公共脚本写法先量好长度，
+     * 再 {@code getOutputStream()} 写出）。JDK 的 {@code HttpURLConnection} 有这个方法是**必须**的：
+     * 少了它，Rhino 在 {@code conn.setFixedLengthStreamingMode(len)} 这一步就抛 TypeError，
+     * 请求一个字节都发不出去 —— 河豚的 {@code /api/proto/v5/drama/category}（分类）、搜索、详情
+     * 全走这条路，表现就是「点分类一律没数据、日志里连一条 POST 都没有」。长度由宿主网络栈按
+     * 实际字节重新算（见 {@link #forwardHeaders()} 里扣掉 content-length 的说明），这里只作声明。
+     */
+    public void setFixedLengthStreamingMode(int length) {
+    }
+
+    public void setFixedLengthStreamingMode(long length) {
+    }
+
+    public void setChunkedStreamingMode(int chunkLength) {
     }
 
     /**
@@ -211,7 +233,7 @@ public class HikerUrlConnection {
     // ------------------------------------------------------------ 内部
 
     private InputStream stream() {
-        return new ByteArrayInputStream(responseBody.getBytes(StandardCharsets.UTF_8));
+        return new ByteArrayInputStream(responseBytes);
     }
 
     /**
@@ -247,6 +269,9 @@ public class HikerUrlConnection {
             // 连接/读取超时在 HttpURLConnection 里是两个数，宿主网络栈只有一个总超时：取较严的那个，
             // 免得规则写的 25 秒读超时被拉成 20 秒连接超时之后的总量。
             op.put("timeout", Math.max(connectTimeout, readTimeout));
+            // 响应体按十六进制取回，再由本类还原成字节：HttpHelper 的正文出口只有「按规则头里的 charset
+            // 解码成文本」一种，二进制（protobuf）走那条路会被替换字符毁掉（河豚分类接口就是这个形态）。
+            op.put("toHex", true);
             Map<String, String> headers = forwardHeaders();
             if (!headers.isEmpty()) op.put("headers", headers);
             // 二进制请求体（设备注册的 gzip+加密包）走字节通道，HttpHelper 里不会当表单重新编码。
@@ -267,14 +292,13 @@ public class HikerUrlConnection {
                 return;
             }
             statusCode = json.getIntValue("statusCode");
-            String text = json.getString("body");
-            responseBody = text == null ? "" : text;
+            responseBytes = hexToBytes(json.getString("body"));
             JSONObject responseHeaderJson = json.getJSONObject("headers");
             if (responseHeaderJson != null) responseHeaders = responseHeaderJson;
             String failed = json.getString("error");
             if (failed != null) error = failed;
             HikerLog.d("HikerUrl %s %s -> %d len=%d ylen=%d clen=%d head=%s",
-                    method, url, statusCode, responseBody.length(),
+                    method, url, statusCode, responseBytes.length,
                     lengthOf("y"), lengthOf("c"), headOfBody());
             HikerLog.d("HikerUrl 请求头 %s", describeRequestHeaders());
         } catch (Throwable e) {
@@ -290,10 +314,24 @@ public class HikerUrlConnection {
         return value == null ? 0 : value.length();
     }
 
-    /** 响应体开头一小段：用来分辨「加密 JSON」与「服务端直接回错误文案」两种形态。 */
+    /** 响应体开头一小段：用来分辨「加密 JSON」与「服务端直接回错误文案」两种形态（二进制按可读字符打）。 */
     private String headOfBody() {
-        String body = responseBody.replaceAll("\\s+", " ");
+        String body = new String(responseBytes, StandardCharsets.UTF_8).replaceAll("\\s+", " ");
         return body.length() <= 80 ? body : body.substring(0, 80);
+    }
+
+    /** HttpHelper 的 {@code toHex} 出口（小写十六进制）→ 原始字节。数据不是偶数长度时按能解的部分解。 */
+    private static byte[] hexToBytes(String hex) {
+        if (hex == null || hex.isEmpty()) return new byte[0];
+        int len = hex.length() / 2;
+        byte[] out = new byte[len];
+        for (int i = 0; i < len; i++) {
+            int hi = Character.digit(hex.charAt(i * 2), 16);
+            int lo = Character.digit(hex.charAt(i * 2 + 1), 16);
+            if (hi < 0 || lo < 0) return new byte[0];
+            out[i] = (byte) ((hi << 4) | lo);
+        }
+        return out;
     }
 
     /** 发出去的头（只记名字与长度）：确认规则写的签名头、{@code y} 之类确实发出去了。 */

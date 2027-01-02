@@ -1564,7 +1564,10 @@ public class HikerSpider extends Spider {
             String title = stripHtml(item.getTitle());
             String url = item.getUrl() == null ? "" : item.getUrl().trim();
             if (TextUtils.isEmpty(title) || TextUtils.isEmpty(url)) continue;
-            if (isBlankUrl(url) || isClickOnlyCard(url)) continue;
+            // 「换本页视图」的脚本卡不是一集：它点开只是把本页换到另一个子分类（爱壹帆的
+            // 电影/连续剧/综艺/动漫 就混在选集行的位置上），收进选集表会让播放页出现
+            // 一堆点了没反应的「集」。
+            if (isBlankUrl(url) || isClickOnlyCard(url) || isStateScriptCard(url)) continue;
             // 目录行：点开是另一层列表，不是这一页的一集
             if (com.fongmi.hiker.engine.HikerEngine.isDirUrl(url)) continue;
             // 整页网页块（x5_webview 系列）在这个页面里是「嵌一段网页」，不是一集
@@ -6317,17 +6320,15 @@ public class HikerSpider extends Spider {
             // 海阔按 span=60 整行渲染）。宿主列表是固定比例的海报墙，塞一张整行大图就成了
             // 「比例失真的巨幅海报」；而且分类点击是重跑首页脚本、banner 每次都会重新 push，
             // 于是每个分类第一张都是同一部片（河豚：extra.id=jjBanner34、url 是 bannerGo 脚本）。
-            // 这类横幅位不进海报墙，列表里只要还剩别的正片就略过；全是横幅位时按原样保留。
+            // 这类横幅位一律不进海报墙，也不在「没有正片」时回填：横幅既不是影片、也不是二级目录，
+            // 回填出来的就是一张点了会跳走的假视频（河豚点分类后列表只剩它那一张，用户就是这个观感）。
             if (isBannerSlot(item)) {
                 banners.add(item);
                 continue;
             }
             out.add(item);
         }
-        if (out.isEmpty() && !banners.isEmpty()) {
-            SpiderDebug.log(TAG, "contents 只有整行单图卡（横幅位）%d 条，没有可用的正片，按原样保留", banners.size());
-            out.addAll(banners);
-        } else if (!banners.isEmpty()) {
+        if (!banners.isEmpty()) {
             SpiderDebug.log(TAG, "contents 略过横幅位 %d 条 col=%s title=%s extra=%s", banners.size(),
                     banners.get(0).getType(), cleanTitle(banners.get(0).getTitle()), banners.get(0).getExtra());
         }
@@ -9525,7 +9526,7 @@ public class HikerSpider extends Spider {
                 SpiderDebug.log(TAG, "toVodList 本页分类入口按二级目录交付 name=%s url=%s", title, briefUrl(url));
                 continue;
             }
-            if (isClickOnlyCard(url)) {
+            if (isClickOnlyCard(url) || isStateScriptCard(url)) {
                 // 纯点击卡的剔除前提是「这一下点击在界面上另有出口」（分类栏或筛选条里已经有它）。
                 // 没有出口时不能剔除：那等于把整页唯一的入口吞掉（爱壹帆点进分类二级目录，
                 // 电影/连续剧/综艺/动漫 这排 tab 既不在筛选条、也不在列表，任何分类都进不去）。
@@ -9844,6 +9845,29 @@ public class HikerSpider extends Spider {
         if (TextUtils.isEmpty(url) || url.indexOf("@lazyRule=") < 0) return false;
         if (!TextUtils.isEmpty(clickCardPage(url))) return false;
         return url.contains("refreshPage");
+    }
+
+    /**
+     * 同 {@link #isClickOnlyCard} 的另一半：脚本卡，但地址里写着一个<b>伪页</b>
+     * （{@code hiker://empty} 这类只有协议没有路径的地址），点一下同样只是跑脚本换本页。
+     *
+     * <p>为什么要分开判：{@code isClickOnlyCard} 要求剥完地址为空串，只认「地址光是
+     * #noLoading##noHistory# 这类标记」的行；可海阔里同语义的 chip 大量写成
+     * {@code hiker://empty@lazyRule=…}——爱壹帆分类页的 电影/连续剧/综艺/动漫 就是这一排
+     * （日志里 {@code 页条目 #1 col=scroll_button 名=电影 脚本=true 换页=true}）。
+     * 少认这一种，它们就落到底部当普通条目交出去，点开走的是「执行脚本 + 原地重算本页」：
+     * 原生列表没有原地重绘，用户看到的就是点了毫无反应、永远停在第一个分类
+     * （日志实证：点「连续剧」后 {@code putMyVar 爱壹帆@fk_cat: 1 -> 2}，重算时本层入口脚本
+     * 又被重放一次 {@code 2 -> 1}，页面还是「电影 · 本页 36 部」）。
+     *
+     * <p>原生列表的口径是「除了影片就是二级目录」：这类卡一律按目录压一层，有返回栈；
+     * {@code toast://} 只弹一句提示、没有页面可进，不能当目录。
+     */
+    private static boolean isStateScriptCard(String url) {
+        if (TextUtils.isEmpty(url) || !url.contains("@lazyRule=")) return false;
+        if (!url.contains("refreshPage")) return false;
+        if (url.startsWith("toast://")) return false;
+        return com.fongmi.hiker.engine.HikerEngine.isPseudoPageUrl(url);
     }
 
     /**
