@@ -1803,6 +1803,18 @@ public class HikerPageSession {
                         chipLines.get(0).episodes.size(), content);
             }
         }
+        // 「播放线路」那一排换线路 chip（✓ 高清1 / 国际17 / …）：每条线路的选集不是同一批，
+        // 换线路＝页面按 chip 脚本重画整排集数。按懒加载交付：当前线路给本页剧集，
+        // 其余只给名字，切过去时由 lineContent 点 chip 重跑取。分组标题认不出「播放线路」
+        // （标题不带「共 N 集」），这一整排以前被丢掉，播放页就只剩一条叫「选集」的线路。
+        java.util.List<String> switchLazy = new java.util.ArrayList<>();
+        java.util.List<com.fongmi.hiker.engine.PlayListParser.Line> switchLines = HikerSpider.switchChipLines(
+                siteId, page.rule, page.url, page.raw, page.vodId, page.title, pic, switchLazy);
+        if (!switchLines.isEmpty()) {
+            HikerSpider.putPendingDetail(page.vodId, page.title, pic, switchLines, switchLazy);
+            return queueResult(page, episodeUrl, episode, pic, playUrl, header, parse,
+                    switchLines.get(0).episodes.size(), content);
+        }
         // 同一页里自带多条线路：详情页用一行分组标题（「▶ 云播资源 [共 10 集]」「▶ z360m3u8 共11集」）
         // 把各线路的集隔开。这些标题和集就在 page.raw 里，一次就能全给——不必让用户在播放页点 chip
         // 重跑脚本（那是「线路在另一张页面」才要付的代价）。

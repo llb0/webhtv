@@ -1218,6 +1218,89 @@ public class HikerSpider extends Spider {
         return lines;
     }
 
+    /**
+     * 「播放线路」那一排换线路 chip：点哪条就 {@code setItem} 记线路下标 + {@code refreshPage}，
+     * 页面按那条线路重画整排选集。
+     *
+     * <p>每条线路的选集不是同一批（换线路＝换整排集数），所以既不能像档位选择组那样「同一批剧集
+     * 裹上 chip 脚本」（那只会让每条线路都播同一批集），也不能像分组标题那样按页内段落切——
+     * 它们本身是 chip，下面没有剧集。以前这一整排被当排版件丢掉，详情只剩一条名字取自
+     * 「选集（共 N 集）」的线路：用户看到的就是「线路线路只有一条、名字还叫选集」。
+     *
+     * <p>按懒加载交付：当前线路给本页的剧集，其余只留名字，切过去时由 {@link #lineContent} 点 chip 重跑。
+     * 判据全部来自控件结构：组名带「线路/源」（{@code GRP_LINE}）、≥2 条、每条脚本都重绘本页。
+     */
+    static List<PlayListParser.Line> switchChipLines(String siteId, ArticleListRule rule, String pageUrl,
+            List<ArticleList> content, String vodId, String vodName, String vodPic, List<String> lazyNames) {
+        if (content == null || content.isEmpty()) return new ArrayList<>();
+        DetailChips chips;
+        try {
+            chips = scanChips(content, pageUrl, isReadRule(rule));
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "detail 播放线路行扫描失败 err=%s", e.toString());
+            return new ArrayList<>();
+        }
+        return switchChipLines(siteId, rule, pageUrl, content, chips, vodId, vodName, vodPic, lazyNames);
+    }
+
+    /** 同上，复用已经扫好的控件结构（详情页一整页只扫一次）。 */
+    private static List<PlayListParser.Line> switchChipLines(String siteId, ArticleListRule rule, String pageUrl,
+            List<ArticleList> content, DetailChips chips, String vodId, String vodName, String vodPic,
+            List<String> lazyNames) {
+        List<PlayListParser.Line> lines = new ArrayList<>();
+        // 分段行有自己的路径（rangeLines 先跑）：那里 lineGroup 也是这条，不能再按线路交付一遍。
+        if (chips == null || chips.lineGroup == null || chips.rangeLine) return lines;
+        if (chips.lineGroup.kind != GRP_LINE) return lines;
+        List<ArticleList> row = new ArrayList<>();
+        for (ArticleList chip : chips.lineGroup.candidates()) {
+            if (chip == null) continue;
+            // 排序 chip（⇧ 正序 / ⇩ 倒序）只改顺序，不换线路：candidates() 里已按 isOrderChip 排掉，
+            // 这里再挡一次，免得它混成一条叫「正序」的线路。
+            if (isOrderChip(chip)) continue;
+            String url = chip.getUrl() == null ? "" : chip.getUrl().trim();
+            // 换线路的脚本一定重绘本页；不重绘的（只改样式/提示的按钮）不是线路。
+            if (TextUtils.isEmpty(url) || !url.contains("refreshPage(")) continue;
+            row.add(chip);
+        }
+        if (row.size() < 2) return lines;
+        boolean readPage = isReadRule(rule);
+        java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
+        List<PlayListParser.Episode> episodes = new ArrayList<>();
+        for (ArticleList item : content) {
+            if (!isEpisodeItem(item, readPage)) continue;
+            String link = item.getUrl() == null ? "" : item.getUrl().trim();
+            if (link.isEmpty() || link.startsWith("pics://") || !seen.add(link)) continue;
+            episodes.add(PlayListParser.newEpisode(stripHtml(item.getTitle()), link));
+        }
+        if (episodes.isEmpty()) return lines;
+        // 当前线路就是页面现在画的那条：控件结构里记下的选中值对上哪一条，那一条就是当前线路。
+        String current = chipName(chips.lineGroup.selected);
+        int currentIdx = 0;
+        for (int i = 0; i < row.size(); i++) {
+            if (!TextUtils.isEmpty(current) && chipName(row.get(i).getTitle()).equals(current)) {
+                currentIdx = i;
+                break;
+            }
+        }
+        String currentName = chipName(row.get(currentIdx).getTitle());
+        if (TextUtils.isEmpty(currentName)) currentName = DEFAULT_LINE;
+        lines.add(PlayListParser.newLine(currentName, episodes));
+        int lazy = 0;
+        if (vodId != null && lazyNames != null) {
+            for (int i = 0; i < row.size(); i++) {
+                if (i == currentIdx) continue;
+                String name = chipName(row.get(i).getTitle());
+                if (TextUtils.isEmpty(name)) continue;
+                recordLazyLineAt(siteId, vodId, name, rule, pageUrl, row.get(i).getUrl().trim(), vodName, vodPic);
+                lazyNames.add(name);
+                lazy++;
+            }
+        }
+        SpiderDebug.log(TAG, "detail 播放线路行按线路交付 当前=%s 线路=%d 懒=%d 集数=%d",
+                currentName, row.size(), lazy, episodes.size());
+        return lines;
+    }
+
     /** 剧集地址裹上「线路 chip 脚本」：{@code hiker://line?<chip b64>|<剧集 b64>}。 */
     public static String lineScopedUrl(String chipUrl, String epUrl) {
         if (TextUtils.isEmpty(chipUrl) || TextUtils.isEmpty(epUrl)) return epUrl;
@@ -1493,10 +1576,13 @@ public class HikerSpider extends Spider {
         String js = url.substring(url.indexOf("@lazyRule=") + "@lazyRule=".length());
         com.fongmi.hiker.service.parser.JSEngine engine =
                 com.fongmi.hiker.service.parser.JSEngine.getInstance();
-        // 作用域与详情入口同源：规则用 setItem 记的状态写在「这条条目」的桶里，
-        // 这里换个桶执行，写进去的状态列表重跑时读不到，点了等于没反应。
+        // 作用域必须是「本页」的规则级存储（与 homeContent / dynContent 重算这一页时同一只桶）。
+        // 以前照抄详情入口写成 D|站点|条目，脚本 setItem 写进条目桶，重算时另一只桶读 —— 
+        // 日志实证：每次点分区收起都打「putMyVar change 爱壹帆@fk_f_s0: (未设置) -> 0」，
+        // 即上一轮的取值从来没被读回来过。爱壹帆的「分类」就是靠 setItem("fk_view","fen") 切视图，
+        // 桶错了刷新后还是首页，点了等于没反应。
         String prevScope = engine.getStorageScope();
-        engine.setStorageScope("D|" + siteId + "|" + vodId);
+        engine.setStorageScope("");
         try {
             int before = engine.refreshPageCount();
             String ret = HikerEngine.lazyRule(js, url, r);
@@ -1746,6 +1832,12 @@ public class HikerSpider extends Spider {
                     chipLines.size(), TextUtils.join("/", lineNames(chipLines)));
             return chipLines;
         }
+        // 「播放线路」行：整整一排换线路 chip（✓ 高清1 / 国际17 / …），下面才是「选集（共 N 集）」。
+        // 标题「播放线路」不带「共 N 集」，分组标题认不出来，整排 chip 会被当排版件丢掉——
+        // 只剩一条名字取自「选集」的线路。按懒加载交付：当前线路给剧集，其余只给名字。
+        List<PlayListParser.Line> switchLines = switchChipLines(siteId, rule, pageUrl, content, chips,
+                lazyVodId, vodName, vodPic, lazyNames);
+        if (!switchLines.isEmpty()) return switchLines;
         // 详情页自己带线路分组标题时，按标题切线路：名字是规则给的真名
         // （全能影视的「云播资源 [共 10 集]」），不是宿主编的「线路1」。
         List<PlayListParser.Line> grouped = groupedLines(content);
@@ -2914,6 +3006,10 @@ public class HikerSpider extends Spider {
             {"○", "0"}, {"•", "0"}, {"·", "0"},
             {"🔁", "0"}, {"🔀", "0"},
             {"▶", "0"}, {"►", "0"},
+            // 排序 chip 的箭头（爱壹帆的「⇧ 正序 / ⇩ 倒序」）：只剥不判选中。
+            // 不剥的话 chipName 是「⇧ 正序」，isOrderName 认不出「正序」，排序 chip 就混进线路候选，
+            // 详情页会多出一条叫「正序」的线路。
+            {"⇧", "0"}, {"⇩", "0"},
     };
 
     /** 标题是否以「表示当前选中」的标记开头（传入的必须是剥掉 HTML、还没剥符号的原文）。 */
@@ -3060,7 +3156,9 @@ public class HikerSpider extends Spider {
         // 「打开原网页」也是脚本推出来的跳转按钮：地址是站点自己的 http 页面，
         // 既不是一集也不是一条线路，收进选集就会凭空多出一集点不动的「打开原网页」。
         if (name.contains("打开原网页") || name.contains("原网页")) return true;
-        return name.matches("^(加入|取消|已)?收藏$");
+        // 「收藏本片 / 加入收藏本片」是同一个按钮：爱壹帆的文案就是「⭐ 收藏本片」，
+        // 只认「收藏」两字时它漏过去，播放页的选集里就多出一集点不动的「收藏本片」。
+        return name.matches("^(加入|取消|已)?收藏(本[片劇剧]|此[片劇剧])?$");
     }
 
     /**
@@ -3966,8 +4064,15 @@ public class HikerSpider extends Spider {
         // 由 isNonContentItem（refreshPage/toast/x5 地址）和 isDeadAction（收藏文案）判，不按 col_type 判。
         if ("button".equals(c) || "rich_text".equals(c) || "blank_block".equals(c)
                 || "input".equals(c) || "line".equals(c) || c.startsWith("line_")) return true;
+        // x5_webview* 是海阔的「网页块」：本体把它当一段内嵌网页渲染（详情页头图、图文说明），
+        // 它不是一集、通常连标题都没有。以前 col_type 不在排除表里、地址又是 data:text/html
+        // （非空、非 pics://、不是本页地址），于是被 isEpisodeItem 收成一集，集名为空
+        // → playListName 兜成「正片」，播放页选集第一项就凭空多出一个「正片」。
+        if (c.startsWith("x5_webview")) return true;
         String u = url == null ? "" : url.trim().toLowerCase();
         if (u.startsWith("javascript:")) return true;
+        // data: 是内联文档（规则把一整段 HTML 塞进 url），既不是一集也不是一个可抓的页面。
+        if (u.startsWith("data:")) return true;
         // 封面卡直接拿图片地址当 url，形态是 pic#.jpg#、pic?Referer=…，图片不是一集
         return isImageUrl(u);
     }
@@ -6007,6 +6112,13 @@ public class HikerSpider extends Spider {
         // 另起一排。只按「分类栏是不是 tab 行」判，这一排就既不在筛选条、又被排成三张卡
         // （用户看到的就是「首页/分类/榜单 全变成二级目录」）。两行都要按导航处理。
         List<ArticleList> pageTabs = pageTabRow(items);
+        // 大类切换只认整行：连续 ≥2 张 icon* + refreshPage 的卡（moduleRow）才算「切整页模块」。
+        // 单张这样的卡要看它换的是什么：
+        // ① 脚本里带 toast:// 的 —— 只改一个属性、提示一句就结束，重画后内容不变（换配色就是
+        //    act(…return "toast://已切换配色：")），没有二级目录可进，整条剔除；
+        // ② 其余（写几个变量再 refreshPage，换掉本页内容）—— 是这一页的分类入口，留在列表里，
+        //    由 toVodList 做成二级目录（vod_tag=folder），点它压一层新页面，有返回栈。
+        List<ArticleList> bigModuleRow = moduleRow(items);
         int skipped = 0;
         for (int index = 0; index < items.size(); index++) {
             ArticleList item = items.get(index);
@@ -6057,7 +6169,9 @@ public class HikerSpider extends Spider {
             }
             // 图标型「大类切换」卡（聚合大全V2 的影视/音乐/听书/短剧/直播）：脚本只写一个模块变量再
             // refreshPage，语义是切整页模块 —— 它是导航，不是影片。留着就成了一张「分类名当海报」的大卡片。
-            if (skip == null && isModuleSwitch(item)) skip = "大类切换卡";
+            if (skip == null && containsSame(bigModuleRow, item)) skip = "大类切换卡";
+            // 只改属性的开关卡（换配色这类）：重画后内容不变，没有二级目录可进，不显示。
+            if (skip == null && isModuleSwitch(item) && rawUrl.contains("toast://")) skip = "只改属性的开关卡";
             if (skip != null) {
                 skipped++;
                 SpiderDebug.log(TAG, "contents 跳过 #%d col=%s 名=%s 原因=%s 地址=%s", index, col,
@@ -7689,6 +7803,46 @@ public class HikerSpider extends Spider {
         return false;
     }
 
+    /**
+     * 这一页「点了换本页状态」的 icon 卡，已经被前两层占用的地址集合。
+     *
+     * <p>归属优先级：分类栏 → 筛选条 → 二级目录。一张卡只落一处：已经在分类栏（顶部标签）或
+     * 筛选条（筛选项）里的，列表里不能再出一张同名目录卡，否则老小程序会多一条重复入口。
+     * 两处都没占的，才由 {@link #toVodList} 做成 {@code vod_tag=folder} 的二级目录。
+     */
+    private java.util.Set<String> chipCardUrlsInUse(List<ArticleList> items) {
+        java.util.Set<String> used = new java.util.HashSet<>();
+        if (items == null || items.isEmpty()) return used;
+        List<ArticleList> bar = pickClassRow(items);
+        if (bar != null) {
+            for (ArticleList it : bar) {
+                if (it == null) continue;
+                String u = it.getUrl() == null ? "" : it.getUrl().trim();
+                if (!TextUtils.isEmpty(u)) used.add(u);
+            }
+        }
+        try {
+            JSONArray groups = chipFilterGroups(items, bar);
+            for (int i = 0; i < groups.length(); i++) {
+                JSONObject group = groups.optJSONObject(i);
+                JSONArray values = group == null ? null : group.optJSONArray("value");
+                if (values == null) continue;
+                for (int j = 0; j < values.length(); j++) {
+                    JSONObject value = values.optJSONObject(j);
+                    String u = value == null ? "" : value.optString("v");
+                    if (!TextUtils.isEmpty(u)) used.add(u.trim());
+                }
+            }
+        } catch (Throwable e) {
+            // 算不出筛选组就当作「没有占用」：宁可多出一张目录卡，也不能把入口整片吞掉。
+            SpiderDebug.log(TAG, "统计已占用的控件地址失败，按未占用处理 err=%s", e.toString());
+        }
+        if (SpiderDebug.isEnabled()) {
+            SpiderDebug.log(TAG, "控件卡归属：分类栏/筛选条已占用 %d 条地址", used.size());
+        }
+        return used;
+    }
+
     private JSONObject dynFilters(List<ArticleList> items, JSONArray cateClasses) throws Exception {
         JSONObject root = new JSONObject();
         JSONArray filters = chipFilterGroups(items);
@@ -9089,6 +9243,8 @@ public class HikerSpider extends Spider {
         int emptyItems = 0;
         int skippedNoUrl = 0;
         int skippedClickCard = 0;
+        // 「点了换本页状态」这类 icon 卡已经被分类栏/筛选条占用的地址：列表里不再重复出卡。
+        java.util.Set<String> takenCardUrls = chipCardUrlsInUse(items);
         for (ArticleList item : items) {
             if (item == null) {
                 emptyItems++;
@@ -9130,6 +9286,19 @@ public class HikerSpider extends Spider {
             // 它没有可抓的页面地址（detailPageUrl 剥完只剩空标记，fetch 直接报 no scheme），
             // 以前被当成普通条目走详情，于是首页第一格出现一张点了播不了的「热门电影」卡片。
             // 分类栏里本来就有同名分类，这里整条剔掉；播放脚本不会 refreshPage，不会误伤。
+            // 本页分类入口（icon* + 写几个变量 + refreshPage，脚本换掉本页内容）：
+            // 点了不能原地重算这一页，而是进一层二级目录 —— 规则里它是「切视图」，宿主按目录打开，
+            // 压一层新页面、有返回栈，返回就回到上一页。地址就是它那段脚本，走动态分类重放（dynContent）。
+            // 归属优先级（这类卡一页出现多张时按这个顺序定，每张只归一处）：
+            // 分类栏 → 筛选条 → 二级目录。前两处已经被占用的不再出卡，否则老小程序会多一条重复入口。
+            if (isModuleSwitch(item) && !url.contains("toast://") && !takenCardUrls.contains(url)
+                    && !containsSame(pickClassRow(items), item)) {
+                vod.put("vod_id", CATE_ID + encode("", title, url, null, null, null));
+                vod.put("vod_tag", "folder");
+                list.put(vod);
+                SpiderDebug.log(TAG, "toVodList 本页分类入口按二级目录交付 name=%s url=%s", title, briefUrl(url));
+                continue;
+            }
             if (isClickOnlyCard(url)) {
                 skippedClickCard++;
                 SpiderDebug.log(TAG, "toVodList 剔除纯点击卡（点了只是切分类/刷新，无可抓地址） name=%s url=%s", title, url);
