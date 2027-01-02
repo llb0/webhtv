@@ -519,6 +519,7 @@ public class JSEngine {
             
             ScriptableObject.putProperty(scope, "javaContext", org.mozilla.javascript.Context.javaToJS(this, scope));//配置属性 javaContext:当前类JSEngine的上下文
             ScriptableObject.putProperty(scope, "javaLoader", org.mozilla.javascript.Context.javaToJS(clazz.getClassLoader(), scope));//配置属性 javaLoader:当前类的JSEngine的类加载器
+            predefineCjkUndefined(jsStr, scope);
             Object re;
             try {
                 re = rhino.evaluateString(scope, js, clazz.getSimpleName(), 1, null);
@@ -583,6 +584,148 @@ public class JSEngine {
         rhino.setLanguageVersion(200);
     }
 
+    /** 「名字里带中文」的标识符：只有这种名字才做 undefined 兜底。 */
+    private static final java.util.regex.Pattern CJK_NAME = java.util.regex.Pattern
+            .compile("[A-Za-z0-9_$\\u4e00-\\u9fff]*[\\u4e00-\\u9fff][A-Za-z0-9_$\\u4e00-\\u9fff]*");
+    /** 脚本里真正声明过的名字（var/let/const/function）。 */
+    private static final java.util.regex.Pattern DECLARED_NAME = java.util.regex.Pattern
+            .compile("\\b(?:var|let|const|function)\\s+([A-Za-z0-9_$\\u4e00-\\u9fff]+)");
+    /** 函数形参表：形参也是声明，不能当成裸引用去兜底。 */
+    private static final java.util.regex.Pattern FUNC_PARAMS = java.util.regex.Pattern
+            .compile("\\bfunction\\b[^\\(]*\\(([^\\)]*)\\)");
+    /** 协议后跟了 2 个以上斜杠的地址（{@code https:///host/…}）。 */
+    private static final java.util.regex.Pattern SCHEME_SLASHES = java.util.regex.Pattern
+            .compile("^(https?):/{2,}", java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    /** 已经报过 WARN 的名字，同一个名字只报一次，免得每页解析都刷一遍同样的记录。 */
+    private final java.util.Set<String> cjkReported = java.util.Collections
+            .synchronizedSet(new java.util.LinkedHashSet<String>());
+
+    /**
+     * 规则脚本会引用自己没声明的中文标识符 —— 最典型的是「定义被注释掉了、引用还在」。
+     *
+     * <p>日志实证（多站点母版规则）：{@code hs} 页里写的是
+     * {@code //const 分类颜色 = () => ...}（定义整行被注释），后面照旧
+     * {@code category: 分类颜色 || "#12b668"}。裸引用未声明标识符在 Rhino 里必抛
+     * {@code ReferenceError}，{@code ||} 兜不住，整页解析失败，页面只剩空白。
+     * 本体 8.83 的 {@code JSEngine} 也是 {@code initStandardObjects()} + {@code ImporterTopLevel.init()}，
+     * 同样没有兜底，所以这是规则侧漏写；但宿主不接住，这类站点在本宿主上就永远打不开。
+     *
+     * <p>兜底范围刻意收窄，不放宽整个 JS 语义：
+     * <ul>
+     *   <li>只兜「名字里带中文」的标识符 —— 英文名拼错照旧抛错，调试线索不丢；</li>
+     *   <li>脚本里用 {@code var/let/const/function} 声明过、或作为函数形参出现过的名字不预置，
+     *       免得 ES6 顶层 {@code const} 与已有全局属性撞出 redeclaration；</li>
+     *   <li>scope 里已有的名字（宿主注入的 {@code java}、{@code Packages} 等）一律不动。</li>
+     * </ul>
+     */
+    private void predefineCjkUndefined(String source, Scriptable scope) {
+        if (StringUtil.isEmpty(source) || scope == null) return;
+        String code = stripComments(source);
+        java.util.Set<String> declared = new java.util.HashSet<>();
+        java.util.regex.Matcher dm = DECLARED_NAME.matcher(code);
+        while (dm.find()) declared.add(dm.group(1));
+        java.util.regex.Matcher pm = FUNC_PARAMS.matcher(code);
+        while (pm.find()) {
+            String[] parts = pm.group(1).split(",");
+            for (String part : parts) {
+                String name = part.trim();
+                int eq = name.indexOf('=');
+                if (eq >= 0) name = name.substring(0, eq).trim();
+                if (!name.isEmpty()) declared.add(name);
+            }
+        }
+        java.util.Set<String> names = new java.util.LinkedHashSet<>();
+        java.util.regex.Matcher nm = CJK_NAME.matcher(code);
+        while (nm.find()) names.add(nm.group());
+        java.util.List<String> fresh = new java.util.ArrayList<>();
+        for (String name : names) {
+            if (declared.contains(name) || scope.has(name, scope)) continue;
+            ScriptableObject.putProperty(scope, name, org.mozilla.javascript.Undefined.instance);
+            if (cjkReported.add(name)) fresh.add(name);
+        }
+        if (fresh.isEmpty()) return;
+        StringBuilder joined = new StringBuilder();
+        for (String name : fresh) {
+            if (joined.length() > 0) joined.append('、');
+            joined.append(name);
+        }
+        HikerLog.host("WARN", "规则引用了未声明的中文标识符，已按 undefined 兜底（本体同样会抛 ReferenceError）：%s",
+                joined.toString());
+    }
+
+    /**
+     * 去掉 {@code //} 与块注释，字符串/模板串里的内容原样保留。
+     *
+     * <p>必须剥：注释掉的 {@code //const 名字 = ...} 如果还当「已声明」，就漏了该兜底的名字，
+     * 页面照样抛 ReferenceError。剥不准只会让个别名字多兜或少兜一次，不会改变有效代码。
+     */
+    private static String stripComments(String s) {
+        StringBuilder out = new StringBuilder(s.length());
+        int n = s.length();
+        char quote = 0;
+        for (int i = 0; i < n; i++) {
+            char c = s.charAt(i);
+            if (quote != 0) {
+                out.append(c);
+                if (c == '\\' && i + 1 < n) {
+                    out.append(s.charAt(++i));
+                    continue;
+                }
+                if (c == quote) quote = 0;
+                continue;
+            }
+            if (c == '"' || c == '\'' || c == '`') {
+                quote = c;
+                out.append(c);
+                continue;
+            }
+            if (c == '/' && i + 1 < n) {
+                char d = s.charAt(i + 1);
+                if (d == '/') {
+                    while (i < n && s.charAt(i) != '\n') i++;
+                    out.append('\n');
+                    continue;
+                }
+                if (d == '*') {
+                    i += 2;
+                    while (i + 1 < n && !(s.charAt(i) == '*' && s.charAt(i + 1) == '/')) i++;
+                    i += 1;
+                    out.append(' ');
+                    continue;
+                }
+            }
+            out.append(c);
+        }
+        return out.toString();
+    }
+
+    /**
+     * 把「协议后多余的斜杠」折回两个，只改斜杠个数、不动路径。
+     *
+     * <p>规则里 {@code combinPath} 用 {@code java.nio.file.Paths.get(dir).toAbsolutePath()} 拼模块地址，
+     * Android 上相对路径补前导 {@code /}，于是拼出 {@code https:///gitee.com/…}；
+     * okhttp 见到这种地址直接抛「Expected URL scheme 'http' or 'https'」，规则侧
+     * {@code try/catch} 只 {@code log(e.message)} 就吞了，最终表现是「模块装不上、按钮和筛选行不出来」。
+     * 正常地址一个字符都不改。
+     */
+    private static String normalizeSchemeUrl(String url) {
+        if (StringUtil.isEmpty(url) || url.length() < 8) return url;
+        if (!url.regionMatches(true, 0, "http", 0, 4)) return url;
+        java.util.regex.Matcher m = SCHEME_SLASHES.matcher(url);
+        if (!m.find()) return url;
+        String fixed = m.replaceFirst(m.group(1) + "://");
+        if (fixed.equals(url)) return url;
+        HikerLog.host("WARN", "URL 协议后斜杠多余，已按 // 规范化 before=%s after=%s",
+                shortenUrl(url), shortenUrl(fixed));
+        return fixed;
+    }
+
+    private static String shortenUrl(String url) {
+        if (url == null) return "";
+        return url.length() <= 160 ? url : url.substring(0, 160) + "…(" + url.length() + ")";
+    }
+
     private void runScript(String js, String callbackKey) {
         runScript(js, callbackKey, false);
     }
@@ -599,6 +742,7 @@ public class JSEngine {
             
             ScriptableObject.putProperty(scope, "javaContext", org.mozilla.javascript.Context.javaToJS(this, scope));//配置属性 javaContext:当前类JSEngine的上下文
             ScriptableObject.putProperty(scope, "javaLoader", org.mozilla.javascript.Context.javaToJS(clazz.getClassLoader(), scope));//配置属性 javaLoader:当前类的JSEngine的类加载器
+            predefineCjkUndefined(js, scope);
             try {
                 rhino.evaluateString(scope, runJSStr, clazz.getSimpleName(), 1, null);
             } finally {
@@ -1922,6 +2066,7 @@ public class JSEngine {
             if (StringUtil.isEmpty(url)) {
                 return "";
             }
+            url = normalizeSchemeUrl(url);
             // 脚本还在动：页面等待按「静默超时」算（连续一段时间毫无动作才收手），
             // 规则串行发多次请求时不该被总时长掐断。本体对这种长脚本是完全不限时的。
             com.fongmi.hiker.engine.HikerEngine.beginScriptCall();
@@ -2030,6 +2175,7 @@ public class JSEngine {
             HikerPackages.install(scope); // java.net.URL 交给宿主：规则自建连接不再依赖平台内部类可见性
             ScriptableObject.putProperty(scope, "javaContext", Context.javaToJS(this, scope));
             ScriptableObject.putProperty(scope, "javaLoader", Context.javaToJS(clazz.getClassLoader(), scope));
+            predefineCjkUndefined(js, scope);
             return rhino.evaluateString(scope, allFunctions + "\n" + js, clazz.getSimpleName(), 1, null);
         } finally {
             Context.exit();
@@ -2424,7 +2570,7 @@ public class JSEngine {
     @JSAnnotation(returnType = ReturnType.OBJECT)
     public Object require(@Parameter("c") Object c, @Parameter("options") Object options,
                           @Parameter("ruleTitleKey") Object r, @Parameter("evalKey") Object obj) throws Exception {
-        String url = getString(c);
+        String url = normalizeSchemeUrl(getString(c));
         HikerLog.d("require url=%s rule=%s", url, getString(r));
         if (StringUtil.isEmpty(url)) throw new Exception("require 地址为空");
         String code;
@@ -2614,6 +2760,11 @@ public class JSEngine {
     private Object evalWithEvalFunction(Object evalObj, String code, Object importParam) throws Exception {
         Context context = Context.getCurrentContext();
         Scriptable scope = ((IdFunctionObject) evalObj).getParentScope();
+        // 模块体是在调用方 scope 里 eval 的，但它引用的常量未必在当前页脚本里出现过：
+        // 母版把「动态分类」主体放在外层文件（yd_page_dtfl.js）里，用 分类颜色 / 随机颜色 这类
+        // 由调用页声明的常量；调用页漏声明（或整行被注释）时，抛在模块体内，报错栈指向 eval 第 2 行，
+        // 看不出是哪条脚本。预置必须在这里做，覆盖「模块里的裸中文引用」。
+        predefineCjkUndefined(code, scope);
         if (importParam == null) return ((IdFunctionObject) evalObj).call(context, scope, scope, new Object[]{code});
         ScriptableObject.putProperty(scope, "__hkImportParam", importParam);
         try {

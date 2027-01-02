@@ -26,6 +26,19 @@ public final class HikerLog {
 
     public static void setSink(Sink value) { sink = value; }
 
+    /**
+     * 只投递给宿主 sink，不写 logcat。
+     *
+     * <p>{@link #d}/{@link #i}/{@link #w} 每条都先 {@code Log.x} 再转 sink，那些记录在
+     * app 的「调试日志 → 导出」里能拿到，但 logcat 那一份对用户没有任何用处。
+     * 需要「只进 app 调试日志、可下载导出」的记录走这里。
+     */
+    public static void host(String level, String msg, Object... args) {
+        Sink current = sink;
+        if (current == null) return;
+        current.log(level == null ? "INFO" : level, format(msg, args));
+    }
+
     public static void d(String msg, Object... args) { emit("DEBUG", msg, args); }
 
     public static void i(String msg, Object... args) { emit("INFO", msg, args); }
